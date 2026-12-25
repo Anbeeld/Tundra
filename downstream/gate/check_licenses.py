@@ -13,7 +13,7 @@ from pathlib import Path
 BASE = "5a390ff9c9b4091b4dfa290328e0588fcdf18537"
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = ROOT / "downstream/gates/upstream-0243-license-baseline.json"
-BASELINE_SHA256 = "11d652660966558c49f97b6eb6bec661c7abbecf459750e8268a17a80a02c640"
+BASELINE_SHA256 = "a53ff26c9f4504978dd0d4ed61a137ee2fc9e4dce86bc6373ffafdafd1d7f346"
 # Immutable object from the prior fork, outside the Strata base.
 ARCHIVED_MARKER = "d5ab53cf4b2fec85f64b3d61137aa788e6e2e9ca"
 NOTICE_SHA256 = "89f47613211d98fb927a267b147ac12bc71712f250dde14eb5f1c8aa34449f01"
@@ -44,6 +44,8 @@ def load_baseline():
     if hashlib.sha256(raw).hexdigest() != BASELINE_SHA256:
         raise ValueError("unreviewed license baseline")
     lock = json.loads(raw)
+    if "README.md" in lock["files"]:
+        raise ValueError("product README cannot be exempt")
     if lock["upstream"] != BASE:
         raise ValueError("wrong upstream revision")
     return lock["files"]
@@ -145,7 +147,7 @@ def audit(strict):
             errors.append("modified upstream exception " + name)
         if b"\x00" in raw[:8192]:
             continue
-        edited = name in changed or name not in original
+        edited = name == "README.md" or name in changed or name not in original
         added = None
         if edited and name in original and (Path(name).suffix.lower() in SOURCE or Path(name).name == "CMakeLists.txt"):
             patch = git("diff", "--no-ext-diff", "--unified=0", BASE, "--", name)
@@ -153,7 +155,7 @@ def audit(strict):
         for reason in problems(name, raw.decode("utf8", "replace"), files, edited, added):
             legacy = not edited and inherited_finding(lock, name, raw, reason)
             (inherited if legacy else errors).append(f"{name}: {reason}")
-    for name in (MAYA + "LICENSE", MAYA + "NOTICE.md", "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.md"):
+    for name in (MAYA + "LICENSE", MAYA + "NOTICE.md", "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.md", "README.md"):
         if name not in files or not (ROOT/name).read_bytes().strip():
             errors.append("missing " + name)
     if MAYA + "LICENSE" in files and hashlib.sha256((ROOT/MAYA/"LICENSE").read_bytes()).hexdigest() != DIGEST:

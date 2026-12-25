@@ -34,8 +34,9 @@ class Gate(unittest.TestCase):
     def test_baseline_only_for_original_bytes_and_reason(self):
         from check_licenses import BASE, git, inherited_finding, load_baseline
         lock = load_baseline()
-        self.assertEqual(len(lock), 66)
-        self.assertEqual(sum(item["reason"] == "public marker" for item in lock.values()), 21)
+        self.assertEqual(len(lock), 65)
+        self.assertNotIn("README.md", lock)
+        self.assertEqual(sum(item["reason"] == "public marker" for item in lock.values()), 20)
         for name in lock:
             raw = git("show", BASE + ":" + name)
             reason = lock[name]["reason"]

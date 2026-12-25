@@ -12,3 +12,7 @@ See third_party/project-maya/NOTICE.md and third_party/project-maya/LICENSE.
 Keep THIRD_PARTY_LICENSES.md and the referenced notices and license texts
 with distributions. Model weights, fonts, runtime libraries and other
 third-party materials retain their respective terms.
+
+NVIDIA, GeForce and RTX are trademarks of NVIDIA Corporation. Ampere refers
+here to the NVIDIA GPU architecture. This project is independent of NVIDIA
+Corporation and Ampere Computing LLC and is not endorsed by either company.

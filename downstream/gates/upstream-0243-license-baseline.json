@@ -1,10 +1,6 @@
 {
   "upstream": "5a390ff9c9b4091b4dfa290328e0588fcdf18537",
   "files": {
-    "README.md": {
-      "reason": "public marker",
-      "sha256": "e4e1ac251b75064db16de72c719ad1cb291ae3d78b5d3cc82faafb0b3cc0ecd9"
-    },
     "docs/bench-results/2026-10-02-community-2x5060ti/README.md": {
       "reason": "public marker",
       "sha256": "087b8b15eb5549bc33097de450c74eb08f44032f500dfa1cde68c2f7fb6b2f59"

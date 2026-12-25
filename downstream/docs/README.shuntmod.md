@@ -10,9 +10,29 @@ binaries. The command line and server speak the Strata run-config format.
 Keep the engine names in your JSON. The name is a joke about hardware mods.
 Nothing here changes a card's firmware or power limit.
 
-**Status**: source build. Treat the profiles as test requirements until a
+**Status** - candidate build. Treat the profiles as test requirements until a
 matching model, quant and card count have a published run. A successful build
 alone cannot tell you whether a model fits or whether a given path works.
+
+## Linux archive
+
+The Linux x86_64 candidate targets sm_86 and needs the CUDA 12.8 runtime
+and cuBLAS, a compatible NVIDIA driver, Python 3.10 or newer, libcrypto.so.3
+and libgomp.so.1. It includes the extra Nano and Glimmer SM86 runners.
+Ling is a separate source option and is absent from this archive.
+
+Verify the archive checksum first. The archive has no enclosing directory.
+Run these commands from the folder containing the archive.
+
+```sh
+mkdir shuntmod && tar -xzf shuntmod-0.2.43-linux-x86_64-cuda12.8.tar.gz -C shuntmod
+cd shuntmod
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+bin/shuntmod --version
+python glimmer_serve.py --help
+```
 
 ## Build from source
 
@@ -146,7 +166,7 @@ two, three and four cards in strict and fast-adaptive modes.
 | Mistral 5 Nano / NemoChonk 95B | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
 | Muse Glimmer 1.5 30B | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
 | Inkling 2 Mini | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
-| Hy4.1 Flash | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
+| Hy4.1 Flash (planned, outside this build) | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
 | DeepSeek V4.1 Flash | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
 
 ## Why not Basalt-Ampere / upstream?
