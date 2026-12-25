@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BASELINE_SHA256 = "381f7939c66f355bfbde9d7e63ee44a4bc5315b570a59b5ad77fda3004e29800"
 UPSTREAM = "5a390ff9c9b4091b4dfa290328e0588fcdf18537"
 BASELINE = ROOT / "downstream/gates/upstream-0243-sm86.json"
+FLASH86 = ROOT / "downstream/gates/upstream-0243-flash-next-sm86.json"
+FLASH86_SHA256 = "feb09c9d47db0e8174b6426a0031b424d619dbb25fb6d16eaae5dad98427742d"
 SM80 = ROOT / "downstream/gates/upstream-0243-sm80-audit.json"
 SM80_SHA256 = "58fbc7467899863568e32c824224aa07a710e5cddc885023481ef0b38f0f7723"
 
@@ -111,13 +113,31 @@ def check_trace(entries, trace, products, required=None):
     return len(trace["entries"])
 
 
-def apply(rows, products, active):
-    bad = [row for row in rows if any(costs(row))]
-    identify(bad)
+def sm86_reference(geometry):
     reference = BASELINE.read_bytes()
     if sha256(reference).hexdigest() != BASELINE_SHA256:
         raise ValueError("unreviewed change to frozen baseline")
-    decide([r for r in bad if r["sm"] != "sm_80"], json.loads(reference))
+    lock = json.loads(reference)
+    if geometry == "flash_next":
+        raw = FLASH86.read_bytes()
+        if sha256(raw).hexdigest() != FLASH86_SHA256:
+            raise ValueError("unreviewed Flash-Next baseline")
+        replacements = json.loads(raw)
+        if (replacements["geometry"] != geometry or replacements["sm"] != "sm_86"
+                or replacements["upstream"] != UPSTREAM or replacements["toolkit"] != lock["toolkit"]):
+            raise ValueError("Flash-Next control mismatch")
+        # Replace complete TU records. Never union the signatures of two shapes.
+        lock["files"].update(replacements["files"])
+        lock["geometry"] = geometry
+    if lock["geometry"] != geometry:
+        raise ValueError("no reference for this geometry")
+    return lock
+
+
+def apply(rows, products, active, geometry="q4_lite"):
+    bad = [row for row in rows if any(costs(row))]
+    identify(bad)
+    decide([r for r in bad if r["sm"] != "sm_80"], sm86_reference(geometry))
     ampere80 = [r for r in bad if r["sm"] == "sm_80"]
     if ampere80:
         reference = SM80.read_bytes()

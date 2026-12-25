@@ -17,7 +17,7 @@ function(ampere_spill_gate)
   add_custom_target(ampere-products DEPENDS ${products})
   set(ACTIVE_KERNEL_TRACES "" CACHE STRING "Semicolon-separated active kernel JSON traces")
   set(check "${Python3_EXECUTABLE}" "${_gate}/check_ptxas_spills.py"
-            --cuobjdump "${ampere_toolkit}/bin/cuobjdump")
+            --cuobjdump "${ampere_toolkit}/bin/cuobjdump" --geometry "${STRATA_GEOMETRY}")
   set(delta --compare-upstream)
   file(GLOB profiles CONFIGURE_DEPENDS "${_gate}/../../configs/ampere-profiles/active/*.json")
   foreach(profile IN LISTS profiles ACTIVE_KERNEL_TRACES)

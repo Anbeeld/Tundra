@@ -155,7 +155,7 @@ def spilled(r):
     return r["spill_stores_bytes"] != 0 or r["spill_loads_bytes"] != 0
 
 
-def report(rows, errors, products, count, policy="strict", active=()):
+def report(rows, errors, products, count, policy="strict", active=(), geometry="q4_lite"):
     bad = [r for r in rows if spilled(r)]
     blocked = [r for r in bad if policy == "strict" or r.get("policy") != "upstream"]
     drift = [r for r in bad if any(r.get("spill_delta_bytes", ()))]
@@ -173,6 +173,7 @@ def report(rows, errors, products, count, policy="strict", active=()):
                 "passed": ok,
                 "strict_passed": ok and not bad,
                 "policy": policy,
+                "geometry": geometry,
                 "byte_changes": len(drift) if policy != "strict" else None,
                 "byte_growth": len(growth) if policy != "strict" else None,
                 "active_profiles": list(active),
@@ -229,6 +230,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cuobjdump", required=True)
     ap.add_argument("--arch", required=True)
+    ap.add_argument("--geometry", default="q4_lite")
     ap.add_argument("--compare-upstream", action="store_true")
     ap.add_argument("--reject-byte-growth", action="store_true")
     ap.add_argument("--active", action="append", default=[])
@@ -274,10 +276,10 @@ def main():
             errors.append(f"{path}: {e}")
     if a.compare_upstream and not errors:
         try:
-            spill_policy.apply(rows, products, a.active)
+            spill_policy.apply(rows, products, a.active, a.geometry)
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
             errors.append(f"spill policy: {e}")
-    return report(rows, errors, products, len(graph), policy, a.active)
+    return report(rows, errors, products, len(graph), policy, a.active, a.geometry)
 
 
 if __name__ == "__main__":

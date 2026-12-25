@@ -58,3 +58,19 @@ tools/ampere-gate /absolute/release.json --output /absolute/results.json
 ## Product names
 
 Edit brand/brand.json once and reconfigure. The internal binaries keep all their original names. The external source launcher is cli/<cli_prog> in the build directory. BRAND_LEGACY_ALIAS controls the cli/strata symlink in a fresh build. The Terminal launcher is a source checkout launcher. tools/packaging/package_terminal.py stages a manifest beside brand_names.py and keeps a compatibility launcher. The standalone package uses the same CLI name, tagline and palette. The repository slug is configured for shuntmod. Keep update_feed_url empty until independent releases and signing keys are ready. Set <PREFIX>UPDATE_TRUSTED_KEYS or STRATA_UPDATE_TRUSTED_KEYS to the JSON file of trusted public keys. Upstream verification remains in place and the additional key extends trust. Keep signing secrets outside the checkout. No upstream feed is used implicitly. The new environment spelling wins, even for zero. The engine receives both spellings. Internal protocols, namespaces, model filenames, legacy family executables and stable diagnostic prefixes stay compatible. Public build options are mirrored in the CMake cache. AMPERE_PROFILE itself stays independent of the brand.
+
+### Flash-Next on sm_86
+
+The CMake target passes the configured model shape to the audit. For
+flash_next, downstream/gates/upstream-0243-flash-next-sm86.json replaces
+13 complete translation unit records in the sm_86 reference. Other files
+still require their original dependency hashes and signatures. The q4_lite
+and sm_80 references are unchanged. Active kernels always require zero spills.
+
+The 13 controls were compiled separately from Strata 5a390ff9c using
+CUDA 12.8.93, Release, 86-real, line info and stock flash_next without the
+adapter. Use the Ampere build overlay and capture launcher, leaving the
+upstream CUDA sources and their headers untouched. For each named object,
+verify the compiler receipt and SASS resources, hash its Ninja dependencies
+and retain the demangled spill signatures with both byte counts. Never
+derive new exceptions from a candidate build.
