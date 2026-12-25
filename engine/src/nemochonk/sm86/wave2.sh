@@ -38,11 +38,11 @@ for cards in 2 3 4; do
     if (( cards == 2 && mtp )); then extra+=(--draft-slots 512); fi
     if [[ -n ${NANO_CVEC:-} ]]; then extra+=(--cvec "$NANO_CVEC" --cvec-scale 0.7 --cvec-layers 8 35); fi
     f=$out/n$cards.$mtp
-    printf 'GEN 256 temperature=0 %s\nQUIT\n' "$ids" | locked "$mask" env CUDA_SCALE_LAUNCH_QUEUES=4x \
+    printf 'GEN 256 temperature=0 %s\n' "$ids" | locked "$mask" env CUDA_SCALE_LAUNCH_QUEUES=4x \
       "$NANO_BIN" --gpus "$cards" --model "$NANO_MODEL" --ctx 8704 --stable --dense-quant q6all \
       --tp-wy 1 --mtp "$mtp" --mtp-depth 3 --freeze-cache "${conf[@]}" "${extra[@]}" --serve >"$f.log" 2>&1
     grep '^DONE ' "$f.log"
-    grep '^TOK ' "$f.log" >"$f.ids"
+    grep '^T ' "$f.log" >"$f.ids"
   done
   cmp "$out/n$cards.0.ids" "$out/n$cards.1.ids"
   (( cards == 3 )) && continue

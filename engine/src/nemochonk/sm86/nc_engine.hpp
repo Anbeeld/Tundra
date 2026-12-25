@@ -1,5 +1,6 @@
 // engine/src/nemochonk/nc_engine.hpp - Native Strata multi-GPU + hybrid CPU/GPU engine for Mistral 5 NemoChonk-Nano-95B-A7B.
 #pragma once
+#include "../nc_serve_helpers.hpp"
 
 #include "nc_config.hpp"
 #include "nc_cpu_mxfp4.hpp"
@@ -165,11 +166,12 @@ public:
     int reuse_prefix(const int*, int, std::string&);
     bool save_prefix_checkpoint();
     bool has_mmproj() const;
+    bool encode_image_file(const std::string&,std::vector<uint16_t>&,int&,std::string&) const;
     bool encode_image_url(const std::string&,std::vector<uint16_t>&,int&,std::string&) const;
     bool forward_embeddings_bf16(const uint16_t*,int,bool,std::vector<float>*,int*,std::string&);
     bool forward_and_sample(const int*,int,float,float,float,int,uint64_t,int*,std::string&);
     template<class Params, class RNG>
-    bool step_mtp_sample(int,int,const Params&,RNG&,std::vector<int>&,std::string& err) {
+    bool step_mtp_sample(int,int,const Params&,RNG&,std::vector<int>&,std::string& err,int = -1) {
         err = "SM86 supports speculative decoding only for greedy generation";
         return false;
     }
@@ -187,7 +189,7 @@ public:
     // Given the last accepted token id and the trunk's final normalized hidden state (saved internally),
     // drafts up to `depth` tokens, verifies them in one trunk batch, rolls back state for rejected tokens,
     // and appends all accepted tokens (plus bonus token) to `out_tokens`.
-    bool step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err);
+    bool step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err, int max_drafts = -1);
     bool set_mtp_floor(float floor);
 
     // Teacher-forced quality check. Run the actual draft+verify graph,
@@ -199,9 +201,11 @@ public:
     const NcStats& stats() const { return stats_; }
     void reset_stats() { stats_.reset(); }
     int cur_pos() const { return cur_pos_; }
+    int max_chunk() const { return opts_.max_chunk; }
     int max_ctx() const { return opts_.max_ctx; }
 
 private:
+    bool project_image(const float*,int,int,std::vector<uint16_t>&,int&,std::string&) const;
     bool step_split(int token,int depth,std::vector<int>& out,std::string& err,
                     std::vector<float>* first_logits);
     struct Tp;

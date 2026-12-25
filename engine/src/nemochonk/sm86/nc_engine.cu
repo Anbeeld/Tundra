@@ -3754,12 +3754,23 @@ bool NcEngine::encode_image_url(const std::string& url,std::vector<uint16_t>& ou
     }
     auto raw=NcMmprojEncoder::decode_base64(url.data()+sep+8,url.size()-sep-8);
     std::vector<float> chw;
-    int h=0,w=0,gh=0,gw=0;
+    int h=0,w=0;
     if (raw.size()>INT_MAX || !ncx_load_image_memory(raw.data(),(int)raw.size(),chw,h,w)) {
         err="Cannot decode image or image exceeds the pixel limit"; return false;
     }
+    return project_image(chw.data(),h,w,out,n,err);
+}
+bool NcEngine::encode_image_file(const std::string& path,std::vector<uint16_t>& out,int& n,std::string& err) const {
+    if (!impl_->vision) return impl_->mmproj.encode_image_file(path,out,n,err);
+    std::vector<float> chw;
+    int h=0,w=0;
+    if (!ncx_load_image_rgb(path,0,0,chw,&h,&w)) { err="Cannot decode image file"; return false; }
+    return project_image(chw.data(),h,w,out,n,err);
+}
+bool NcEngine::project_image(const float* chw,int h,int w,std::vector<uint16_t>& out,int& n,std::string& err) const {
+    int gh=0,gw=0;
     std::vector<uint16_t> rows;
-    if (!impl_->vision->encode(chw.data(),h,w,rows,gh,gw,err)) return false;
+    if (!impl_->vision->encode(chw,h,w,rows,gh,gw,err)) return false;
     // The HTTP frontend supplies the final [IMG_END]. Keep the learned
     // [IMG_BREAK] token between rows just as in ncx_vision_image_tokens.
     n = gh*(gw+1)-1;
@@ -3795,7 +3806,8 @@ bool NcEngine::set_mtp_floor(float floor) {
     return true;
 }
 
-bool NcEngine::step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err) {
+bool NcEngine::step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err, int max_drafts) {
+    if (max_drafts >= 0) depth = std::min(depth,max_drafts);
     out_tokens.clear();
     if(tp_ && placement_.mtp_loaded && depth>0 && cur_pos_<opts_.max_ctx-1)
         return tp_->forward(*this,&last_token,1,std::min({depth,5,opts_.max_chunk-1,opts_.max_ctx-cur_pos_-1}),&out_tokens,nullptr,nullptr,err);

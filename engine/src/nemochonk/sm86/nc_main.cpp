@@ -6,6 +6,13 @@
 #include "../nc_http_server.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <climits>
+#include <cerrno>
+#include <mutex>
+#include <deque>
+#include <thread>
 #include <chrono>
 #include <charconv>
 #include <cmath>
@@ -28,79 +35,7 @@ using namespace strata::nemochonk;
 
 namespace {
 
-std::vector<int> parse_csv_ints(const std::string& s) {
-    std::vector<int> out;
-    std::stringstream ss(s);
-    std::string item;
-    while (std::getline(ss, item, ',')) {
-        if (!item.empty()) out.push_back(std::stoi(item));
-    }
-    return out;
-}
-
-int sample_logits(const std::vector<float>& logits, float temp, float top_p, float min_p, int top_k, std::mt19937_64& rng) {
-    const int V = (int)logits.size();
-    if (temp <= 0.0f) {
-        int best = 0;
-        float bv = logits[0];
-        for (int i = 1; i < V; ++i) {
-            if (logits[(size_t)i] > bv) { bv = logits[(size_t)i]; best = i; }
-        }
-        return best;
-    }
-
-    float max_l = logits[0];
-    for (int i = 1; i < V; ++i) if (logits[(size_t)i] > max_l) max_l = logits[(size_t)i];
-    const float inv_t = 1.0f / temp;
-
-    // Pre-filter candidates using min_p in log-space for fast O(V) sampling over 262k vocab
-    float min_logit_cut = -1e30f;
-    if (min_p > 0.0f && min_p < 1.0f) {
-        min_logit_cut = max_l + temp * std::log(min_p);
-    }
-    std::vector<std::pair<float, int>> cands;
-    cands.reserve(4096);
-    for (int i = 0; i < V; ++i) {
-        float l = logits[(size_t)i];
-        if (l >= min_logit_cut) cands.push_back({l, i});
-    }
-    if (cands.empty()) {
-        int best = 0;
-        for (int i = 1; i < V; ++i) if (logits[(size_t)i] > logits[(size_t)best]) best = i;
-        return best;
-    }
-
-    std::sort(cands.begin(), cands.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    if (top_k > 0 && (int)cands.size() > top_k) cands.resize((size_t)top_k);
-
-    double sum = 0.0;
-    std::vector<double> probs(cands.size());
-    for (size_t i = 0; i < cands.size(); ++i) {
-        probs[i] = std::exp((double)((cands[i].first - max_l) * inv_t));
-        sum += probs[i];
-    }
-    double inv_sum = 1.0 / sum;
-    for (auto& p : probs) p *= inv_sum;
-
-    size_t keep = probs.size();
-    if (top_p > 0.0f && top_p < 1.0f) {
-        double cum = 0.0;
-        for (size_t i = 0; i < probs.size(); ++i) {
-            cum += probs[i];
-            if (cum >= (double)top_p) { keep = i + 1; break; }
-        }
-    }
-    double kept_sum = 0.0;
-    for (size_t i = 0; i < keep; ++i) kept_sum += probs[i];
-    std::uniform_real_distribution<double> dist(0.0, kept_sum);
-    double r = dist(rng);
-    double acc = 0.0;
-    for (size_t i = 0; i < keep; ++i) {
-        acc += probs[i];
-        if (r <= acc) return cands[i].second;
-    }
-    return cands[keep - 1].second;
-}
+#include "../nc_serve_loop.inc"
 
 void print_usage() {
     std::fprintf(stderr,
@@ -234,104 +169,6 @@ int run_info(const std::string& model_dir) {
     std::printf("mtp:                %s (depth=%d, layers=%d, is_moe=%d, shortcut=%d)\n",
                 cfg.has_mtp ? "present" : "none", cfg.mtp_depth, cfg.mtp_n_layers, (int)cfg.mtp_is_moe, (int)cfg.mtp_shortcut_moe);
     std::printf("%s:        %zu shards, %zu tensors\n", is_gguf ? "gguf" : "safetensors", n_shards, n_tensors);
-    return 0;
-}
-
-int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
-    const auto& cfg = eng.config();
-    const auto& pl  = eng.placement();
-    std::printf("INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=%d blocks=%d vocab=%d chunk=%d vram_experts=%d/%d mtp=%d\n",
-                pl.num_gpus, cfg.num_blocks(), cfg.vocab_size, opts.max_chunk,
-                pl.total_vram_experts, pl.total_moe_experts, (int)pl.mtp_loaded);
-    std::printf("READY %d 2\n", opts.max_ctx);
-    std::fflush(stdout);
-
-    std::string line;
-    while (std::getline(std::cin, line)) {
-        if (line.empty()) continue;
-        if (line == "QUIT" || line == "EXIT") break;
-        if (line.rfind("GEN ", 0) == 0) {
-            std::istringstream iss(line.substr(4));
-            int max_new = 128;
-            iss >> max_new;
-            float temp = 0.0f, top_p = 1.0f, min_p = 0.005f;
-            int top_k = 0;
-            uint64_t seed = 42;
-            std::string tok_csv;
-            std::string tok;
-            while (iss >> tok) {
-                if (tok.rfind("temperature=", 0) == 0) temp = std::stof(tok.substr(12));
-                else if (tok.rfind("top_p=", 0) == 0) top_p = std::stof(tok.substr(6));
-                else if (tok.rfind("min_p=", 0) == 0) min_p = std::stof(tok.substr(6));
-                else if (tok.rfind("top_k=", 0) == 0) top_k = std::stoi(tok.substr(6));
-                else if (tok.rfind("seed=", 0) == 0) seed = std::stoull(tok.substr(5));
-                else tok_csv = tok;
-            }
-            auto ids = parse_csv_ints(tok_csv);
-            if (ids.empty()) { std::printf("ERR empty_prompt\n"); std::fflush(stdout); continue; }
-
-            eng.reset_state();
-            std::mt19937_64 rng(seed);
-            std::vector<float> logits;
-            int next_id = 0;
-            std::string err;
-            auto t0 = std::chrono::steady_clock::now();
-            if (!eng.forward_tokens(ids.data(), (int)ids.size(), temp > 0.0f,
-                                    temp > 0.0f ? &logits : nullptr, &next_id, err)) {
-                std::printf("ERR %s\n", err.c_str());
-                std::fflush(stdout);
-                continue;
-            }
-            if (temp > 0.0f) next_id = sample_logits(logits, temp, top_p, min_p, top_k, rng);
-            auto t1 = std::chrono::steady_clock::now();
-            double pp_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-            std::printf("PP %zu %.2f\n", ids.size(), pp_ms);
-            std::fflush(stdout);
-
-            int gen_cnt = 0;
-            auto tg0 = std::chrono::steady_clock::now();
-            while (gen_cnt < max_new) {
-                std::printf("TOK %d\n", next_id);
-                std::fflush(stdout);
-                gen_cnt++;
-                if (next_id == TekkenTokenizer::ID_EOS) break;
-                if (gen_cnt >= max_new) break;
-                if (opts.load_mtp && temp <= 0.0f) {
-                    std::vector<int> step_toks;
-                    if (!eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)) {
-                        std::printf("ERR %s\n", err.c_str());
-                        std::fflush(stdout);
-                        break;
-                    }
-                    bool stop = false;
-                    for (size_t si = 0; si < step_toks.size(); ++si) {
-                        int tid = step_toks[si];
-                        if (si + 1 < step_toks.size()) {
-                            std::printf("TOK %d\n", tid);
-                            std::fflush(stdout);
-                            gen_cnt++;
-                            if (tid == TekkenTokenizer::ID_EOS || gen_cnt >= max_new) { stop = true; break; }
-                        } else {
-                            next_id = tid;
-                        }
-                    }
-                    if (stop) break;
-                } else {
-                    if (!eng.forward_tokens(&next_id, 1, temp > 0.0f,
-                                            temp > 0.0f ? &logits : nullptr, &next_id, err)) {
-                        std::printf("ERR %s\n", err.c_str());
-                        std::fflush(stdout);
-                        break;
-                    }
-                    if (temp > 0.0f) next_id = sample_logits(logits, temp, top_p, min_p, top_k, rng);
-                }
-            }
-            auto tg1 = std::chrono::steady_clock::now();
-            double tg_ms = std::chrono::duration<double, std::milli>(tg1 - tg0).count();
-            std::printf("DONE %d %.2f\n", gen_cnt, tg_ms);
-            std::fflush(stdout);
-        }
-    }
     return 0;
 }
 
