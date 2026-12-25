@@ -1,0 +1,27 @@
+# {{BRAND_NAME}} third-party materials
+
+This index accompanies the full texts. Ship the applicable originals in
+source archives, binary packages and containers. Paths start at the repository root.
+
+| Component | Terms | Text or credit |
+|---|---|---|
+| Strata 0.2.43 | MIT | LICENSE, Niko1221 and the Strata contributors |
+| Project Maya, DS4 and Inkling portions | MIT | third_party/project-maya/LICENSE and third_party/project-maya/NOTICE.md |
+| ggml | MIT | engine/third_party/ggml/LICENSE and engine/third_party/strata-ggml/LICENSE |
+| gguf-py and converter | MIT | engine/third_party/strata-gguf-py/LICENSE and engine/third_party/strata-gguf-py/converter/LICENSE |
+| stb | MIT or public domain | engine/third_party/stb/LICENSE |
+| zstd decoder | BSD-3-Clause | engine/third_party/zstd-dec/LICENSE |
+| sFNX | MIT | engine/third_party/sfnx/LICENSE and engine/third_party/sfnx/NOTICE.md |
+| gufo | MIT | engine/third_party/gufo/NOTICE.md, source headers and engine/src/glimmer/hip/LICENSE.gufo |
+| libstrix | MIT | engine/third_party/libstrix/NOTICE.md |
+| SYCL dpct | Apache-2.0 WITH LLVM-exception | engine/sycl/include/dpct/LICENSE.TXT |
+| Basalt design credits | MIT | engine/src/nemochonk/NOTICE.md |
+| DFlash 2 code | MIT | notices/DFLASH2-TJM8874-MIT.txt |
+| Tuned weights | Apache-2.0 | terminal/data/dflash2-tuned/LICENSE and terminal/data/dflash2-tuned/NOTICE.md |
+| Inkling and Qwen assets | Apache-2.0 | notices/INKLING-2-MINI-DFLASH2-APACHE-2.0.txt and notices/QWEN4-35B-A3B-APACHE-2.0.txt |
+| KaTeX | MIT | terminal/serve/web/vendor/katex/LICENSE |
+| Outfit | OFL-1.1 | terminal/serve/web/fonts/OFL.txt |
+| LobeHub icons | MIT | docs/media/models/LICENSE |
+
+Check the final package for extra runtime dependencies, model files and
+platform notices under tools/packaging. This list does not relicense them.

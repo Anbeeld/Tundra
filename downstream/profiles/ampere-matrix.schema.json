@@ -1,0 +1,161 @@
+{
+  "type": "array",
+  "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "type": "string",
+        "minLength": 1
+      },
+      "status": {
+        "enum": [
+          "experimental",
+          "legacy",
+          "stable"
+        ]
+      },
+      "engine": {
+        "type": "string",
+        "minLength": 1
+      },
+      "cards": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "enum": [
+              1,
+              2,
+              4
+            ]
+          },
+          "gpu": {
+            "type": "string",
+            "minLength": 1
+          },
+          "min_vram_gib": {
+            "enum": [
+              12,
+              24
+            ]
+          },
+          "min_sm": {
+            "type": "integer"
+          },
+          "arch": {
+            "const": "sm_86"
+          }
+        },
+        "required": [
+          "count",
+          "gpu",
+          "min_vram_gib",
+          "min_sm",
+          "arch"
+        ]
+      },
+      "model": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "quant": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "quant",
+          "sha256"
+        ]
+      },
+      "run": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "exe": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "gpu": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "minItems": 1
+          },
+          "vision": {
+            "enum": [
+              "cpu",
+              "gpu",
+              "off"
+            ]
+          },
+          "parallel": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "exe",
+          "args",
+          "env",
+          "gpu",
+          "vision",
+          "parallel"
+        ]
+      },
+      "invariants": {
+        "type": "object"
+      },
+      "known_gaps": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "minItems": 1
+      },
+      "passport": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "required": [
+      "id",
+      "status",
+      "engine",
+      "cards",
+      "model",
+      "run",
+      "invariants",
+      "known_gaps",
+      "passport"
+    ]
+  },
+  "minItems": 28,
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "maxItems": 28
+}

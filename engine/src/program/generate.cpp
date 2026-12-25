@@ -223,6 +223,7 @@ using DraftReady = DraftControl::Readiness;
 #include "strata/kernels/cvec.hpp"
 #ifdef STRATA_WITH_LOOP
 #include "strata/kernels/loop_adapter.hpp"
+#include "../../../downstream/looped/identity.hpp"
 #endif
 #include "strata/core/progress.hpp"
 #include "strata/core/stream_watch.hpp"
@@ -18637,6 +18638,9 @@ int main(int argc, char** argv) {
                 in.mtp = o.mtp;
                 if (srcp != nullptr) in.experts = srcp->model_inputs();
                 std::vector<strata::core::SessionModelFile> files = strata::core::session_model_inputs(in);
+#ifdef STRATA_WITH_LOOP
+                ampere::looped::inputs(files, strata::kernels::loop_adapter());
+#endif
                 // the pack's other files the loader reads (weights.cpp, expert_layout.cpp)
                 if (!o.pack.empty()) {
                     for (const char* n : {"index.txt", "dense.bin"}) files.push_back({std::string("pack ") + n, o.pack + "/" + n});
@@ -18689,6 +18693,7 @@ int main(int argc, char** argv) {
 #ifdef STRATA_WITH_LOOP
                 if (strata::kernels::loop_adapter().loaded()) {
                     const auto& lad = strata::kernels::loop_adapter();
+                    ampere::looped::settings(c, lad, o.loop_coda);
                     c.switches.push_back({"loop_passes", lad.num_passes});
                     c.switches.push_back({"loop_core_start", lad.core_start});
                     c.switches.push_back({"loop_core_end", lad.core_end});
