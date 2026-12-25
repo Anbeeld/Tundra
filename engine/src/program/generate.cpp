@@ -27051,7 +27051,7 @@ int main(int argc, char** argv) {
                 strata::core::conversation_checkpoint_join(nullptr);
                 strata::core::conversation_park_join();   // (STRATA_PARK_ASYNC: the last park's K/V)
                 if (path.empty()) { refuse("missing path"); continue; }
-                if (!stages.empty() || multi_gpu) { refuse("session files do not support --layer-split"); continue; }
+                if (multi_gpu && stages.empty()) { refuse("session files require layer stages for multi-GPU"); continue; }
                 if (o.batch > 0) { refuse("session files do not support --batch (parallel requests)"); continue; }
                 if (o.prompt_cache <= 0) { refuse("session files need --prompt-cache > 0"); continue; }
                 const auto* session_draft = use_mtp ? &mtp.kv_state() : nullptr;
@@ -27072,6 +27072,9 @@ int main(int argc, char** argv) {
                     refuse(std::string("session identity: ") + e.what(), strata::core::SessionError::io);
                     continue;
                 }
+                const size_t n_st = stages.size();
+                const auto* draft0 = !n_st || mtp_first ? session_draft : nullptr;
+                auto draft_of = [&](size_t k) { return !mtp_first && k + 1 == n_st ? session_draft : nullptr; };
                 if (save) {
                     if (!live_ok || live.empty()) { refuse("no complete session to save"); continue; }
                     size_t bytes = 0, kept = 0;
@@ -27085,18 +27088,30 @@ int main(int argc, char** argv) {
                         // the authoritative pools straight into the file, without a full host capture.
                         strata::core::SessionSaveLive sl;
                         {
-                            strata::core::ConversationStateSizes z;
-                            std::string why;
-                            uint64_t state = UINT64_MAX;   // unknown sizes: the preflight refuses rather than guesses
-                            if (strata::core::conversation_session_sizes(g, ss, z, why)) {
-                                const uint64_t q = (uint64_t) std::max<int64_t>(ss.qsa_alloc, 0);
+                            // Sum the live running state over stage 0 (ss) and every later stage: the capture copies
+                            // each stage's state, so the preflight must cover all of them.  An unknown or overflowing
+                            // carve makes the whole estimate unknown (UINT64_MAX): the preflight refuses rather than
+                            // guesses.  K/V layers: every stage's owned QSA layers, plus the one draft ring (written
+                            // once, by whichever stage owns it).
+                            uint64_t state = 0, kv_layers = 0;
+                            bool known = true;
+                            auto add_carve = [&](const strata::core::SessionState& s) {
+                                strata::core::ConversationStateSizes z;
+                                std::string why;
+                                if (!strata::core::conversation_session_sizes(g, s, z, why)) { known = false; return; }
+                                const uint64_t q = (uint64_t) std::max<int64_t>(s.qsa_alloc, 0);
                                 const uint64_t per = (uint64_t) z.tail + z.dead + z.block_pos;
-                                if (q == 0 || per <= (UINT64_MAX - z.gdn - z.ple) / q) state = z.gdn + z.ple + q * per;
-                            }
-                            sl.state_bytes = state;
+                                if (q != 0 && per > (UINT64_MAX - z.gdn - z.ple) / q) { known = false; return; }
+                                const uint64_t carve = z.gdn + z.ple + q * per;
+                                if (carve > UINT64_MAX - state) known = false; else state += carve;
+                                kv_layers += q;
+                            };
+                            add_carve(ss);
+                            for (const auto& st : stages) add_carve(st->ss);
+                            sl.state_bytes = known ? state : UINT64_MAX;
                             sl.tokens = live.size();
                             sl.images = live_imgs.size();
-                            sl.kv_layers = (uint64_t) std::max<int64_t>(ss.qsa_alloc, 0) + (session_draft ? 1 : 0);
+                            sl.kv_layers = kv_layers + (session_draft ? 1 : 0);   // the draft ring, written once
                         }
                         const uint64_t floor = (uint64_t) o.conversation_cache_min_free_mib << 20;
                         pools_budget.shrink((size_t) -1);   // (the park pools' idle memory goes back before the RAM checks of a session save)
@@ -27130,27 +27145,61 @@ int main(int argc, char** argv) {
                             continue;
                         }
                         kept = disk_checks.size();
+                        // Split the already-copied deepest checkpoint into per-stage parts for the per-stage images.
+                        // `checks` is never moved here - only the throwaway copy is split - so a failed save leaves the
+                        // live chain whole without a merge-back guard.  With no split, stage 0 uses the whole
+                        // checkpoint directly (the single-GPU path, byte-for-byte unchanged).
+                        strata::core::ConversationCheckpointSplit cs;
+                        if (n_st > 0) {
+                            cs = strata::core::conversation_checkpoints_split(std::move(disk_checks), n_st);
+                            if (!cs.rest.empty()) {
+                                refuse("session save: a checkpoint is incomplete for this layer split", strata::core::SessionError::io);
+                                continue;
+                            }
+                        }
+                        strata::core::ConversationView view0{live, live_imgs,
+                                                                   n_st > 0 ? cs.stage0 : disk_checks, cvec_cached};
 #ifdef STRATA_WITH_LOOP
-                        const strata::core::ConversationView view{live, live_imgs, disk_checks, cvec_cached, loop_key_cached};
-#else
-                        const strata::core::ConversationView view{live, live_imgs, disk_checks, cvec_cached};
+                        view0.loop_key = loop_key_cached;
 #endif
                         strata::core::SavedConversation meta;
-                        std::vector<strata::core::SessionKvSource> sources;
+                        std::vector<std::vector<strata::core::SessionKvSource>> kv_stages;
+                        std::vector<strata::core::SessionKvSource> sources0;
                         // the live running state comes off the device in one synchronous copy
                         blocking("capture", sl.state_bytes == UINT64_MAX ? 0 : sl.state_bytes);
-                        if (!strata::core::conversation_snapshot_sources(meta, sources, view, ss, g, session_draft,
-                                                                         err)) {
+                        if (!strata::core::conversation_snapshot_sources(meta, sources0, view0, ss, g, draft0, err)) {
                             refuse(err, strata::core::SessionError::io);
                             continue;
                         }
+                        kv_stages.push_back(std::move(sources0));
                         capture_ms = ms();
+                        bool stage_err = false;
+                        for (size_t k = 0; k < n_st; ++k) {   // the later stages (the last one with the draft layer's K/V)
+                            auto& stg = stages[k];
+                            const strata::core::OnDevice on(stg->dev);
+                            if (cudaDeviceSynchronize() != cudaSuccess) { err = "stage capture: device sync failed"; stage_err = true; break; }
+                            const strata::core::ConversationView view_k{live, live_imgs, cs.parts[k], cvec_cached};
+                            strata::core::SavedConversation part;
+                            std::vector<strata::core::SessionKvSource> sources_k;
+                            if (!strata::core::conversation_snapshot_sources(part, sources_k, view_k, stg->ss, g,
+                                                                            draft_of(k), err)) { stage_err = true; break; }
+                            // The file writer pulls these pages after capture has returned to the primary device.
+                            for (auto& src : sources_k) {
+                                src.read = [read = std::move(src.read), dev = stg->dev](size_t part, size_t off, void* dst, size_t len) {
+                                    const strata::core::OnDevice owner(dev);
+                                    return read(part, off, dst, len);
+                                };
+                            }
+                            meta.stage_images.push_back(std::move(part));
+                            kv_stages.push_back(std::move(sources_k));
+                        }
+                        if (stage_err) { refuse(err, strata::core::SessionError::io); continue; }
                         strata::core::SessionWriteOptions wo;
                         wo.min_free_bytes = (uint64_t) o.session_min_free_mib << 20;
                         wo.progress = moving;
                         wo.phase = blocking;
                         strata::core::SessionStatus st;
-                        if (!strata::core::session_file_write(path, meta, sources, id, bytes, err, wo, &st)) {
+                        if (!strata::core::session_file_write(path, meta, kv_stages, id, bytes, err, wo, &st)) {
                             refuse(err, st.error, st.published);
                             continue;
                         }
@@ -27186,11 +27235,27 @@ int main(int argc, char** argv) {
                             return false;
                         };
                         if (!strata::core::conversation_session_read_limits(
-                                limits, ss, g, session_draft, (uint64_t) o.max_context,
+                                limits, ss, g, draft0, (uint64_t) o.max_context,
                                 (uint64_t) std::max(o.prompt_cache, 1), err)) {
                             refuse(err, strata::core::SessionError::io);
                             continue;
                         }
+                        // A layer split's later stages: bound each stage block by its own carve (its layer range,
+                        // running-state and K/V sizes).  The draft layer belongs only to the stage that owns it.
+                        // max_stages caps the stage count so a file from a different split is refused before parsing.
+                        limits.max_stages = n_st;
+                        limits.stage_limits.clear();
+                        bool stage_limit_bad = false;
+                        for (size_t k = 0; k < n_st; ++k) {
+                            strata::core::SessionReadLimits::SessionStageLimits sl;
+                            if (!strata::core::conversation_stage_read_limits(sl, stages[k]->ss, g, draft_of(k),
+                                                                             (uint64_t) o.max_context, err)) {
+                                stage_limit_bad = true;
+                                break;
+                            }
+                            limits.stage_limits.push_back(std::move(sl));
+                        }
+                        if (stage_limit_bad) { refuse(err, strata::core::SessionError::io); continue; }
                         strata::core::SessionStatus st;
                         if (!strata::core::session_file_read(path, id, image, bytes, err, limits, &st)) {
                             refuse(err, st.error);
@@ -27203,7 +27268,34 @@ int main(int argc, char** argv) {
                     const double read_ms = ms();
                     // the whole image against this engine, still without any device write
                     blocking("validate", bytes);
-                    if (!strata::core::conversation_snapshot_validate(image, ss, g, session_draft, err)) {
+                    if (image.stage_images.size() != n_st) {
+                        refuse("session file: stage count does not match this engine's layer split");
+                        continue;
+                    }
+                    bool stage_bad = false;
+                    for (size_t k = 0; k < n_st; ++k) {
+                        const strata::core::OnDevice on(stages[k]->dev);
+                        const auto& stage = image.stage_images[k];
+                        if (stage.live.ids != image.live.ids || stage.live.imgs != image.live.imgs ||
+                            stage.cvec != image.cvec || stage.checkpoints.size() != image.checkpoints.size()) {
+                            err = "session file: inconsistent stage metadata";
+                            stage_bad = true;
+                            break;
+                        }
+                        for (size_t j = 0; j < stage.checkpoints.size(); ++j) {
+                            const auto& c = stage.checkpoints[j];
+                            if (c.ids != image.checkpoints[j].ids || c.imgs != image.checkpoints[j].imgs) {
+                                err = "session file: inconsistent stage checkpoint";
+                                stage_bad = true;
+                                break;
+                            }
+                        }
+                        if (stage_bad) break;
+                        if (!strata::core::conversation_snapshot_validate(image.stage_images[k], stages[k]->ss, g,
+                                                                         draft_of(k), err)) { stage_bad = true; break; }
+                    }
+                    if (stage_bad) { refuse(err); continue; }
+                    if (!strata::core::conversation_snapshot_validate(image, ss, g, draft0, err)) {
                         refuse(err);
                         continue;
                     }
@@ -27231,7 +27323,7 @@ int main(int argc, char** argv) {
                     sample_main_kv_stream(false);
                     const auto kv_post_file_restore = strata::program::kv_stream_telemetry::make_scope_exit(
                         [&] { sample_main_kv_stream(false); });
-                    if (strata::core::conversation_snapshot_restore(image, ss, g, session_draft, err) !=
+                    if (strata::core::conversation_snapshot_restore(image, ss, g, draft0, err) !=
                         strata::core::ConversationRestore::restored) {
                         // validated above: a failure here is a transfer failure, after device writes began - never
                         // decode from a partial state; the server starts the engine again
@@ -27242,9 +27334,41 @@ int main(int argc, char** argv) {
                         std::fflush(stdout);
                         return 1;
                     }
+                    for (size_t k = 0; k < n_st; ++k) {
+                        const strata::core::OnDevice on(stages[k]->dev);
+                        if (strata::core::conversation_snapshot_restore(image.stage_images[k], stages[k]->ss, g,
+                                draft_of(k), err) != strata::core::ConversationRestore::restored) {
+                            std::fprintf(stderr, "strata serve: session restore %s: stage CUDA%d transfer failed: %s\n",
+                                         path.c_str(), stages[k]->dev, err.c_str());
+                            std::printf("FATAL restoring the session file failed after the device state was changed "
+                                        "(stage CUDA%d): %s\n", stages[k]->dev, err.c_str());
+                            std::fflush(stdout);
+                            return 1;
+                        }
+                        if (cudaDeviceSynchronize() != cudaSuccess) {
+                            std::printf("FATAL restoring the session file: stage CUDA%d sync failed\n", stages[k]->dev);
+                            std::fflush(stdout);
+                            return 1;
+                        }
+                    }
                     live = std::move(image.live.ids);
                     live_imgs = std::move(image.live.imgs);
-                    checks = std::move(image.checkpoints);
+                    // Re-assemble the checkpoint chain from the per-stage images (the split's inverse).  A restored
+                    // image carries no `complete` flags, so merge treats every position as whole (conversation_cache).
+                    if (n_st == 0) {
+                        checks = std::move(image.checkpoints);
+                    } else {
+                        strata::core::ConversationCheckpointSplit cs;
+                        cs.stage0 = std::move(image.checkpoints);
+                        for (auto& si : image.stage_images) cs.parts.push_back(std::move(si.checkpoints));
+                        if (!strata::core::conversation_checkpoints_merge(std::move(cs), checks)) {
+                            // Prevalidated stage by stage; a merge failure means the per-stage checkpoints do not line
+                            // up (a corrupt file).  The device state is already written: fatal, never decode from it.
+                            std::printf("FATAL restoring the session file: the stage checkpoints do not reassemble\n");
+                            std::fflush(stdout);
+                            return 1;
+                        }
+                    }
                     for (const ConvCheckpoint& c : checks) check_clock = std::max(check_clock, c.used);
                     cvec_cached = image.cvec;
 #ifdef STRATA_WITH_LOOP
