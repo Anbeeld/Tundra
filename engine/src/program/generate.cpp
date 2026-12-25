@@ -195,6 +195,9 @@
 #include "strata/spec/draft_controller.hpp"
 #include "strata/spec/draft_adapter.hpp"
 #include "strata/program/runtime_config.hpp"
+#ifdef STRATA_AMPERE_Q4_WIDE
+#include "strata/program/ampere_q4.hpp"
+#endif
 #include "../backends/cuda/provider.hpp"
 using DraftControl = strata::spec::DraftController;
 using DraftReady = DraftControl::Readiness;
@@ -5246,6 +5249,9 @@ int main(int argc, char** argv) {
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
                 cuda_experts = strata::cuda_provider::read_expert_defaults(cuda_start,
                     strata::core::nv_default_env(m0, n0, strata::qwen_defaults_026(), main_vram, CUDART_VERSION, main_sm75_tc, main_sms));
+#endif
+#ifdef STRATA_AMPERE_Q4_WIDE
+                strata::program::ampere_q4_profile(nd, m0, n0, main_sms);
 #endif
                 strata::core::apply_nv_defaults(m0, n0, main_vram, CUDART_VERSION, main_sm75_tc, main_sms);
 #elif defined(STRATA_HIP_GFX906)
