@@ -3,7 +3,7 @@
 Engine 0.1.62 skips with rank 7 when the variable is unset (CUDA, HIP gfx1200/gfx1201), and 0.2.17 ships on it, so Control sets the variable at every
 engine start: "0" when neither the person's own environment nor the model's run config names it, so an install made before 0.2.17 starts Off without a
 new setup.  STRATA_ROUTE_TAIL_SKIP=7 (On) in the run config, or any value in the person's own environment, is kept as it is.
-Order: the person's own environment, then the run config's "env" over it, then Control's default for what is still unset.
+On normal launches the process environment takes precedence over the saved profile, followed by the default.
 """
 from __future__ import annotations
 

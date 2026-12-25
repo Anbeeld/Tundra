@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT.parent / "tools" / "packaging"))
 sys.path.insert(0, str(ROOT))
 import make_local_feed as mlf  # noqa: E402
-from strata_control import brand_names as brand  # noqa: E402
+from strata_control import brand_names as brand
 
 # the fixture Terminal is built for the machine the test runs on: install.sh picks its archive by uname
 PLAT = "linux-aarch64" if sys.platform.startswith("linux") and platform.machine().lower() in ("aarch64", "arm64") else "linux-x86_64"
