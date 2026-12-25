@@ -109,8 +109,7 @@
           "vision": {
             "enum": [
               "cpu",
-              "gpu",
-              "off"
+              "gpu"
             ]
           },
           "parallel": {
@@ -128,7 +127,23 @@
         ]
       },
       "invariants": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "mean_kl_lt": {
+            "const": 0.01
+          },
+          "mode": {
+            "const": "strict"
+          },
+          "id_parity": {
+            "const": true
+          }
+        },
+        "required": [
+          "mean_kl_lt",
+          "mode",
+          "id_parity"
+        ]
       },
       "known_gaps": {
         "type": "array",
@@ -141,6 +156,14 @@
       "passport": {
         "type": "string",
         "minLength": 1
+      },
+      "required_features": {
+        "const": [
+          "vision",
+          "prompt_cache",
+          "tools",
+          "thinking"
+        ]
       }
     },
     "required": [
@@ -152,7 +175,8 @@
       "run",
       "invariants",
       "known_gaps",
-      "passport"
+      "passport",
+      "required_features"
     ]
   },
   "minItems": 28,

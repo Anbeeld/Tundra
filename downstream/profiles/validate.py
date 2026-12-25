@@ -25,6 +25,9 @@ def read(path):
 
 def validate(rows, w5=None):
     schema = read(HERE / "ampere-matrix.schema.json")
+    canonical = read((w5 or HERE.parents[1] / "configs/ampere-profiles") / "schema.json")
+    if schema["items"]["properties"]["required_features"] != canonical["properties"]["required_features"]:
+        raise ValueError("required features differ from the release schema")
     Draft7Validator.check_schema(schema)
     Draft7Validator(schema).validate(rows)
     left = set(itertools.product(TARGETS, HARDWARE))
@@ -49,7 +52,7 @@ def validate(rows, w5=None):
             if {p["mode"] for p in modes} != {"strict", "fast-adaptive"} or len(modes) != 2:
                 raise ValueError("incomplete W5 profiles")
             for p in modes:
-                Draft7Validator(read(w5 / "schema.json")).validate(p)
+                Draft7Validator(canonical).validate(p)
                 if (p["model"], p["gpu"], p["logical_devices"], p["engine_target"]) != (
                         name, gpu, run["gpu"], TARGETS[name]):
                     raise ValueError("W5 mismatch " + row["id"])
@@ -61,7 +64,7 @@ def validate(rows, w5=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--w5", type=Path, help="path to configs/ampere-profiles")
+    parser.add_argument("--w5", type=Path, default=HERE.parents[1] / "configs/ampere-profiles", help="path to configs/ampere-profiles")
     parser.add_argument("--export", type=Path, help="emit matching W5 templates")
     args = parser.parse_args()
     data = read(HERE / "ampere-matrix.json")
