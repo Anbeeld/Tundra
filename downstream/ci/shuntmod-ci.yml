@@ -31,7 +31,7 @@ jobs:
           base=$(cat downstream/sync/upstream.rev)
           git merge-base --is-ancestor "$base" HEAD
           git diff --exit-code "$base" -- terminal/data/settings-register.json
-          python3 downstream/sync/diff_budget.py "$base" --against-w5
+          python3 downstream/sync/diff_budget.py "$base"
           python3 downstream/sync/disable_upstream_workflows.py --dry-run
           python3 downstream/gate/check_licenses.py
       - name: Profiles, compatibility and regressions

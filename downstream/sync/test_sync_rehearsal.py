@@ -158,8 +158,8 @@ def test_fail_closed(repo):
     run, git, _ = repo
     Path(".github/workflows/release.yml").write_text("name: New")
     assert "Review workflows" in run(*DISABLE, ok=False)
-    Path("extra").write_text("more\n" * 21)
-    git("add", "extra")
+    Path("README.md").write_text("more\n" * 2451)
+    git("add", "README.md")
     assert "budget exceeded" in run(
         "python3", "downstream/sync/diff_budget.py", "main", ok=False
     )
@@ -195,3 +195,52 @@ def test_register_drift(repo):
     assert "settings-register" in run(*SYNC_CMD, "--continue", ok=False)
     assert git("rev-parse", "HEAD") == git("rev-parse", "main")
     git("merge", "--abort")
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_offline_sync_with_product_branch(repo, explicit):
+    run, git, states = repo
+    git("branch", "-m", "shuntmod/main")
+    original = git("rev-parse", "HEAD")
+    # With active workflows, an online check would reject this import.
+    if explicit:
+        git("switch", "--detach")
+    options = ("--branch", "shuntmod/main") if explicit else ()
+    output = run(*SYNC_CMD, "--offline", "--allow-fresh", *options)
+    assert "Dry run" in output
+    assert git("rev-parse", "HEAD^1") == original
+    assert git("rev-parse", "HEAD^2") == git("rev-parse", "v0.2.43^{commit}")
+    assert json.loads(states.read_text()) == dict.fromkeys(DISABLED, "active")
+    cache = Path("engine/build/ampere-first/CMakeCache.txt").read_text()
+    for family in ("GLIMMER", "NANO"):
+        assert f"STRATA_{family}_SM86:UNINITIALIZED=ON" in cache
+
+
+def test_offline_still_checks_local_inventory(repo):
+    run, git, _ = repo
+    Path(".github/workflows/unreviewed.yml").write_text("name: new")
+    git("add", ".")
+    git("commit", "-m", "unreviewed workflow")
+    assert "Review workflows" in run(*SYNC_CMD, "--allow-fresh", "--offline", ok=False)
+
+
+def test_budget_tracks_new_files_and_charges_upstream_edits(repo):
+    run, git, _ = repo
+    cmd = ("python3", "downstream/sync/diff_budget.py", "main")
+    nano = Path("engine/src/nemochonk")
+    (nano / "sm86").mkdir(parents=True)
+    (nano / "nc_main.cpp").write_text("upstream\n")
+    Path("terminal/setup.py").write_text("old\n")
+    git("add", ".")
+    git("commit", "-m", "upstream files")
+    (nano / "sm86/serve.inc").write_text("line\n" * 4000)
+    Path("extra").write_text("line\n" * 3000)
+    git("add", ".")
+    output = run(*cmd, "--limit", "0")
+    assert "island: 1 files, 4000 lines" in output
+    assert "standalone: 1 files, 3000 lines" in output
+    Path("terminal/setup.py").write_text("new\n" * 700)
+    assert "hot 701 > 700" in run(*cmd, ok=False)
+    git("restore", "terminal/setup.py")
+    git("rm", "engine/src/nemochonk/nc_main.cpp")
+    assert "must match upstream" in run(*cmd, ok=False)
