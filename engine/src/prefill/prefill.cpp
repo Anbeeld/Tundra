@@ -103,6 +103,7 @@
 #include "strata/kernels/cvec.hpp"
 #ifdef STRATA_WITH_LOOP
 #include "strata/kernels/loop_adapter.hpp"
+#include "strata/program/runtime_config.hpp"
 #endif
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/core/layer.hpp"
@@ -5391,7 +5392,14 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #endif
 #ifdef STRATA_WITH_LOOP
     const auto& la_pf = strata::kernels::loop_adapter();
-    const bool loop_on = la_pf.loaded() && !loop_bypass_;
+    // Only for a local prompt. Cyclic stage visits own their pass order.
+    // Extra passes get no prompt KV in this mode and retrieval can regress.
+    static const bool single = [] {
+        const char* v = strata::program::RuntimeConfig::value("STRATA_LOOP_PREFILL_SINGLE");
+        return v && std::strcmp(v, "1") == 0;
+    }();
+    const bool prompt_bypass = loop_bypass_ || (single && la_pf.loaded() && !cyc_ && !cyc_vis_ && !next_ && LB == 0 && (LE < 0 || LE == g.n_layers));
+    const bool loop_on = la_pf.loaded() && !prompt_bypass;
     const float eff_cd_omega = loop_on ? (loop_req_set_ ? loop_cd_omega_ : la_pf.cd_omega) : 0.0f;
     const bool eff_cd_thinking = loop_req_set_ ? loop_cd_thinking_ : la_pf.cd_thinking;
     std::vector<float> cd_omega_host;
@@ -5755,7 +5763,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         }
         const auto loop_plan =
             cyc_vis_ != nullptr ? cyc_vis_->steps
-                                : strata::kernels::build_loop_schedule(g.n_layers, g.qsa_interval, LB, LE, loop_bypass_);
+                                : strata::kernels::build_loop_schedule(g.n_layers, g.qsa_interval, LB, LE, prompt_bypass);
 #endif
         int64_t qsa_index = 0, gdn_index = 0;
         for (int64_t l = 0; l < LB; ++l) (core::is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
@@ -6571,7 +6579,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #if defined(STRATA_HAVE_DFLASH2)
 #ifdef STRATA_WITH_LOOP
                 if (!tap_bf16 && half == 0 && tap_block_ && (tap_rows > 0 || (land_rows > 0 && tap_land_dev_ != nullptr)) && tap_slot[(size_t) l] >= 0 &&
-                    strata::kernels::loop_tap_pass(stp, la_pf, loop_bypass_))
+                    strata::kernels::loop_tap_pass(stp, la_pf, prompt_bypass))
                     need_mixed_f32 = true;
 #else
                 if (!tap_bf16 && half == 0 && tap_block_ && (tap_rows > 0 || (land_rows > 0 && tap_land_dev_ != nullptr)) && tap_slot[(size_t) l] >= 0)
@@ -6679,7 +6687,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #if defined(STRATA_HAVE_DFLASH2)
 #ifdef STRATA_WITH_LOOP
                 if (half == 0 && tap_block_ && tap_rows > 0 && tap_slot[(size_t) l] >= 0 &&
-                    strata::kernels::loop_tap_pass(stp, la_pf, loop_bypass_))
+                    strata::kernels::loop_tap_pass(stp, la_pf, prompt_bypass))
 #else
                 if (half == 0 && tap_block_ && tap_rows > 0 && tap_slot[(size_t) l] >= 0)
 #endif
@@ -10409,7 +10417,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #if defined(STRATA_HAVE_DFLASH2)
 #ifdef STRATA_WITH_LOOP
                 if (half == 1 && !tap_block_ && tap_rows > 0 && tap_slot[(size_t) l] >= 0 &&   // DFlash2: this layer's completed output, mean of the streams
-                    strata::kernels::loop_tap_pass(stp, la_pf, loop_bypass_))   // (a looped core: its final pass)
+                    strata::kernels::loop_tap_pass(stp, la_pf, prompt_bypass))   // (a looped core: its final pass)
 #else
                 if (half == 1 && !tap_block_ && tap_rows > 0 && tap_slot[(size_t) l] >= 0)   // DFlash2: this layer's completed output, mean of the streams
 #endif

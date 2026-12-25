@@ -59,6 +59,10 @@ bool conversation_session_read_limits(SessionReadLimits& limits, const SessionSt
                                       const QsaState* draft, uint64_t max_tokens, uint64_t max_checkpoints,
                                       std::string& error);
 
+bool conversation_stage_read_limits(SessionReadLimits::SessionStageLimits& stage, const SessionState& session,
+                                    const ModelGeometry& g, const QsaState* draft, uint64_t max_tokens,
+                                    std::string& error);
+
 struct ConversationStateSizes {
     size_t gdn = 0, ple = 0, tail = 0, dead = 0, block_pos = 0;
 };

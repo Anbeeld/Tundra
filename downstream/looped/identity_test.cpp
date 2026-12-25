@@ -21,9 +21,9 @@ int main(int argc, char** argv) {
         return session_config_fingerprint(c);
     };
     auto files = [&] {
-        std::vector<SessionModelFile> f;
+        SessionInputs f;
         ampere::looped::inputs(f, a);
-        return f;
+        return session_model_inputs(f);
     };
     auto model = [&] {
         uint64_t id = 0;
@@ -64,6 +64,8 @@ int main(int argc, char** argv) {
                 assert(!a.loaded() && files().empty());
             } else {
                 assert(a.loaded() && key > 1);
+                expected.loop_passes = passes;
+                expected.loop_cd_omega = a.cd_omega;
                 expected.switches.emplace_back("loop_key_lo", static_cast<uint32_t>(key));
                 expected.switches.emplace_back("loop_key_hi", key >> 32);
             }

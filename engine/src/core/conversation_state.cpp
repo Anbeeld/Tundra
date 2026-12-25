@@ -68,6 +68,12 @@ bool copy(void* dst, const void* src, size_t bytes, std::string& error, bool que
 size_t owned_qsa(const SessionState& ss) { return (size_t) std::max<int64_t>(ss.qsa_alloc, 0); }
 const QsaState& owned(const SessionState& ss, size_t j) { return ss.qsa_states[(size_t) ss.qsa_ord0 + j]; }
 
+// The token bound a session's read limits can ever use: at most the caller's max_tokens, never more than the
+// session's own cells.  Shared by the per-stage and whole-session read limits so the clamp is defined once.
+uint64_t read_limit_tokens(uint64_t max_tokens, const SessionState& ss) {
+    return std::min<uint64_t>(max_tokens, (uint64_t) ss.max_cells);
+}
+
 bool image_keys(const std::vector<ConversationImageKey>& images, size_t tokens) {
     int64_t previous = -1;
     for (const auto& image : images) {
@@ -807,7 +813,7 @@ bool conversation_session_read_limits(SessionReadLimits& limits, const SessionSt
     ConversationStateSizes z;
     if (!conversation_session_sizes(g, ss, z, error)) return false;
     if (ss.max_cells < 0) return fail(error, "invalid session cells");
-    const uint64_t tokens = std::min<uint64_t>(max_tokens, (uint64_t) ss.max_cells);
+    const uint64_t tokens = read_limit_tokens(max_tokens, ss);
     const size_t layers = owned_qsa(ss);
     if ((owned_qsa(ss) && !ss.qsa_states)) return fail(error, "invalid session running-state targets");
     size_t tails = 0, dead = 0, block_pos = 0;
@@ -831,6 +837,17 @@ bool conversation_session_read_limits(SessionReadLimits& limits, const SessionSt
         if (!conversation_kv_part_sizes(*draft, g, dupto, false, l.max_kv_bytes.back(), error)) return false;
     }
     limits = std::move(l);
+    return true;
+}
+
+bool conversation_stage_read_limits(SessionReadLimits::SessionStageLimits& stage, const SessionState& session,
+                                    const ModelGeometry& g, const QsaState* draft, uint64_t max_tokens,
+                                    std::string& error) {
+    SessionReadLimits limits;
+    if (!conversation_session_read_limits(limits, session, g, draft, max_tokens, 0, error)) return false;
+    stage.layer_range = *limits.layer_range;
+    stage.max_state_bytes = limits.max_state_bytes;
+    stage.max_kv_bytes = std::move(limits.max_kv_bytes);
     return true;
 }
 
