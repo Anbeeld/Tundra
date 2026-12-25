@@ -42,3 +42,4 @@ This inventories declarations, not an independent chain-of-title review.
 The full notices are in third_party/project-maya/LICENSE. No external quantization codebooks are imported.
 
 - H3. alesha-pro/project-maya b95b59edc4e5cd2bd059834d0a317f4b410e4498, src/ds4/ds4_gguf.cu lines 501-682, 1629-1678, alesha-pro, MIT. CUDA Q8 staging, tensor core math, checks and dispatch adapted to Strata launches.
+- H1. alesha-pro/maya-inkling-mini 262540e42ddc3523ee8b0e1cb94fa3cd9d879210, src/ik2/ik2_kernels.cu lines 32-33, 189-203, 1017-1022, 3201-3209, 6030-6033, 6704-6710, 7522-7855, 7888-7895, 7982-8143 and launch choices 9274-9282. MIT, alesha-pro (grouped and IQ changes), Project Maya contributors including OscarSheng and cobra91. Uses Strata routing, SITU and existing grids. STRATA_INK_VERIFY_IQ=1 changes the activation arithmetic for both decode and short windows. No new dense repack.
