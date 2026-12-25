@@ -98,8 +98,9 @@ def problems(name, data, files, changed=True, added=None):
         if ref not in files and not any(item.startswith(ref + "/") for item in files):
             yield "missing link " + target
     refs = set(REF.findall(data))
-    if public and changed:
-        refs.update(re.findall(r"(?<![\w./(-])(?:engine/)?third_party/[\w.+/-]+", data))
+    if changed:
+        delta = data if public or added is None else "\n".join(added)
+        refs.update(re.findall(r"(?<![\w./(-])(?:engine/)?third_party/[\w.+/-]+", delta))
     for ref in refs:
         ref = ref.rstrip("./")
         if {ref, "engine/" + ref} & files:

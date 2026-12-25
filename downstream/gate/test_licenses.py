@@ -14,6 +14,13 @@ class Gate(unittest.TestCase):
         for ref in [MAYA + "NOTICE.md", "engine/third_party/" + "foo/LICENSE", "third_party/" + "../LICENSE"]:
             self.assertTrue(list(problems("README.md", ref, set())))
 
+    def test_source_references_beyond_the_license_file(self):
+        text = "// See third_party/" + "missing/credits.txt"
+        self.assertTrue(list(problems("a.cu", text, set())))
+        self.assertTrue(list(problems("a.cpp", text, set(), added=[text])))
+        self.assertFalse(list(problems("a.cpp", text, set(), added=["int x;"])))
+        self.assertFalse(list(problems("a.cu", text, {"third_party/" + "missing/credits.txt"})))
+
     def test_license(self):
         for header in ["Project Maya Attribution" + " License", "SPDX-License-" + "Identifier: GPL-3.0",
                        "Licensed under the Apache" + " License", "SPDX-License-" + "Identifier: MIT AND BSD"]:
