@@ -1,0 +1,298 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "model": {
+      "enum": [
+        "qwen4-35b-a3b",
+        "mistral5-nano-95b",
+        "muse-glimmer-15-30b",
+        "inkling2-mini",
+        "hy41-flash",
+        "dsv41-flash"
+      ]
+    },
+    "gpu": {
+      "const": "RTX 3090"
+    },
+    "cards": {
+      "type": "integer",
+      "enum": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    "mode": {
+      "enum": [
+        "strict",
+        "fast-adaptive"
+      ]
+    },
+    "cache": {
+      "enum": [
+        "frozen",
+        "adaptive"
+      ]
+    },
+    "max_ulp": {
+      "enum": [
+        null,
+        0
+      ]
+    },
+    "mean_kl_lt": {
+      "const": 0.01
+    },
+    "id_parity": {
+      "const": true
+    },
+    "qualified": {
+      "const": false
+    },
+    "engine_target": {
+      "type": "string"
+    },
+    "logical_devices": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 3
+      }
+    },
+    "build_preset": {
+      "const": "ampere-first"
+    },
+    "required_features": {
+      "const": [
+        "vision",
+        "prompt_cache",
+        "tools",
+        "thinking"
+      ]
+    }
+  },
+  "required": [
+    "model",
+    "gpu",
+    "cards",
+    "mode",
+    "cache",
+    "max_ulp",
+    "mean_kl_lt",
+    "id_parity",
+    "qualified",
+    "engine_target",
+    "logical_devices",
+    "build_preset",
+    "required_features"
+  ],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "mode": {
+          "const": "strict"
+        },
+        "cache": {
+          "const": "frozen"
+        },
+        "max_ulp": {
+          "const": 0
+        }
+      }
+    },
+    {
+      "properties": {
+        "mode": {
+          "const": "fast-adaptive"
+        },
+        "cache": {
+          "const": "adaptive"
+        },
+        "max_ulp": {
+          "const": null
+        }
+      }
+    }
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "model": {
+            "const": "qwen4-35b-a3b"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "engine_target": {
+            "const": "strata"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "model": {
+            "const": "mistral5-nano-95b"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "engine_target": {
+            "const": "strata-nemochonk"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "model": {
+            "const": "muse-glimmer-15-30b"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "engine_target": {
+            "const": "strata-glimmer"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "model": {
+            "const": "inkling2-mini"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "engine_target": {
+            "const": "strata-inkling"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "model": {
+            "const": "hy41-flash"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "engine_target": {
+            "const": "strata-hy4"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "model": {
+            "const": "dsv41-flash"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "engine_target": {
+            "const": "strata-dsv41"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "cards": {
+            "const": 1
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "logical_devices": {
+            "const": [
+              0
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "cards": {
+            "const": 2
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "logical_devices": {
+            "const": [
+              0,
+              1
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "cards": {
+            "const": 3
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "logical_devices": {
+            "const": [
+              0,
+              1,
+              2
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "cards": {
+            "const": 4
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "logical_devices": {
+            "const": [
+              0,
+              1,
+              2,
+              3
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

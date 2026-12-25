@@ -1,0 +1,91 @@
+name: shuntmod release candidates
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Numeric release version
+        type: string
+        required: true
+permissions:
+  contents: read
+env:
+  CUDA_VISIBLE_DEVICES: ""
+  VERSION: ${{ inputs.version }}
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.8.1-devel-ubuntu22.04
+    timeout-minutes: 330
+    env:
+      CUDAToolkit_ROOT: /usr/local/cuda-12.8
+    steps:
+      - run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y git ninja-build python3-pip build-essential
+          python3 -m pip install cmake==3.31.10
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile both Ampere targets
+        working-directory: engine
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cmake --preset ampere-pair
+          cmake --build build/ampere-pair --target SpillGate -j 3
+      - name: Archive and check Ubuntu 22.04 ABI
+        run: |
+          python3 downstream/ci/package.py engine/build/ampere-pair --version "$VERSION"
+          python3 tools/packaging/release/scan_tar_abi.py dist/*.tar.gz --ceiling 2.35
+          (cd dist && sha256sum -c SHA256SUMS)
+          mkdir smoke
+          tar xzf dist/*.tar.gz -C smoke
+          smoke/bin/shuntmod --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shuntmod-linux-x86_64-cuda12.8
+          path: dist/
+          if-no-files-found: error
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - uses: Jimver/cuda-toolkit@c35baa1a18fd1fc9dcf47c5bd839bf30559c0bc3 # v0.2.24
+        with:
+          cuda: "12.8.1"
+          method: local
+      - name: Compile both Ampere targets
+        working-directory: engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install cmake==3.31.10 ninja
+          $env:CUDAToolkit_ROOT = $env:CUDA_PATH.Replace("\","/")
+          cmake --preset ampere-pair
+          cmake --build build/ampere-pair --target ampere-products -j 3
+      - name: Archive and verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          python downstream/ci/package.py engine/build/ampere-pair --version $env:VERSION
+          Get-Content dist/SHA256SUMS | ForEach-Object {
+            $hash, $name = $_ -split '  ', 2
+            if ((Get-FileHash "dist/$name" -Algorithm SHA256).Hash -ne $hash) { throw $name }
+          }
+          Expand-Archive -Path dist/*.zip -DestinationPath smoke
+          & .\smoke\bin\shuntmod.cmd --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shuntmod-windows-x64-cuda12.8
+          path: dist/
+          if-no-files-found: error

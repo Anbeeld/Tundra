@@ -31,10 +31,10 @@ import sys
 import threading
 from pathlib import Path
 
-#: Where the feed is read when nothing else is set: the files of the latest GitHub release of Niko1221/Strata (the same folder the
-#: one-line installers use). Only a feed signed with a key in update_keys.json (or STRATA_UPDATE_TRUSTED_KEYS) is accepted.
-DEFAULT_FEED = "https://github.com/Niko1221/Strata/releases/latest/download/strata-feed.json"
-ENV_FEED = "STRATA_UPDATE_FEED"
+from strata_control import brand_names as brand
+
+DEFAULT_FEED = brand.UPDATE_FEED_URL
+ENV_FEED = brand.ENV_PREFIX + "UPDATE_FEED"
 
 ENV_APP_VERSION = "STRATA_APP_VERSION"
 ENV_AFTER_CONTROL_UPDATE = "STRATA_AFTER_CONTROL_UPDATE"
@@ -42,9 +42,10 @@ FLAG_AFTER_CONTROL_UPDATE = "--_after-control-update"
 
 
 def default_feed() -> str:
-    """DEFAULT_FEED for this machine: a Linux ARM64 machine (the DGX Spark) reads strata-feed-linux-aarch64.json from the same release."""
     from strata_control import feed as feedmod
-    return DEFAULT_FEED.rsplit("/", 1)[0] + "/" + feedmod.feed_name()
+    if DEFAULT_FEED.endswith("/" + feedmod.FEED_NAME):
+        return DEFAULT_FEED.rsplit("/", 1)[0] + "/" + feedmod.feed_name()
+    return DEFAULT_FEED
 
 
 def _common(p: argparse.ArgumentParser) -> None:
@@ -148,14 +149,15 @@ def _emit_factory(a, lines: list):
 
 def _feed_source(a, root: Path) -> str:
     from strata_control import updater
-    if a.feed:
-        return a.feed
-    if os.environ.get(ENV_FEED):
-        return os.environ[ENV_FEED]
-    remembered = (updater.State(root).data.get("feed") or {}).get("source")
-    if remembered == DEFAULT_FEED:                    # the common feed remembered from before: a Linux ARM64 machine reads its own file
+    explicit = a.feed or os.environ.get(ENV_FEED) or os.environ.get("STRATA_UPDATE_FEED")
+    if explicit:
+        return explicit
+    saved = (updater.State(root).data.get("feed") or {}).get("source")
+    if saved == DEFAULT_FEED:
         return default_feed()
-    return remembered if _may_be_remembered(remembered) else default_feed()
+    if _may_be_remembered(saved) and "niko1221/strata" not in saved.lower():
+        return saved
+    return default_feed()
 
 
 def _may_be_remembered(source) -> bool:
@@ -478,6 +480,8 @@ def run(a) -> int:
         trusted = signing.load_trusted_keys()
         ctx.trusted = trusted
         ctx.source = _feed_source(a, root)
+        if not ctx.source or "niko1221/strata" in ctx.source.lower():
+            return fail("No independent update feed configured", 2)
         if signing.extra_keys_in_effect() and not machine:
             print(f"note: trusting the extra keys in {os.environ.get(signing.ENV_EXTRA_KEYS)} (a test setup)", file=sys.stderr)
         if a.check:
@@ -488,7 +492,7 @@ def run(a) -> int:
                 _print_check(report)
             return 0
         if not machine and not is_after_control_update(a):
-            print(f"Strata update ({ctx.source})")
+            print(f"{brand.APP_NAME} update ({ctx.source})")
         from strata_control import engine_update
         want_handoff = (not a.no_control and not is_after_control_update(a)
                         and not os.environ.get(handover.ENV_OFF) and (not a.no_engine or a.app))

@@ -1,0 +1,35 @@
+name: Ampere release checks
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  SpillGate:
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.8.1-devel-ubuntu22.04
+    timeout-minutes: 240
+    env:
+      CUDAToolkit_ROOT: /usr/local/cuda
+      CUDA_VISIBLE_DEVICES: ""
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          apt-get update
+          apt-get install -y ninja-build python3-pip
+          python3 -m pip install cmake==3.31.10 numpy pytest jsonschema jinja2 pyyaml regex psutil requests pillow
+      - run: |
+          python3 configs/ampere-profiles/validate_profiles.py
+          python3 -m pytest -q tools/ampere_gate
+          cd engine
+          cmake --preset ampere-first
+          cmake --build build/ampere-first --target SpillGate -j 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sm86-resources
+          path: engine/build/ampere-first/spills.*
+          if-no-files-found: error

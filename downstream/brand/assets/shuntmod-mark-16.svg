@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img">
+<title>shuntmod</title>
+<rect x="0" y="0" width="16" height="16" rx="0" fill="#0B0C0F"/>
+<rect x="1" y="2" width="2" height="5" rx="0" fill="#C9CED3"/>
+<rect x="4" y="2" width="8" height="5" rx="0" fill="#FF4A1C"/>
+<rect x="13" y="2" width="2" height="5" rx="0" fill="#C9CED3"/>
+<rect x="1" y="9" width="2" height="5" rx="0" fill="#C9CED3"/>
+<rect x="4" y="9" width="8" height="5" rx="0" fill="#C9CED3"/>
+<rect x="13" y="9" width="2" height="5" rx="0" fill="#C9CED3"/>
+</svg>

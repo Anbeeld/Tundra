@@ -1,0 +1,318 @@
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "terminal"))
+from serve import server
+from strata_cli import cli, update_cmd
+from strata_control import brand_names as brand
+
+
+def test_names():
+    assert not brand.UPDATE_FEED_URL or "niko1221/strata" not in brand.UPDATE_FEED_URL.lower()
+    assert update_cmd.default_feed() == brand.UPDATE_FEED_URL
+    assert cli.parser().prog == brand.CLI_PROG
+    assert brand.APP_NAME.encode() in brand.render_index(
+        (ROOT / "terminal/serve/web/index.html").read_bytes()
+    )
+    assert server.make_handler(None).server_version == brand.CLI_PROG
+    assert brand.engine_name("mock") == "mock"
+
+
+@pytest.mark.parametrize("engine", ["strata", brand.CLI_PROG])
+@pytest.mark.parametrize(
+    "legacy,current,inherited,expected",
+    [
+        ("7", None, {}, "7"),
+        ("7", "0", {}, "0"),
+        (None, "3", {}, "3"),
+        ("7", "8", {"STRATA_TEST_SETTING": "5"}, "5"),
+        (
+            "7",
+            "8",
+            {"STRATA_TEST_SETTING": "5", brand.ENV_PREFIX + "TEST_SETTING": "0"},
+            "0",
+        ),
+    ],
+)
+def test_real_child(engine, legacy, current, inherited, expected, tmp_path, monkeypatch):
+    for k, v in inherited.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv(brand.ENV_PREFIX + "OWNER_ATTEST_KEY", "do-not-propagate")
+    # No hardware probe, process cleanup or server loop. Actual server parser,
+    # engine selection, config loader, StrataEngine, lifeline and OS child.
+    exe = tmp_path / "probe"
+    key = brand.ENV_PREFIX + "TEST_SETTING"
+    exe.write_text(f"""#!{sys.executable}
+import json, os, sys
+assert sys.argv[1] == '--serve'
+assert not any(k.endswith('_OWNER_ATTEST_KEY') for k in os.environ)
+with open('observed','w') as out:
+    json.dump([os.environ['STRATA_TEST_SETTING'], os.environ[{key!r}]],out)
+print('READY 4096',flush=True)
+for line in sys.stdin:
+    if line.strip() == 'QUIT': break
+""")
+    exe.chmod(0o700)
+    env = {k: v for k, v in (("STRATA_TEST_SETTING", legacy), (key, current)) if v is not None}
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps(
+            {
+                "exe": str(exe),
+                "cwd": str(tmp_path),
+                "env": env,
+                "args": [],
+                "tokenizer": str(tmp_path),
+                "model_name": "probe",
+                "backend": "cpu",
+            }
+        )
+    )
+    (tmp_path / "vocab.json").write_text('{"A":0}')
+    (tmp_path / "merges.txt").write_text("")
+    (tmp_path / "token_type.json").write_text("[1]")
+    args = cli.parser().parse_args(["serve", "--engine", engine, "--config", str(config), "--port", "0"])
+    assert args.engine == "strata"
+    for func in (
+        "card_note",
+        "engine_arch_note",
+        "igpu_split_warning",
+        "end_leftover_engines",
+        "engine_nice",
+    ):
+        monkeypatch.setattr(server, func, lambda *a, **k: None)
+    monkeypatch.setattr(server.oomd_pacer, "make_room", lambda a: None)
+    monkeypatch.setattr(server.lifeline, "install_stop_handlers", lambda *a: None)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    start = server.start_engine_or_fallback
+
+    class Done(Exception):
+        pass
+
+    def exercise(*a, **k):
+        process = start(*a, **k)
+        try:
+            assert isinstance(process, server.StrataEngine)
+            assert process.proc.pid != os.getpid()
+            assert json.loads((tmp_path / "observed").read_text()) == [expected] * 2
+        finally:
+            process.close()
+        raise Done
+
+    monkeypatch.setattr(server, "start_engine_or_fallback", exercise)
+    plan, server_args = cli._launch_plan(args.config, args)
+    assert plan["engine_exe"] == str(exe)
+    with pytest.raises(Done):
+        cli._serve_foreground(server._main, server_args, plan, output=args.output, quiet=False)
+
+
+def test_cpp(tmp_path):
+    exe = tmp_path / "brand"
+    subprocess.run(
+        [
+            "c++",
+            "-std=c++17",
+            "-I",
+            ROOT / "engine/include",
+            f'-DSTRATA_BRAND_PREFIX="{brand.ENV_PREFIX}"',
+            Path(__file__).with_name("test_brand.cpp"),
+            ROOT / "downstream/brand/env_alias.cpp",
+            "-o",
+            exe,
+        ],
+        check=True,
+    )
+    env = {"STRATA_EARLY": "old", brand.ENV_PREFIX + "EARLY": "current"}
+    proc = subprocess.run([exe], env=env, capture_output=True, text=True, check=True)
+    assert proc.stderr.count("deprecated") == 1
+
+
+def test_old_cache(tmp_path):
+    (tmp_path / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.24)
+project(probe NONE)
+include("{ROOT}/engine/cmake/BrandShell.cmake")
+file(WRITE "${{CMAKE_BINARY_DIR}}/value" "${{STRATA_GEOMETRY}}")
+""")
+    key = brand.ENV_PREFIX + "GEOMETRY"
+    for flags, expected in [
+        (["-DSTRATA_GEOMETRY=old"], "old"),
+        (["-DSTRATA_GEOMETRY=bad", f"-D{key}=new"], "new"),
+        (["-DSTRATA_GEOMETRY=rollback"], "rollback"),
+    ]:
+        subprocess.run(["cmake", "-S", tmp_path, "-B", tmp_path, *flags], check=True)
+        assert (tmp_path / "value").read_text() == expected
+        assert f"{key}:STRING={expected}" in (tmp_path / "CMakeCache.txt").read_text()
+
+
+def test_remembered_upstream_is_not_reused(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from strata_cli import handover
+    from strata_control import engine_component, updater
+
+    for name in (brand.ENV_PREFIX + "UPDATE_FEED", "STRATA_UPDATE_FEED"):
+        monkeypatch.delenv(name, raising=False)
+    state = updater.State(tmp_path)
+    state.data["feed"] = {
+        "source": "https://github.com/Niko1221/Strata/releases/latest/download/strata-feed.json"
+    }
+    state.save()
+    assert update_cmd._feed_source(SimpleNamespace(feed=None), tmp_path) == brand.UPDATE_FEED_URL
+    assert handover.components_dir({}) == engine_component.components_dir({})
+    assert brand.CLI_PROG in handover.components_dir({}).parts
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_independent_signer(legacy, monkeypatch, tmp_path):
+    from strata_control import signing
+
+    key = signing.generate_key()
+    path = tmp_path / "public.json"
+    path.write_text(json.dumps({"keys": [signing.public_part(key)]}))
+    monkeypatch.setenv("STRATA_UPDATE_TRUSTED_KEYS", str(path if legacy else tmp_path / "wrong"))
+    current = brand.ENV_PREFIX + "UPDATE_TRUSTED_KEYS"
+    monkeypatch.delenv(current, raising=False)
+    if not legacy:
+        monkeypatch.setenv(current, str(path))
+    brand.init_env()
+    trusted = signing.load_trusted_keys()
+    payload = b"fixture"
+    signature = signing.sign_bytes(key, payload)
+    assert signing.verify_bytes(trusted, payload, signature) == key["key_id"]
+    with pytest.raises(signing.SignatureError):
+        signing.verify_bytes(trusted, b"changed", signature)
+
+
+def test_http_brand():
+    from http.client import HTTPConnection
+    from http.server import HTTPServer
+    from threading import Thread
+    from types import SimpleNamespace
+
+    svc = SimpleNamespace(
+        api_key=[],
+        host_names={"127.0.0.1"},
+        allowed_hosts=[],
+        cors_origins=[],
+        model="text",
+        images=SimpleNamespace(model="image"),
+        aliases=["alias"],
+        loaded=lambda: True,
+        reported_ctx=lambda: 4096,
+        output_cap=lambda: 128,
+        has_vision=lambda: True,
+    )
+    with HTTPServer(("127.0.0.1", 0), server.make_handler(svc)) as httpd:
+        thread = Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            for path in ("/", "/v1/models", "/web/locales/en.json", "/web/tokens.css"):
+                client = HTTPConnection(*httpd.server_address, timeout=5)
+                try:
+                    client.request("GET", path)
+                    resp = client.getresponse()
+                    assert resp.status == 200
+                    assert resp.getheader("Server").strip() == brand.CLI_PROG
+                    body = resp.read()
+                    assert b"Niko1221/Strata" not in body
+                    if path == "/":
+                        assert f"<title>{brand.APP_NAME}</title>".encode() in body
+                        assert brand.TAGLINE.encode() in body
+                    elif path == "/web/tokens.css":
+                        assert all(value.encode() in body for value in brand.PALETTE.values())
+                    elif path == "/v1/models":
+                        models = json.loads(body)["data"]
+                        assert [m["id"] for m in models] == ["text", "alias", "image"]
+                        assert all(m["owned_by"] == brand.API_OWNED_BY for m in models)
+                    else:
+                        assert brand.APP_NAME in json.loads(body)["header.github"]
+                finally:
+                    client.close()
+        finally:
+            httpd.shutdown()
+            thread.join()
+
+
+def test_change_manifest_once(tmp_path):
+    import shutil
+
+    bundle = tmp_path / "terminal" / "strata_control"
+    bundle.mkdir(parents=True)
+    shutil.copy(brand.__file__, bundle)
+    manifest = tmp_path / "brand" / "brand.json"
+    manifest.parent.mkdir()
+    cfg = {
+        "app_name": "Test Product",
+        "env_prefix": "TESTPRODUCT_",
+        "cli_prog": "test-product",
+        "repo_slug": "owner/test-product",
+        "update_feed_url": "https://example.org/releases/feed.json",
+        "api_owned_by": "example",
+    }
+    manifest.write_text(json.dumps(cfg))
+    code = """from strata_control import brand_names as b
+assert b.engine_name('test-product') == b.engine_name('strata') == 'strata'
+assert b.APP_NAME == 'Test Product' and b.API_OWNED_BY == 'example'
+assert b.export_env({'TESTPRODUCT_FOO':'0'})['STRATA_FOO']=='0'
+assert b.UPDATE_FEED_URL=='https://example.org/releases/feed.json'
+"""
+    subprocess.run([sys.executable, "-c", code], cwd=bundle.parent, check=True)
+    cmake = tmp_path / "engine" / "cmake"
+    cmake.mkdir(parents=True)
+    shutil.copy(ROOT / "engine/cmake/BrandShell.cmake", cmake)
+    (bundle.parent / "strata.py").write_text("print('probe')")
+    (cmake.parent / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.24)\nproject(verify NONE)\ninclude(cmake/BrandShell.cmake)\n"
+    )
+    build = tmp_path / "build"
+    subprocess.run(["cmake", "-S", cmake.parent, "-B", build, "-DTESTPRODUCT_GEOMETRY=q4_lite"], check=True)
+    assert "STRATA_GEOMETRY:STRING=q4_lite" in (build / "CMakeCache.txt").read_text()
+    assert (build / "cli/strata").resolve() == build / "cli/test-product"
+    assert subprocess.check_output([build / "cli/test-product"], text=True).strip() == "probe"
+    cfg["update_feed_url"] = "https://github.com/Niko1221/Strata/releases/latest/download/x"
+    manifest.write_text(json.dumps(cfg))
+    err = subprocess.run(
+        [sys.executable, "-c", "from strata_control import brand_names"],
+        cwd=bundle.parent,
+        capture_output=True,
+        check=False,
+    )
+    assert err.returncode and b"Invalid brand manifest" in err.stderr
+
+
+@pytest.mark.parametrize("source", ["env", "cache"])
+def test_arch_conflict(tmp_path, source):
+    env = dict(os.environ)
+    env.pop("CUDAARCHS", None)
+    command = ["cmake", "--preset", "ampere-first", "-B", tmp_path]
+    if source == "env":
+        env["CUDAARCHS"] = "80-real"
+    else:
+        command += ["-DCMAKE_CUDA_ARCHITECTURES=80-real"]
+    proc = subprocess.run(command, cwd=ROOT / "engine", env=env, capture_output=True, check=False)
+    assert proc.returncode and b"AMPERE_FIRST requires '86-real'" in proc.stderr
+
+
+def test_terminal_bundle(tmp_path):
+    import shutil
+
+    for directory in ("strata_control", "strata_cli"):
+        shutil.copytree(ROOT / "terminal" / directory, tmp_path / directory)
+    (tmp_path / "bin").mkdir()
+    shutil.copy2(ROOT / "terminal/bin/strata", tmp_path / "bin/strata")
+    (tmp_path / "bin/strata").chmod(0o755)
+    shutil.copy2(ROOT / "terminal/strata.py", tmp_path / "strata.py")
+    brand.stage_package(tmp_path, ["strata"])
+    env = dict(os.environ, STRATA_PYTHON="/missing")
+    env[brand.ENV_PREFIX + "PYTHON"] = sys.executable
+    output = subprocess.check_output([tmp_path / "bin" / brand.CLI_PROG, "--version"], env=env, text=True)
+    assert output.startswith(brand.CLI_PROG + " ")
+    assert brand.package_name("1", "linux") == brand.CLI_PROG + "-terminal-1-linux"
+    assert (tmp_path / "bin/strata").exists()
+    assert (tmp_path / "strata_control/brand.json").read_bytes() == (ROOT / "brand/brand.json").read_bytes()

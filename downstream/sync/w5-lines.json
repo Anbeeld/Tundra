@@ -1,0 +1,198 @@
+{
+  ".github/workflows/ampere-spills.yml": [
+    35,
+    0
+  ],
+  "brand/brand.json": [
+    10,
+    0
+  ],
+  "configs/ampere-profiles/dsv41-flash.profiles.json": [
+    10,
+    0
+  ],
+  "configs/ampere-profiles/hy41-flash.profiles.json": [
+    10,
+    0
+  ],
+  "configs/ampere-profiles/inkling2-mini.profiles.json": [
+    10,
+    0
+  ],
+  "configs/ampere-profiles/mistral5-nano-95b.profiles.json": [
+    10,
+    0
+  ],
+  "configs/ampere-profiles/muse-glimmer-15-30b.profiles.json": [
+    10,
+    0
+  ],
+  "configs/ampere-profiles/qwen4-35b-a3b.profiles.json": [
+    10,
+    0
+  ],
+  "configs/ampere-profiles/schema.json": [
+    298,
+    0
+  ],
+  "configs/ampere-profiles/validate_profiles.py": [
+    36,
+    0
+  ],
+  "engine/CMakePresets.json": [
+    8,
+    0
+  ],
+  "engine/cmake/AmpereFirst.cmake": [
+    52,
+    0
+  ],
+  "engine/cmake/BrandShell.cmake": [
+    52,
+    0
+  ],
+  "engine/cmake/PinnedCuda.cmake": [
+    24,
+    0
+  ],
+  "engine/cmake/SpillGate.cmake": [
+    35,
+    0
+  ],
+  "engine/include/strata/platform/brand_env.hpp": [
+    54,
+    0
+  ],
+  "engine/src/program/generate.cpp": [
+    22,
+    1
+  ],
+  "terminal/serve/server.py": [
+    25,
+    7
+  ],
+  "terminal/serve/web/index.html": [
+    1,
+    1
+  ],
+  "terminal/setup.py": [
+    12,
+    6
+  ],
+  "terminal/strata.py": [
+    2,
+    0
+  ],
+  "terminal/strata_cli/cli.py": [
+    10,
+    5
+  ],
+  "terminal/strata_cli/handover.py": [
+    2,
+    7
+  ],
+  "terminal/strata_cli/update_cmd.py": [
+    18,
+    14
+  ],
+  "terminal/strata_control/brand_names.py": [
+    157,
+    0
+  ],
+  "terminal/strata_control/engine_component.py": [
+    5,
+    4
+  ],
+  "terminal/tests/terminal/test_feed_aarch64.py": [
+    11,
+    4
+  ],
+  "terminal/tools/test_setup_hotfix_tag.py": [
+    2,
+    1
+  ],
+  "terminal/tools/test_setup_pins.py": [
+    3,
+    2
+  ],
+  "terminal/tools/vision/CMakeLists.txt": [
+    4,
+    0
+  ],
+  "terminal/tools/vision/own/CMakeLists.txt": [
+    7,
+    0
+  ],
+  "tools/ampere-gate": [
+    2,
+    0
+  ],
+  "tools/ampere_gate/README.md": [
+    60,
+    0
+  ],
+  "tools/ampere_gate/__init__.py": [
+    1,
+    0
+  ],
+  "tools/ampere_gate/bench_passport.py": [
+    33,
+    0
+  ],
+  "tools/ampere_gate/capture.py": [
+    37,
+    0
+  ],
+  "tools/ampere_gate/check_ptxas_spills.py": [
+    284,
+    0
+  ],
+  "tools/ampere_gate/feature_gate.py": [
+    280,
+    0
+  ],
+  "tools/ampere_gate/gate.py": [
+    244,
+    0
+  ],
+  "tools/ampere_gate/kl_gate.py": [
+    44,
+    0
+  ],
+  "tools/ampere_gate/parity_gate.py": [
+    110,
+    0
+  ],
+  "tools/ampere_gate/release.example.json": [
+    30,
+    0
+  ],
+  "tools/ampere_gate/spill_policy.py": [
+    120,
+    0
+  ],
+  "tools/ampere_gate/test_brand.cpp": [
+    19,
+    0
+  ],
+  "tools/ampere_gate/test_brand.py": [
+    318,
+    0
+  ],
+  "tools/ampere_gate/test_check_ptxas_spills.py": [
+    216,
+    0
+  ],
+  "tools/ampere_gate/test_feature_gate.py": [
+    202,
+    0
+  ],
+  "tools/ampere_gate/test_release.py": [
+    262,
+    0
+  ],
+  "tools/packaging/package_terminal.py": [
+    5,
+    2
+  ]
+}

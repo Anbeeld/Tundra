@@ -70,6 +70,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from strata_control import brand_names as brand
+brand.init_env()
 from strata_control import acquisition
 from strata_control import tls
 from strata_control import netpolicy
@@ -311,12 +313,12 @@ LLAMA_CPP_COMMIT = "3cf03257f219afbe7334045ff7c6a06ac68c627d"
 # "https://github.com/<you>/Strata/releases/latest/download/" (or pass --prebuilt / set STRATA_PREBUILT_URL).
 # With the default, the release of this checkout's own version (PREBUILT_TAG_URL, CMakeLists.txt's version) is
 # tried first and the latest release is the fallback (#214): an older checkout keeps the engine it shipped with.
-PREBUILT_URL = "https://github.com/Niko1221/Strata/releases/latest/download/"
+PREBUILT_URL = f"https://github.com/{brand.REPO_SLUG}/releases/latest/download/" if brand.REPO_SLUG else ""
 # The repository the release assets and their SHA-256 come from; `engine_digest` reads the API here even
 # when --prebuilt points the download somewhere else, because the hash is only worth having if it comes
 # from somewhere the download does not.
-REPO = "Niko1221/Strata"
-PREBUILT_TAG_URL = "https://github.com/Niko1221/Strata/releases/download/v{version}/"
+REPO = brand.REPO_SLUG
+PREBUILT_TAG_URL = f"https://github.com/{REPO}/releases/download/v{{version}}/" if REPO else ""
 PREBUILT_ASSET = "strata-windows-x64.zip" if WIN else "strata-linux-x64.zip"
 # the CUDA libraries the ready-made engine loads (the same CUDA 13.0 it is built with), from NVIDIA's pip packages
 CUDA_WHEELS = ["nvidia-cublas==13.0.2.14", "nvidia-cuda-runtime==13.0.96"]
@@ -1107,6 +1109,8 @@ def progress_figures(have: float, total: float) -> str:
 
 
 def say(msg=""):
+    if isinstance(msg, str) and msg.startswith("Strata - "):
+        msg = brand.APP_NAME + msg[6:]
     print(msg, flush=True)
 
 
@@ -6937,6 +6941,8 @@ def _next_release_note(what: str, err: Exception) -> None:
 def prebuilt_bases(url_base) -> list[str]:
     """Where to look for the ready-made engine, in order (each ending in a slash).  The default: the release of this
     checkout's version first, then the latest (#214); an explicit --prebuilt / STRATA_PREBUILT_URL: only that."""
+    if not url_base:
+        return []
     base = url_base if url_base.endswith(("/", "\\")) else url_base + "/"
     if base != PREBUILT_URL:
         return [base]
@@ -9352,9 +9358,9 @@ def update_pull(argv: list) -> int | None:
         return None
     repo = source_checkout()
     if repo is None:
-        if source_download():
-            say("  This copy of Strata was not made with git, so it cannot fetch new files itself. Download the newest one:")
-            say("    https://github.com/Niko1221/Strata/archive/refs/heads/main.zip")
+        if source_download() and REPO:
+            say(f"  This copy of {brand.APP_NAME} was not made with git, so it cannot fetch new files itself. Download the newest one:")
+            say(f"    https://github.com/{REPO}/archive/refs/heads/main.zip")
             say(f"  unzip it anywhere and run {'START-HERE.bat' if WIN else './setup.sh'} in it: it finds the model files in Strata-data")
             say("  and sets itself up the same way - nothing big is downloaded again.")
             say("  Checking this copy's engine and settings meanwhile ...")

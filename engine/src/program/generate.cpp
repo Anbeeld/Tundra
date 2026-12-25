@@ -36862,6 +36862,13 @@ int main(int argc, char** argv) {
         kvg_start(xcache.slots());
         if (!kvg_ensure(n_prompt + o.max_new + 64, [] { cudaDeviceSynchronize(); })) return 1;
     }
+    // Opt-in standalone diagnostic. Write only the full rows that emit tokens.
+    // The ordinary --dump-logits path omits verify rows on native packs.
+    std::ofstream gate_rows;
+    if (const char* path = std::getenv("STRATA_GATE_ROWS"); path && *path) {
+        gate_rows.open(path, std::ios::binary | std::ios::trunc);
+        if (!gate_rows) return 1;
+    }
     for (int64_t pos = pos_start;; ++pos) {
         // plan v0.3 P6: a native pack's last prompt token is the first verify window (T = 1)
         if (native_pack) { spec_pos = pos; break; }
@@ -36985,7 +36992,7 @@ int main(int argc, char** argv) {
         }
         const bool emit_logits = dump != nullptr &&
             strata::program::logits_selection::selected(pos, dump_positions, o.logits_stride);
-        const bool read_logits = !o.stream_token || o.check_logits || emit_logits;
+        const bool read_logits = !o.stream_token || o.check_logits || emit_logits || gate_rows.is_open();
         if (read_logits && (cudaMemcpyAsync(logits.data(), d_logits, (size_t) n_vocab * 4,
                                            cudaMemcpyDeviceToHost, (cudaStream_t) token_stream) != cudaSuccess ||
                             cudaStreamSynchronize((cudaStream_t) token_stream) != cudaSuccess)) {
@@ -37069,6 +37076,8 @@ int main(int argc, char** argv) {
         // position and recording only from `n_prompt - 1` onward is what keeps the two cases from needing
         // separate handling - and the version that "obviously" only samples after the prompt loses exactly one
         // token's worth of conditioning.
+        if (pos >= n_prompt - 1 && gate_rows.is_open() &&
+            !gate_rows.write(reinterpret_cast<const char*>(logits.data()), n_vocab * sizeof(float))) return 1;
         if (pos >= n_prompt - 1) produced.push_back(next);
         if ((int64_t) produced.size() >= o.max_new) break;
         if (o.stop_eos && pos >= n_prompt - 1 &&
@@ -38414,6 +38423,14 @@ int main(int argc, char** argv) {
                 while (a < T - 1 && window[(size_t) a + 1] == outv[(size_t) a]) ++a;
                 if (ubtree_mode > 0 && !first_window && !from_sfx) ++ub_lin_rounds;
             }
+            if (gate_rows.is_open()) {
+                std::vector<float> row((size_t) ver.vocab());
+                for (int i = 0; i <= a && (int64_t) produced.size() + i < max_new; ++i) {
+                    if (!ver.copy_logits(round_is_tree ? tree_path[i] : i, row.data()) ||
+                        !gate_rows.write(reinterpret_cast<const char*>(row.data()), row.size() * sizeof(float))) return 1;
+                    if (o.stop_eos && std::find(o.eos_ids.begin(), o.eos_ids.end(), outv[(size_t) i]) != o.eos_ids.end()) break;
+                }
+            }
             const bool initial_round = first_window;   // a single-row window: no proposal to learn from
             if (first_window) {
                 first_window = false;
@@ -38700,6 +38717,10 @@ int main(int argc, char** argv) {
     }
     if (o.stage_timing) strata::core::stage_timing_report(g.n_layers);
 
+    if (gate_rows.is_open()) {
+        gate_rows.close();
+        if (!gate_rows) return 1;
+    }
     const int64_t decoded = (int64_t) produced.size();
     std::printf("prompt  :");
     for (int64_t t : o.tokens) std::printf(" %lld", (long long) t);

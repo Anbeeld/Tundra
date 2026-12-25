@@ -1,0 +1,192 @@
+"""Build an unsigned candidate for offline review with the existing feed tools."""
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools/packaging"))
+import feed_tool as ft
+import package_terminal as terminal
+from strata_cli import version as build_version
+from strata_control import engine_component as ec
+from strata_control import feed
+
+PROGRAMS = (
+    "strata",
+    "strata-hy4",
+    "src/inkling2/strata-inkling",
+    "strata-glimmer",
+    "strata-dsv41",
+    "nemochonk/strata-nemochonk",
+    "bin/strata-vision",
+)
+WIN = os.name == "nt"
+PLATFORM = ("windows" if WIN else "linux") + "-x86_64"
+SUFFIX = ".exe" if WIN else ""
+
+
+def programs(build):
+    return [build / (name + SUFFIX) for name in PROGRAMS]
+
+
+def check_images(build, expected):
+    for exe in programs(build):
+        output = subprocess.check_output(["cuobjdump", "--list-elf", exe], text=True)
+        found = set(re.findall(r"sm_[0-9]+[a-z]?", output))
+        if found != set(expected):
+            raise ValueError(f"{exe.name}: unexpected architecture set {found}")
+        print(exe.name, sorted(found))
+
+
+def write_json(file, data):
+    file.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def stage(build, folder, version, archs):
+    folder.mkdir()
+    for program in programs(build):
+        shutil.copy2(program, folder / program.name)
+    if not WIN:
+        subprocess.run(
+            ["cmake", "-P", Path(__file__).with_name("strip_rpath.cmake")],
+            check=True,
+            cwd=folder,
+        )
+    for file in (
+        "LICENSE",
+        "terminal/requirements.txt",
+        "downstream/docs/README.shuntmod.md",
+    ):
+        shutil.copy2(ROOT / file, folder)
+    for file in (
+        "tools/packaging/notices/strata-static-components.txt",
+        "tools/packaging/notices/nvidia-cuda-runtime.txt",
+        "tools/packaging/glimmer/NOTICE-glimmer.txt",
+        "tools/packaging/dsv41/NOTICE-dsv41.txt",
+        "tools/packaging/nemochonk/NOTICE-nemochonk.txt",
+        "engine/src/nemochonk/NOTICE.md",
+        "engine/src/glimmer/hip/LICENSE.gufo",
+        "engine/third_party/zstd-dec/LICENSE",
+        "engine/third_party/stb/LICENSE",
+    ):
+        dest = folder / "licenses" / file
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / file, dest)
+    for sub in ("strata_control", "strata_cli", "serve", "data"):
+        shutil.copytree(
+            ROOT / "terminal" / sub,
+            folder / "terminal" / sub,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "test_*.py", "*.log"),
+        )
+    if build_version() == "unknown":
+        raise ValueError("No engine build number")
+    (folder / "terminal/VERSION").write_text(build_version() + "\n", encoding="utf-8")
+    tools = folder / "terminal/tools"
+    tools.mkdir()
+    entries = tuple(Path(item).stem for item in terminal.TOOLS_SUBSET) + (
+        "nemochonk_tokenizer",
+    )
+    for name in terminal.local_imports(ROOT / "terminal", entries):
+        shutil.copy2(ROOT / "terminal/tools" / (name + ".py"), tools)
+    shutil.copy2(ROOT / "terminal/strata.py", folder / "terminal")
+    shutil.copy2(ROOT / "brand/brand.json", folder / "terminal/strata_control")
+    (folder / "bin").mkdir()
+    if WIN:
+        launcher = folder / "bin/shuntmod.cmd"
+        launcher.write_text('@python "%~dp0..\\terminal\\strata.py" %*\n')
+    else:
+        launcher = folder / "bin/shuntmod"
+        launcher.write_text(
+            '#!/bin/sh\nexec python3 "$(dirname "$0")/../terminal/strata.py" "$@"\n'
+        )
+        launcher.chmod(0o755)
+    files = [
+        {
+            "path": p.relative_to(folder).as_posix(),
+            "bytes": p.stat().st_size,
+            "sha256": ft._sha256(p),
+        }
+        for p in sorted(folder.rglob("*"))
+        if p.is_file()
+    ]
+    manifest = {
+        "schema_version": ec.SCHEMA_VERSION,
+        "id": ec.COMPONENT_ID,
+        "name": ec.COMPONENT_ID,
+        "version": version,
+        "platform": PLATFORM,
+        "backend": "cuda",
+        "variant": "cuda12",
+        "archs": archs,
+        "entrypoint": "strata" + SUFFIX,
+        "files": files,
+        "signature": None,
+        "build_id": subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip(),
+        "notes": "Requires CUDA 12.8 runtime libraries, Python and requirements.txt.",
+    }
+    write_json(folder / ec.MANIFEST, manifest)
+    ec.verify(ec.read_manifest(folder), full=True)
+    return manifest
+
+
+def package(build, out, version, archs):
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", version):
+        raise ValueError("expected a numeric release version")
+    check_images(build, archs)
+    out.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / f"{version}-{PLATFORM}-cuda12.8"
+        manifest = stage(build, folder, version, archs)
+        write_json(out / "manifest.template.json", manifest)
+        entry = ft.pack_engine(
+            folder, out, "zip" if WIN else "tar.gz", prefix="shuntmod", url_prefix=""
+        )
+        doc = {
+            "schema_version": feed.SCHEMA_VERSION,
+            "feed": "strata-updates",
+            "channel": "candidate",
+            "sequence": 0,
+            "generated_at": dt.datetime.now(dt.timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            ),
+            "engine": {"packages": [entry]},
+        }
+        template = out / "feed.template.json"
+        write_json(template, doc)
+        parsed = feed.parse(
+            template.read_bytes(), source=str(template), key_id="unsigned"
+        )
+        if len(parsed.engine) != 1 or parsed.engine[0].sha256 != entry["sha256"]:
+            raise ValueError("incomplete feed")
+        write_json(
+            out / "feed.template.json.sig",
+            {
+                "alg": "ed25519",
+                "key_id": "<offline key ID>",
+                "value": "<offline signature>",
+            },
+        )
+        sums = "".join(f"{ft._sha256(p)}  {p.name}\n" for p in sorted(out.iterdir()))
+        (out / "SHA256SUMS").write_bytes(sums.encode())
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("build", type=Path)
+    p.add_argument("--out", type=Path, default=Path("dist"))
+    p.add_argument("--version", required=True)
+    p.add_argument("--arch", choices=["pair", "86"], default="pair")
+    a = p.parse_args()
+    package(
+        a.build, a.out, a.version, ["sm_86", "sm_80"] if a.arch == "pair" else ["sm_86"]
+    )

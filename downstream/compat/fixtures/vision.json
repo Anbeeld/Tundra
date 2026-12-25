@@ -1,0 +1,7 @@
+{
+  "exe": "build/strata-dsv41",
+  "tokenizer": "tokenizer",
+  "arch": "deepseek41",
+  "args": ["--model", "DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_S.gguf", "--mmproj", "mmproj.gguf", "--vision-mode", "cpu", "--max-context", "32768"],
+  "env": {"STRATA_NO_ARENA_THP": "1"}
+}

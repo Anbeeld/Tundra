@@ -33,6 +33,8 @@ def _preflight(argv):
 
 
 if __name__ == "__main__":
+    from strata_control import brand_names as brand
+    brand.init_env()
     # a newer Control installed by `strata update` takes over before anything heavy is imported (stdlib only)
     from strata_cli.handover import maybe_hand_over, refuse_old_updater
     try:                                               # the app host started this for a long download or pack: it ends with the host (strata_control/parentwatch.py)
