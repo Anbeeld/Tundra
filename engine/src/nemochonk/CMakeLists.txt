@@ -290,6 +290,11 @@ if(_nc_target_cuda_archs)
   set_target_properties(ncx_cpu_expert_test PROPERTIES CUDA_ARCHITECTURES "${_nc_target_cuda_archs}")
 endif()
 
+if(STRATA_BUILD_TESTS OR _nc_standalone)
+  add_executable(nc_eprof_test nc_eprof_test.cpp)
+  add_test(NAME nc_profile_compatibility COMMAND nc_eprof_test "${CMAKE_CURRENT_BINARY_DIR}/nc_eprof_case")
+endif()
+
 option(STRATA_NANO_SM86 "Additional Nano safetensors split/TP4 backend (Linux x86-64)" OFF)
 if(STRATA_NANO_SM86)
   if(NEMOCHONK_HIP OR NOT _nc_is_x86 OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")

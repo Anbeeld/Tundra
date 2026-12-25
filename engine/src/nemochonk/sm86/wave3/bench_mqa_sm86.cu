@@ -27,7 +27,7 @@ __global__ void indices(int *idx, int top, int pos) {
             j < min(n, top) ? (n < top ? n - 1 - j : (int)((long long)(j * 1031 % top) * n / top)) : -1;
 }
 static int single(int argc, char **argv) {
-    assert(argc >= 5);
+    if (!(argc >= 5)) { fprintf(stderr, "usage: %s tokens [heads length sparse]\n", argv[0]); return 2; }
     int T = atoi(argv[1]), H = atoi(argv[2]), L = atoi(argv[3]), sp = atoi(argv[4]);
     int pos = L < T ? L - 1 : L - T, top = 2048, N = T * H * 256, M = (pos + T) * 256;
     Array<B> q(N), k(M), v(M), out(N), ref(N);

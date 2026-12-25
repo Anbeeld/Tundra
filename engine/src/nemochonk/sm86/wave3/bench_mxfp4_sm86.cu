@@ -25,7 +25,7 @@ __global__ void rearrange(B *x, B *y, int *rev, int I) {
         y[i * I + d] = x[rev[i] * I + d];
 }
 static int single(int argc, char **argv) {
-    assert(argc == 4);
+    if (!(argc == 4)) { fprintf(stderr, "usage: %s tokens [width skew]\n", argv[0]); return 2; }
     int T = atoi(argv[1]), I = atoi(argv[2]), mode = atoi(argv[3]), L = 768, K = L * I, N = T * 10,
         E = T <= 4 ? N : 512;
     size_t stride = K + K / 16;

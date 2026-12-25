@@ -30,7 +30,7 @@ struct Fixture {
     }
 };
 int main(int argc, char **argv) {
-    assert(argc >= 3);
+    if (!(argc >= 3)) { fprintf(stderr, "usage: %s tokens heads\n", argv[0]); return 2; }
     int T = atoi(argv[1]), H = atoi(argv[2]), N = (T + 1) * H, S = H * 8192;
     cublasHandle_t h;
     if (cublasCreate(&h) || cublasSetMathMode(h, CUBLAS_PEDANTIC_MATH)) return 2;
