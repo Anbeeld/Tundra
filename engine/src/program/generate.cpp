@@ -346,12 +346,29 @@ void dense_take_back();
 #include <unordered_set>
 #include <vector>
 
+// Full prompt capture is a single-device research option. The split landing remains a 2048-row ring.
+static bool df2_all_taps() {
+    static const bool enabled = [] {
+        const char* v = strata::program::RuntimeConfig::value("STRATA_DF2_TAP_ALL");
+        return v && std::strcmp(v, "1") == 0;
+    }();
+    return enabled;
+}
+
+static int64_t df2_tap_capacity() {
+    static const int64_t cap = [] {
+        const char* v = strata::program::RuntimeConfig::value("STRATA_DF2_TAP_CAP");
+        return v && df2_all_taps() ? std::clamp<int64_t>(std::atoll(v), 2048, 65536) : int64_t{2048};
+    }();
+    return cap;
+}
+
 // STRATA_DF2_TAP_DUMP=FILE (research, off by default): every prompt tap batch the DFlash2 context takes is appended to FILE as
 // int64 pos0, int64 rows, then rows x floats_per_row float32 (the tap rows [rows][taps][n_embd]), for the layer-major / chunk-major
 // equivalence test (DF-08).  Nothing runs without the variable.
 static void df2_tap_dump(const float* dev, int64_t rows, int64_t pos0, int64_t floats_per_row) {
     static const char* path = ::strata::program::RuntimeConfig::value("STRATA_DF2_TAP_DUMP");
-    if (path == nullptr || path[0] == '\0' || rows <= 0) return;
+    if (!path || !*path || std::strcmp(path, "0") == 0 || rows <= 0) return;
     std::vector<float> h((size_t) (rows * floats_per_row));
     if (cudaMemcpy(h.data(), dev, h.size() * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess) return;
     if (std::FILE* f = std::fopen(path, "ab")) {
@@ -18168,7 +18185,7 @@ int main(int argc, char** argv) {
             else if (!(df2_chain ? ver.tapping_chain() : ver.tapping())) why_not = "the verifier keeps no taps here";
             else if ((!prefill_head_alias_df2_bound && !df2.bind(df2_on_last ? last_st->wt : wt, multi_gpu ? &last_st->head : &native_head, df2_vocab_path(), why_not, df2_first ? last_st->dev : -1)) ||
                      !df2.prepare(df2_chain ? df2.landing() : ver.tap_dev(), why_not) ||
-                     !(multi_gpu ? df2_stage_prompt_taps_reserve(why_not) : sp.reserve_taps(df2.tap_layers(), 2048, g.n_embd, why_not, o.draft_tap_block))) {
+                     !(multi_gpu ? df2_stage_prompt_taps_reserve(why_not) : sp.reserve_taps(df2.tap_layers(), df2_tap_capacity(), g.n_embd, why_not, o.draft_tap_block))) {
                 if (why_not.empty()) why_not = "the drafter could not be set up";
             }
             if (!why_not.empty()) {
@@ -18185,7 +18202,8 @@ int main(int argc, char** argv) {
                 else {
                     sp.on_taps = [&](const float* taps, int64_t rows, int64_t pos0, std::string& e) -> bool {
                         df2_tap_dump(taps, rows, pos0, (int64_t) df2.tap_layers().size() * g.n_embd);
-                        return df2.context(taps, rows, pos0, e);
+                        const auto skip = std::max<int64_t>(0, rows - 2047);
+                        return df2.context(taps + skip * df2.tap_layers().size() * g.n_embd, rows - skip, pos0 + skip, e);
                     };
                     if (df2.sparse_kv_enabled()) {
                         sp.on_landmark_taps = [&](const float* taps, int64_t rows, int64_t pos0, int stride, std::string& e) -> bool {
@@ -29547,8 +29565,8 @@ int main(int argc, char** argv) {
                                  (long long) std::max<int64_t>(df2.last_missing, 1));
                 if (multi_gpu) df2_stage_prompt_taps_begin(std::max<int64_t>(0, n - 2047));
                 else {
-                    const int64_t tail_first = std::max<int64_t>(0, n - 2047);
-                    sp.set_taps(df2.tap_layers(), tail_first, 2048, o.draft_tap_block);
+                    const int64_t tail_first = df2_all_taps() ? 0 : std::max<int64_t>(0, n - 2047);
+                    sp.set_taps(df2.tap_layers(), tail_first, df2_tap_capacity(), o.draft_tap_block);
                     if (df2.sparse_kv_enabled() && tail_first > 0) {
                         const char* se = ::strata::program::RuntimeConfig::value("STRATA_R9700_Q4_DF2_LONG_STRIDE");
                         const int64_t chunk_lim = std::min<int64_t>(o.prefill_chunk > 0 ? o.prefill_chunk : 4096, tail_first);
@@ -29568,7 +29586,8 @@ int main(int argc, char** argv) {
                         sp.on_taps = [&](const float* taps, int64_t rows, int64_t pos0, std::string& e) -> bool {
                             df2_tap_dump(taps, rows, pos0, (int64_t) df2.tap_layers().size() * g.n_embd);
                             r97_tdump.write_ctx_taps(taps, rows, pos0, 1);
-                            return df2.context(taps, rows, pos0, e);
+                            const auto skip = std::max<int64_t>(0, rows - 2047);
+                            return df2.context(taps + skip * df2.tap_layers().size() * g.n_embd, rows - skip, pos0 + skip, e);
                         };
                         if (df2.sparse_kv_enabled()) {
                             sp.on_landmark_taps = [&](const float* taps, int64_t rows, int64_t pos0, int stride, std::string& e) -> bool {
@@ -30836,7 +30855,7 @@ int main(int argc, char** argv) {
                     strata::core::CoReadDf2SplitPlan df2_split{};
 #if defined(STRATA_HAVE_DFLASH2)
                     df2_split = strata::core::co_read_df2_plan(
-                        coalesce_cold_df2, use_df2, multi_gpu, df2.sparse_kv_enabled(),
+                        coalesce_cold_df2 && !df2_all_taps(), use_df2, multi_gpu, df2.sparse_kv_enabled(),
                         !df2.tap_layers().empty(), n, q, r);
 #else
                     (void) coalesce_cold_df2;
@@ -36890,8 +36909,12 @@ int main(int argc, char** argv) {
 #if defined(STRATA_HAVE_DFLASH2)
         if (use_df2) {   // the drafter's context: the last 2047 prompt rows' taps
             df2.reset();
-            prefill.set_taps(df2.tap_layers(), std::max<int64_t>(0, n_prompt - 2047), 2048, o.draft_tap_block);
-            prefill.on_taps = [&](const float* taps, int64_t rows, int64_t pos0, std::string& e) -> bool { df2_tap_dump(taps, rows, pos0, (int64_t) df2.tap_layers().size() * g.n_embd); return df2.context(taps, rows, pos0, e); };
+            prefill.set_taps(df2.tap_layers(), df2_all_taps() ? 0 : std::max<int64_t>(0, n_prompt - 2047), df2_tap_capacity(), o.draft_tap_block);
+            prefill.on_taps = [&](const float* taps, int64_t rows, int64_t pos0, std::string& e) -> bool {
+                df2_tap_dump(taps, rows, pos0, (int64_t) df2.tap_layers().size() * g.n_embd);
+                const auto skip = std::max<int64_t>(0, rows - 2047);
+                return df2.context(taps + skip * df2.tap_layers().size() * g.n_embd, rows - skip, pos0 + skip, e);
+            };
         }
 #endif
         if (!kvg_started) {   // the elastic K/V: every cell this run can reach (no loan)
