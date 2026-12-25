@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from strata_cli import handover
+from strata_control.brand_names import CLI_PROG
 
 ROOT = Path(__file__).resolve().parents[2]
 WINDOWS = os.name == "nt"
@@ -157,14 +158,14 @@ class Handover(unittest.TestCase):
         done = subprocess.run([sys.executable, str(ROOT / "strata.py"), "--version"], capture_output=True, text=True,
                               env={**os.environ, "STRATA_COMPONENTS_DIR": str(self.comp), "STRATA_HANDOVER": "1"})
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(done.stdout.startswith("strata "), done.stdout)
+        self.assertTrue(done.stdout.startswith(CLI_PROG + " "), done.stdout)
 
     def test_the_entry_point_falls_back_when_the_target_is_broken(self):
         make_control(self.comp, "99.0.0", whole=False)
         done = subprocess.run([sys.executable, str(ROOT / "strata.py"), "--version"], capture_output=True, text=True,
                               env={**os.environ, "STRATA_COMPONENTS_DIR": str(self.comp), handover.ENV_CHECKOUT: "1"})
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(done.stdout.startswith("strata "), done.stdout)
+        self.assertTrue(done.stdout.startswith(CLI_PROG + " "), done.stdout)
         self.assertEqual(len(done.stderr.strip().splitlines()), 1, done.stderr)
         self.assertIn("99.0.0", done.stderr)
 
