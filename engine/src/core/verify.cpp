@@ -145,6 +145,12 @@ bool batch_wide_commit_groups_enabled() {
 #endif
 #include "strata/kernels/megakernel.hpp"
 #include "strata/kernels/vhead_bitplane.hpp"
+#ifdef STRATA_AMPERE_Q4_WIDE
+#include "strata/kernels/vhead_q6k16.hpp"
+#include "strata/kernels/route_plan16.hpp"
+#include "strata/core/ar_router_exact.hpp"
+#include "strata/program/runtime_config.hpp"
+#endif
 #include "strata/core/dispatch_stats.hpp"
 #include "strata/core/sh_q8_reuse.hpp"
 #include "strata/kernels/native_gr_postops.hpp"
@@ -1729,7 +1735,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         const int qcols = (int) std::min<uint64_t>(T, (uint64_t) strata::kernels::kVerifyMaxT);
         xq_ = b.take<uint8_t>(strata::kernels::native_q8_1_bytes(max_in, qcols));
         sh_xq_ = b.take<uint8_t>(strata::kernels::native_q8_1_bytes(max_in, qcols));
-        xil_ = b.take<uint8_t>(strata::kernels::native_q8_1_il_bytes(max_in, std::max(4, qcols)));   // 147-verify: 5-8 columns too
+        size_t il_bytes = strata::kernels::native_q8_1_il_bytes(max_in, std::max(4, qcols));
+#ifdef STRATA_AMPERE_Q4_WIDE
+        if (qcols > 8) il_bytes = std::max(il_bytes, strata::kernels::vhead_q6k16_il_bytes((int) N) + 64);
+#endif
+        xil_ = b.take<uint8_t>(il_bytes);   // 147-verify: 5-8 columns too
         qkv_L_ = b.take<float>(nG * T * C); h_L_ = b.take<float>(nG * T * C);
         gate_L_ = b.take<float>(nG * T * HV); beta_L_ = b.take<float>(nG * T * HV);
         z_ = b.take<float>(T * ZV);
@@ -4830,7 +4840,17 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                                      : 8;
 #endif
                     if (ar_want_fused_plan && K == 8 && n <= route_plan_max_n) {
-                        route_and_plan_256x8(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n,
+                        auto launch = route_and_plan_256x8;
+#ifdef STRATA_AMPERE_Q4_WIDE
+                        // The 16-row kernel uses the native router's fast math. Never change the IEEE policy.
+                        static const bool route16 = [] {
+                            const char* v = strata::program::RuntimeConfig::value("STRATA_ROUTE_PLAN16");
+                            return v && std::atoi(v) == 1;
+                        }();
+                        if (route16 && n > 8 && n <= 16 && strata::core::ar_router_exact_fused() &&
+                            strata::kernels::vhead_q6k16_supported()) launch = strata::kernels::route_plan16_launch;
+#endif
+                        launch(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n,
                                              hits_.d_res + l * g.n_expert, hits_.cache_base, slot_off_d_,
                                              (long long) hits_.blob, plan_ + (size_t) grp * (size_t) (plan_i32_ + 16),
                                              (long long) max_t_ * K, cs, m_plan_err_);
@@ -5780,7 +5800,15 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                                                            nf_dst, strata::kernels::kNonfiniteBlocks)) {
                     rec_bitplane = true;
                 } else {
-                    native_mmvq(head_->type(), head_->weights(), xq_, head_logits_, (int) N, (int) n_vocab_, T, cs);
+#ifdef STRATA_AMPERE_Q4_WIDE
+                    static const bool il16 = [] {
+                        const char* v = strata::program::RuntimeConfig::value("STRATA_HEAD_IL16");
+                        return v && std::atoi(v) == 1;
+                    }();
+                    if (!(il16 && head_->type() == 14 && T >= 9 && T <= 16 && N == 2048 &&
+                          strata::kernels::vhead_q6k16(head_->weights(), xq_, xil_, head_logits_, (int) N, (int) n_vocab_, T, cs)))
+#endif
+                        native_mmvq(head_->type(), head_->weights(), xq_, head_logits_, (int) N, (int) n_vocab_, T, cs);
                 }
             } catch (const std::exception& e) {
                 err = std::string("verify head: ") + e.what();
