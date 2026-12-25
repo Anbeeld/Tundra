@@ -29,7 +29,7 @@ using NcHintSink = void (*)(void*, const NcExpertHint&);
 
 struct NcEngineOpts {
     std::string mmproj_path;
-    std::string vision_mode;
+    std::string vision_mode = "auto";
     static constexpr int lookup_min_match = 0;
     static constexpr bool mtp_sample = false;
     std::string model_dir;
@@ -142,12 +142,14 @@ struct NcPlacementSummary {
 // so multi-turn chats reuse the KV+GDP prefix when trailing tokens follow [/INST] (e.g. [THINK][/THINK]
 // for reasoning_effort=none) or when history omits previous [THINK]...[/THINK] blocks.
 inline int nc_prefix_split_pos(const int* ids, int prompt_len, int reused, int id_eos, int id_inst_end) {
-    if (!ids || prompt_len < 3) return 0;
+    if (!ids || prompt_len < 2) return 0;
     for (int i = prompt_len - 2; i > reused; --i) {
         const int tok = ids[i];
         if (tok == id_inst_end || tok == id_eos) return i + 1;
     }
-    return 0;
+    // A prompt ending at [/INST] has no tail. Replay one token so an
+    // identical retry can produce its logits from a proper prefix.
+    return reused == 0 ? prompt_len - 1 : 0;
 }
 
 class NcEngine {

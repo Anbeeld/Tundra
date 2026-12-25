@@ -580,6 +580,7 @@ struct PeerCtx {
 struct NcEngine::Impl {
     NcMmprojEncoder mmproj;
     std::unique_ptr<NcxVision> vision;
+    std::vector<uint16_t> image_break;
     const uint16_t* image_rows = nullptr;
     // Only the first turn boundary per physical KV history is retained.
     // Later appends never overwrite those slots. A mismatch resets both.
@@ -2153,12 +2154,15 @@ struct NcEngine::Impl {
     // Batched MTP forward (T=1 for drafting/boundary, T=chunk-1 for fast prefill KV catchup)
     const int* pipe_ids=nullptr;
     void run_mtp_batch(GpuCtx& gl, const NcConfig& cfg, const int* tok_ids, const __nv_bfloat16* prev_h,
-                       int T, __nv_bfloat16* out_h, bool overlap_cpu, int promote_thresh, NcStats& stats) {
+                       int T, __nv_bfloat16* out_h, bool overlap_cpu, int promote_thresh, NcStats& stats,
+                       const uint16_t* image = nullptr) {
         if (T <= 0) return;
         const int H = cfg.dim;
         auto& m = mtp;
         uint64_t before=stats.cpu_expert_misses;
-        if(gl.table && pipe_ids) {
+        if (image) {
+            cudaMemcpyAsync(gl.d_emb_in,image,size_t(T)*H*2,cudaMemcpyHostToDevice,gl.stream);
+        } else if(gl.table && pipe_ids) {
             cudaMemcpyAsync(gl.token_ids,pipe_ids,T*sizeof(int),cudaMemcpyHostToDevice,gl.stream);
             gather_emb<<<dim3((H+255)/256,T),256,0,gl.stream>>>(gl.table,gl.token_ids,gl.d_emb_in,H);
         } else if(gl.table) {
@@ -2270,7 +2274,15 @@ NcEngine::NcEngine() : impl_(std::make_unique<Impl>()) {}
 NcEngine::~NcEngine() { unload(); }
 
 void NcEngine::unload() {
-    if (impl_) { impl_->vision.reset(); impl_->mmproj.unload(); }
+    if (impl_) {
+        impl_->vision.reset();
+        impl_->image_break.clear();
+        impl_->image_rows=nullptr;
+        impl_->prefix={};
+        impl_->capture_prompt=false;
+        impl_->prompt.clear();
+        impl_->mmproj.unload();
+    }
     tp_.reset();
     if (!impl_) return;
     for (auto& bw : impl_->blocks) {
@@ -3235,24 +3247,15 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
     if (!opts.quiet && (impl_->stable || q!="bf16")) std::fprintf(stderr,"[wave] quant=%s q8=%d fp8=%d stable=%d\n",
         q.c_str(),impl_->q8_count,impl_->fp8_linear_count,int(impl_->stable));
     impl_->cpu_pool = std::make_unique<CpuMxfp4Pool>(opts.cpu_threads,impl_->stable,opts.cpu_q8);
-    if (!opts.vision_mode.empty()) {
-        if ((opts.vision_mode != "cpu" && opts.vision_mode != "gpu") ||
-            !opts.mmproj_path.empty() || opts.load_mtp || opts.graphs ||
-            opts.gpu_ids.size() != 1 || cfg_.dim != 3072) {
-            err="Use --vision-mode cpu|gpu with single-card Nano safetensors, without MTP, graphs or --mmproj";
+    if (opts.mmproj_path.empty()) {
+        if (!impl_->is_gguf && cfg_.dim==3072 && impl_->st.find("vision_encoder.patch_conv.weight")) {
+            const auto* row=impl_->tok_embeddings.get()+12*cfg_.dim;
+            impl_->image_break.assign(row,row+cfg_.dim);
+        } else if (opts.vision_mode!="auto") {
+            err="This checkpoint has no embedded Nano Pixtral encoder";
             return false;
         }
-        auto vis=std::make_unique<NcxVision>();
-        vis->cuda_device=opts.gpu_ids.front();
-        vis->threads=std::min(16,std::max(1,opts.cpu_threads));
-        if (!load_nano_vision(impl_->st,*vis,opts.vision_mode=="gpu",err)) return false;
-        std::fprintf(stderr,"[nc] Pixtral BF16 weights loaded on %s\n",opts.vision_mode.c_str());
-        impl_->vision=std::move(vis);
-    } else if (!opts.mmproj_path.empty()) {
-        if (opts.load_mtp || opts.graphs || opts.gpu_ids.size()!=1) {
-            err="Image input requires single-card split without graphs or MTP";
-            return false;
-        }
+    } else {
         if (!impl_->mmproj.load(opts.mmproj_path, opts.gpu_ids.front(), err)) return false;
         if (impl_->mmproj.config().projection_dim != cfg_.dim) {
             err="Image projector width does not match model";
@@ -3329,9 +3332,9 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
         return false;
     }
 
-    if(tp_)return tp_->forward(*this,token_ids,T,0,nullptr,need_full_logits?out_last_logits:nullptr,out_greedy_id,err);
     if (impl_->capture_prompt && !impl_->image_rows)
         impl_->prompt.insert(impl_->prompt.end(), token_ids, token_ids+T);
+    if(tp_)return tp_->forward(*this,token_ids,T,0,nullptr,need_full_logits?out_last_logits:nullptr,out_greedy_id,err);
     if(!impl_->phase(T,stats_,err))return false;
     impl_->prefill=T>4;
     if(impl_->prefill && impl_->cache_warm){
@@ -3341,7 +3344,7 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
     if(!impl_->prefill && !impl_->record_gdp_hist && impl_->cache_budget)
         impl_->admissions.begin(impl_->cache_budget);
     const bool do_dump = !opts_.dump_taps_dir.empty() && !impl_->taps_dumped;
-    const bool pipe = opts_.split_pipe && opts_.graphs && !do_dump && T>opts_.max_chunk;
+    const bool pipe = !impl_->image_rows && opts_.split_pipe && opts_.graphs && !do_dump && T>opts_.max_chunk;
     // Keep all asynchronous token transfers immutable until the last stage drains.
     int* prompt = reinterpret_cast<int*>(impl_->h_emb_stage);
     if(pipe)for(int i=0;i<T;i++)prompt[i]=token_ids[i]>=0 && token_ids[i]<cfg_.vocab_size ? token_ids[i]:0;
@@ -3355,10 +3358,18 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
 
         auto& g0=impl_->gpus.front();
         auto& gl=impl_->gpus.back();
+        // A retry or a segmented image prompt can leave exactly one input
+        // after a restored prefix. Consume the preceding hidden row before
+        // the trunk graph overwrites it. Verify temporarily disables MTP.
+        if (T == 1 && impl_->mtp.loaded && impl_->mtp.pos + 1 == cur_pos_) {
+            NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
+            impl_->run_mtp_batch(gl, cfg_, token_ids, gl.d_saved_last_h, 1,
+                                 nullptr, opts_.shortcut_overlap, 0, stats_, impl_->image_rows);
+        }
         bool verify=impl_->record_gdp_hist && T==4;
         // A one-row adaptive verifier records GDP history and must not
         // replay the ordinary one-row graph (which also updates draft state).
-        bool graph=opts_.graphs && !do_dump && ((T==1 && !impl_->record_gdp_hist) || verify) &&
+        bool graph=!impl_->image_rows && opts_.graphs && !do_dump && ((T==1 && !impl_->record_gdp_hist) || verify) &&
                    !(cur_pos_+1<128 && cur_pos_+T>=128) &&
                    !(cur_pos_<cfg_.dsa_topk && cur_pos_+T>cfg_.dsa_topk);
         int slot=(verify?3:0)+(cur_pos_+chunk>cfg_.dsa_topk?2:(cur_pos_+chunk>=128?1:0));
@@ -3551,12 +3562,13 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
                              chunk, H, R, cfg_.norm_eps, gl.stream);
 
         // If MTP is loaded and this is a multi-token prefill, populate MTP KV cache in ONE batched pass
-        // including the boundary pair (token[done], prev_chunk_last_h) when done > 0!
+        // Include the pair across calls too, e.g. at an image or a checkpoint.
         if (impl_->mtp.loaded && T > 1) {
-            if (done > 0 && impl_->mtp.pos < opts_.max_ctx) {
+            if (impl_->mtp.pos + 1 == cur_pos_) {
                 impl_->pipe_ids=pipe?prompt+done:nullptr;
-                impl_->run_mtp_step(gl, cfg_, token_ids[done], gl.d_saved_last_h,
-                                    nullptr, opts_.shortcut_overlap, 0, stats_);
+                impl_->run_mtp_batch(gl, cfg_, token_ids+done, gl.d_saved_last_h, 1,
+                                     nullptr, opts_.shortcut_overlap, 0, stats_,
+                                     impl_->image_rows ? impl_->image_rows+size_t(done)*H : nullptr);
             }
             int mtp_batch = std::min(chunk - 1, opts_.max_ctx - impl_->mtp.pos);
             if (mtp_batch > 0) {
@@ -3572,7 +3584,8 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
                 }
                 impl_->pipe_ids=pipe?prompt+done+1:nullptr;
                 impl_->run_mtp_batch(gl, cfg_, token_ids + done + 1, gl.d_final_h,
-                                     mtp_batch, nullptr, opts_.shortcut_overlap, 0, stats_);
+                                     mtp_batch, nullptr, opts_.shortcut_overlap, 0, stats_,
+                                     impl_->image_rows ? impl_->image_rows+size_t(done+1)*H : nullptr);
                 if(shared_stage && !is_last_chunk)NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
             }
         }
@@ -3653,12 +3666,28 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
 
 bool NcEngine::save_prefix_checkpoint() {
     std::string err;
-    if (!impl_->capture_prompt || tp_ || cur_pos_<=0 || int(impl_->prompt.size())!=cur_pos_) return false;
+    if (!impl_->capture_prompt || cur_pos_<=0 || int(impl_->prompt.size())!=cur_pos_) return false;
     impl_->capture_prompt=false;
     Impl::PrefixCheckpoint cp;
     cp.pos = cur_pos_;
     cp.mtp_pos = impl_->mtp.loaded ? impl_->mtp.pos : 0;
     cp.tokens = std::move(impl_->prompt);
+    if (tp_) {
+        // Each rank owns one quarter of GDP and its own final hidden row.
+        // Publish the root checkpoint only after every rank has a snapshot.
+        for (auto& e : tp_->ranks) {
+            e.cur_pos_=cur_pos_;
+            e.impl_->prompt=cp.tokens;
+            e.impl_->capture_prompt=true;
+            if (!e.save_prefix_checkpoint()) {
+                impl_->prefix={};
+                for (auto& rank : tp_->ranks) rank.impl_->prefix={};
+                return false;
+            }
+        }
+        impl_->prefix=std::move(cp);
+        return true;
+    }
     const size_t q_bytes = (size_t)cfg_.gdp_q_dim() * 3 * 2;
     const size_t k_bytes = (size_t)cfg_.gdp_k_dim() * 3 * 2;
     const size_t v_bytes = (size_t)cfg_.gdp_v_dim() * 3 * 2;
@@ -3699,11 +3728,24 @@ bool NcEngine::save_prefix_checkpoint() {
 
 int NcEngine::reuse_prefix(const int* ids,int n,std::string& err) {
     const auto* best=&impl_->prefix;
-    if (tp_ || !ids || !best->pos || best->pos>=n ||
+    if (!ids || !best->pos || best->pos>=n ||
         !std::equal(best->tokens.begin(),best->tokens.end(),ids)) {
         reset_state();
-        impl_->capture_prompt=!tp_;
+        impl_->capture_prompt=true;
         return 0;
+    }
+    if (tp_) {
+        const int pos=best->pos;
+        for (auto& e : tp_->ranks) {
+            const int got=e.reuse_prefix(ids,n,err);
+            if (got!=pos) {
+                reset_state();
+                impl_->capture_prompt=true;
+                return got<0 ? -1 : 0;
+            }
+        }
+        cur_pos_=pos;
+        return pos;
     }
     const size_t q_bytes = (size_t)cfg_.gdp_q_dim() * 3 * 2;
     const size_t k_bytes = (size_t)cfg_.gdp_k_dim() * 3 * 2;
@@ -3745,9 +3787,12 @@ int NcEngine::reuse_prefix(const int* ids,int n,std::string& err) {
     return best->pos;
 }
 
-bool NcEngine::has_mmproj() const { return impl_->vision || impl_->mmproj.is_loaded(); }
+bool NcEngine::has_mmproj() const {
+    const auto& src=tp_ ? *tp_->ranks[0].impl_ : *impl_;
+    return !src.image_break.empty() || impl_->mmproj.is_loaded();
+}
 bool NcEngine::encode_image_url(const std::string& url,std::vector<uint16_t>& out,int& n,std::string& err) const {
-    if (!impl_->vision) return impl_->mmproj.encode_image_url(url,out,n,err);
+    if (impl_->mmproj.is_loaded()) return impl_->mmproj.encode_image_url(url,out,n,err);
     const auto sep = url.find(";base64,");
     if (url.rfind("data:image/",0)!=0 || sep==std::string::npos) {
         err="Expected a base64 image data URI"; return false;
@@ -3761,7 +3806,7 @@ bool NcEngine::encode_image_url(const std::string& url,std::vector<uint16_t>& ou
     return project_image(chw.data(),h,w,out,n,err);
 }
 bool NcEngine::encode_image_file(const std::string& path,std::vector<uint16_t>& out,int& n,std::string& err) const {
-    if (!impl_->vision) return impl_->mmproj.encode_image_file(path,out,n,err);
+    if (impl_->mmproj.is_loaded()) return impl_->mmproj.encode_image_file(path,out,n,err);
     std::vector<float> chw;
     int h=0,w=0;
     if (!ncx_load_image_rgb(path,0,0,chw,&h,&w)) { err="Cannot decode image file"; return false; }
@@ -3770,7 +3815,41 @@ bool NcEngine::encode_image_file(const std::string& path,std::vector<uint16_t>& 
 bool NcEngine::project_image(const float* chw,int h,int w,std::vector<uint16_t>& out,int& n,std::string& err) const {
     int gh=0,gw=0;
     std::vector<uint16_t> rows;
-    if (!impl_->vision->encode(chw,h,w,rows,gh,gw,err)) return false;
+    const auto& src=tp_ ? *tp_->ranks[0].impl_ : *impl_;
+    if (src.image_break.empty()) { err="No Pixtral weights"; return false; }
+    const auto load=[&](bool gpu) {
+        auto encoder=std::make_unique<NcxVision>();
+        encoder->cuda_device=opts_.gpu_ids.front();
+        encoder->threads=opts_.cpu_threads>0 ? std::min(16,opts_.cpu_threads) : 8;
+        if (!load_nano_vision(src.st,*encoder,gpu,err)) return false;
+        std::fprintf(stderr,"[nc] Pixtral BF16 weights loaded on %s\n",gpu?"gpu":"cpu");
+        impl_->vision=std::move(encoder);
+        return true;
+    };
+    // Load only when an image is actually supplied. Keep placement and all
+    // text graph allocations intact, falling back to host vision if necessary.
+    const bool automatic=opts_.vision_mode=="auto";
+    if (!impl_->vision) {
+        bool gpu=opts_.vision_mode=="gpu";
+        if (automatic) {
+            size_t free=0,total=0;
+            gpu=cudaSetDevice(opts_.gpu_ids.front())==cudaSuccess &&
+                cudaMemGetInfo(&free,&total)==cudaSuccess && free >= (size_t(5)<<30);
+        }
+        if (!load(gpu)) {
+            if (!automatic || !gpu) return false;
+            cudaGetLastError();
+            err.clear();
+            if (!load(false)) return false;
+        }
+    }
+    if (!impl_->vision->encode(chw,h,w,rows,gh,gw,err)) {
+        if (!automatic || !impl_->vision->on_gpu()) return false;
+        impl_->vision.reset();
+        cudaGetLastError();
+        err.clear();
+        if (!load(false) || !impl_->vision->encode(chw,h,w,rows,gh,gw,err)) return false;
+    }
     // The HTTP frontend supplies the final [IMG_END]. Keep the learned
     // [IMG_BREAK] token between rows just as in ncx_vision_image_tokens.
     n = gh*(gw+1)-1;
@@ -3779,14 +3858,17 @@ bool NcEngine::project_image(const float* chw,int h,int w,std::vector<uint16_t>&
     for (int r=0;r<gh;++r) {
         auto* dst=out.data()+size_t(r)*(gw+1)*dim;
         std::memcpy(dst,rows.data()+size_t(r)*gw*dim,gw*dim*2);
-        if (r+1<gh) std::memcpy(dst+gw*dim,impl_->tok_embeddings.get()+12*dim,dim*2);
+        if (r+1<gh) std::memcpy(dst+gw*dim,src.image_break.data(),dim*2);
     }
     return true;
 }
 bool NcEngine::forward_embeddings_bf16(const uint16_t* rows,int n,bool full,std::vector<float>* logits,int* id,std::string& err){
     if (!has_mmproj() || !rows || n<=0) {err="Invalid image input";return false;}
     impl_->image_rows=rows;
-    bool ok=forward_tokens(nullptr,n,full,logits,id,err);
+    // Keep pointer arithmetic valid in the chunk scheduler. Embeddings for
+    // both trunk and draft come directly from rows, including row breaks.
+    std::vector<int> ids(n,10);
+    bool ok=forward_tokens(ids.data(),n,full,logits,id,err);
     impl_->image_rows=nullptr;
     return ok;
 }

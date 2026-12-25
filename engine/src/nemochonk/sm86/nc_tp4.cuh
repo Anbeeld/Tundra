@@ -319,6 +319,7 @@ struct NcEngine::Tp {
         // Keep the same stripe owners across a multi-chunk prefill. A local
         // stream sync does not mean that every peer has consumed its inbox.
         int prefill_rows=0;
+        bool image=false;
         using Slot=GpuCtx::Slot;
         void linear(const B* x,const NcLinearWeight& weight,B* y,int n){
             nc_linear(g.cublas,x,weight,y,n,g.d_fp8_deq,s);
@@ -414,7 +415,7 @@ struct NcEngine::Tp {
             return true;
         }
         void trunk(int pos,int n,const std::string& taps){
-            gather_emb<<<dim3(H/256,n),256,0,s>>>(g.table,g.token_ids,g.d_emb_in,H);
+            if(!image)gather_emb<<<dim3(H/256,n),256,0,s>>>(g.table,g.token_ids,g.d_emb_in,H);
             nc_embed_to_wide_streams(g.d_emb_in,g.d_streams,n,H,3,s);
             bool ready=false;
             size_t next=0;
@@ -467,8 +468,8 @@ struct NcEngine::Tp {
         void draft(int pos,int d,int n,B* prev,bool predict){
             auto& m=a.mtp;
             if(a.capturing_step)tp::begin<<<1,1,0,s>>>(w.device_input,g.live_pos,d-1);
-            gather_emb<<<dim3(H/256,n),256,0,s>>>(g.table,g.token_ids+d,g.d_emb_in,H);
-            nc_rmsnorm_bf16(g.d_emb_in,m.norm_e,g.d_normed,n,H,c.norm_eps,s);
+            if(!image)gather_emb<<<dim3(H/256,n),256,0,s>>>(g.table,g.token_ids+d,g.d_emb_in,H);
+            nc_rmsnorm_bf16(g.d_emb_in+(image?d*H:0),m.norm_e,g.d_normed,n,H,c.norm_eps,s);
             nc_rmsnorm_bf16(prev,m.norm_h,g.d_ffn_in,n,H,c.norm_eps,s);
             nc_concat_bf16(g.d_normed,g.d_ffn_in,g.d_mtp_concat,n,H,s);
             linear(g.d_mtp_concat,m.linear,g.d_mtp_x,n);
@@ -551,7 +552,7 @@ struct NcEngine::Tp {
         for(int cut:{127,2048})if(pos<cut)depth=std::min(depth,cut-pos-1);
         bool dump=!o.dump_taps_dir.empty()&&!root.impl_->taps_dumped;
         if(dump)std::filesystem::create_directories(o.dump_taps_dir);
-        bool graph=o.graphs&&count==1&&pos>0&&!dump;
+        bool graph=o.graphs&&count==1&&pos>0&&!dump&&!root.impl_->image_rows;
         bool gated=depth && o.mtp_floor>0;
         for(int r=0;r<4;r++)*work[r].input={pos,tokens[0]>=0&&tokens[0]<4*V?tokens[0]:0,int(depth&&logits)};
         if(gated && !propose(pos,depth,o.mtp_floor,err))return false;
@@ -580,13 +581,20 @@ struct NcEngine::Tp {
                 NC_CUDA_CHECK(status);
             }else{
                 pass.prefill_rows=std::min(count,o.max_chunk);
+                pass.image=root.impl_->image_rows!=nullptr;
                 for(int done=0;done<count;){
                     int n=std::min(count-done,o.max_chunk);
                     auto* staging=reinterpret_cast<int*>(a.h_emb_stage);
                     for(int i=0;i<n;i++){
                         int x=tokens[done+i];staging[i]=x>=0&&x<4*V?x:0;
                     }
-                    NC_CUDA_CHECK(cudaMemcpyAsync(g.token_ids,staging,n*sizeof(int),cudaMemcpyHostToDevice,s));
+                    if(pass.image){
+                        // Both trunk and draft read the same immutable rows.
+                        NC_CUDA_CHECK(cudaMemcpyAsync(g.d_emb_in,root.impl_->image_rows+size_t(done)*H,
+                                                      size_t(n)*H*2,cudaMemcpyHostToDevice,s));
+                    }else{
+                        NC_CUDA_CHECK(cudaMemcpyAsync(g.token_ids,staging,n*sizeof(int),cudaMemcpyHostToDevice,s));
+                    }
                     pass.enqueue(pos+done,n+depth,depth,n+done==count,dump&&!done?o.dump_taps_dir:"");
                     NC_CUDA_CHECK(cudaGetLastError());
                     done+=n;
@@ -650,6 +658,12 @@ bool NcEngine::score_mtp(int token,int depth,std::vector<float>& logits,int& bes
 
 bool NcEngine::load(const NcEngineOpts& opts,std::string& err){
     unload();
+    if(opts.vision_mode!="auto" && opts.vision_mode!="cpu" && opts.vision_mode!="gpu"){
+        err="--vision-mode must be auto, cpu or gpu";return false;
+    }
+    if(!opts.mmproj_path.empty() && opts.placement=="tp4"){
+        err="TP4 uses the embedded Nano Pixtral encoder";return false;
+    }
     if(opts.load_mtp && (opts.mtp_depth<1||opts.mtp_depth>5)){err="MTP depth must be 1..5";return false;}
     if(opts.placement!="auto"&&opts.placement!="tp4"&&opts.placement!="split"){
         err="unknown placement";return false;
@@ -669,7 +683,7 @@ bool NcEngine::load(const NcEngineOpts& opts,std::string& err){
          !opts.route_trace.empty()) && (opts.placement!="split" || !opts.split_fast)) {
         err="split options require --placement split --split-fast";return false;
     }
-    bool possible=opts.gpu_ids.size()==4&&opts.peer_device<0&&opts.split_block<0&&
+    bool possible=opts.mmproj_path.empty()&&opts.gpu_ids.size()==4&&opts.peer_device<0&&opts.split_block<0&&
         opts.fixed_slots<0&&opts.vram_experts_cap_gib<0&&opts.max_chunk>=4&&opts.max_chunk<=4096&&
         !GgufDir::is_gguf_path(opts.model_dir);
     if(possible&&opts.placement!="split"){

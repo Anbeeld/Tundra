@@ -442,7 +442,14 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                         break;
                     }
                     off += chunk;
-                    if (split_pos > 0 && reused + off == split_pos && eng.cur_pos() >= 16) {
+                    // The Ampere backend keeps a single strict prefix. Saving
+                    // the entire request instead would prevent an exact retry.
+#ifdef NC_SM86_HTTP
+                    constexpr int min_checkpoint = 1;
+#else
+                    constexpr int min_checkpoint = 16;
+#endif
+                    if (split_pos > 0 && reused + off == split_pos && eng.cur_pos() >= min_checkpoint) {
                         eng.save_prefix_checkpoint();
                     }
                     const double cur_pp_ms = std::chrono::duration<double, std::milli>(

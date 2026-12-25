@@ -117,6 +117,9 @@ struct SafetensorsDir {
     bool select_rank(int rank,bool replicated,std::string& err){
         for(auto& item:tensors){
             auto& name=item.first;
+            // The root encodes a photograph once, then broadcasts the full
+            // embedding rows. Do not slice Pixtral QKV with the text trunk.
+            if (name.rfind("vision_encoder.", 0) == 0) continue;
             auto& loc=item.second;
             auto has=[&](const char* s){return name.find(s)!=std::string::npos;};
             int axis=-1;
