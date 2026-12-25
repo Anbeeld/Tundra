@@ -1,4 +1,5 @@
 #include "strata/platform/brand_env.hpp"
+#include "../../engine/src/dsv41/ds4_flow_limits.hpp"
 #include <cassert>
 #include <cstring>
 
@@ -14,6 +15,13 @@ int main() {
     setenv(STRATA_BRAND_PREFIX "TEST", "0", 1);
     assert(!std::strcmp(brand_getenv("TEST", "OLD"), "0"));
     setenv("STRATA_TEST", "wrong", 1);
+    setenv("DS4_AI_RUN", "0", 1);
+    setenv("DS4_FLOW_COPY_DMA", "1", 1);
+    assert(strata::ds4::flow_option("STRATA_DS4_FLOW_COPY_DMA", "DS4_FLOW_COPY_DMA"));
+    setenv(STRATA_BRAND_PREFIX "DS4_AI_RUN", "1", 1);
+    setenv(STRATA_BRAND_PREFIX "DS4_FLOW_COPY_DMA", "0", 1);
     import_brand_env();
+    assert(strata::ds4::size_index_by_run());
+    assert(!strata::ds4::flow_option("STRATA_DS4_FLOW_COPY_DMA", "DS4_FLOW_COPY_DMA"));
     assert(!std::strcmp(std::getenv("STRATA_TEST"), "0"));
 }
