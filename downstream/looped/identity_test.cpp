@@ -59,8 +59,14 @@ int main(int argc, char** argv) {
             auto key = strata::kernels::loop_cache_key_for(true, passes, a.cd_omega,
                 a.cd_thinking, a.think_start_id, a.think_end_id, mode);
             SessionConfig expected{};
-            expected.switches.emplace_back("loop_key_lo", static_cast<uint32_t>(key));
-            expected.switches.emplace_back("loop_key_hi", key >> 32);
+            if (passes == 1) {
+                assert(key == 1);
+                assert(!a.loaded() && files().empty());
+            } else {
+                assert(a.loaded() && key > 1);
+                expected.switches.emplace_back("loop_key_lo", static_cast<uint32_t>(key));
+                expected.switches.emplace_back("loop_key_hi", key >> 32);
+            }
             assert(config() == session_config_fingerprint(expected));
         }
         assert(fingerprints.size() == (passes == 1 ? 1u : 4u));
