@@ -266,6 +266,14 @@ class InstalledModelsNeedNoNetwork(unittest.TestCase):
                 if "test" in p.name:
                     continue
                 text = p.read_text(encoding="utf-8", errors="replace")
+                if p == ROOT / "strata_control/discovery.py":
+                    # parse_hf_resolve_url matches local input. These literals open no connections.
+                    for literal in (
+                        'Accepts huggingface.co, hf.co, hf-mirror.com and any configured HF_ENDPOINT host',
+                        'is_hf = (host == "huggingface.co" or host.endswith(".huggingface.co")',
+                        'or host == "hf-mirror.com" or host.endswith(".hf-mirror.com")',
+                    ):
+                        text = text.replace(literal, "")
                 for line in harmless:
                     text = text.replace(line, "")
                 if hosts.search(text):

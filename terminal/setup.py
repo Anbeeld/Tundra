@@ -17674,7 +17674,10 @@ def main() -> int:
                     help="Ling-3.2-Air and Qwen4-35B-A3B only: whether it thinks before it answers (default: off; a request can ask the other way). For Qwen4-35B-A3B on = --effort high, off = --effort off")
     ap.add_argument("--loop", choices=("on", "off"), metavar="on|off",
                     help="Qwen4-35B-A3B only: Loop (2 steps). " + qwen4_family.LOOP_WORDS.replace("%", "%%"))
-    ap.add_argument("--effort", choices=list(dict.fromkeys([*qwen4_family.EFFORTS, *glimmer_family.REASONING_LEVELS, *dsv41_family.REASONING_LEVELS])), metavar="off|low|medium|high|xhigh|max",
+    q4_effort = _peek("--family") in QWEN4_FAMILIES
+    levels = qwen4_family.EFFORTS if q4_effort else list(dict.fromkeys(
+        [*qwen4_family.EFFORTS, *glimmer_family.REASONING_LEVELS, *dsv41_family.REASONING_LEVELS]))
+    ap.add_argument("--effort", choices=levels, metavar="|".join(levels) if q4_effort else "off|low|medium|high|xhigh|max",
                     help="Reasoning effort level (Qwen4-35B-A3B, NemoChonk, Muse-Glimmer 1.5; default: " + qwen4_family.DEFAULT_EFFORT + " for Qwen4, " + glimmer_family.DEFAULT_REASONING + " for Glimmer)")
     ap.add_argument("--ple", type=str.lower, choices=[k.lower() for k in qwen4_family.PLE_KINDS] + list(qwen4_family.PLE_CHOICES), metavar="q4|q8|default|bf16",
                     help="Qwen4-35B-A3B only: the PLE (word) table to download and use. Compact / Balanced / Ultra: q4 (default), or q8 (Q8_0, 21.8 GB) when the RAM holds it. "
