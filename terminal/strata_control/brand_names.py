@@ -51,11 +51,11 @@ def internal_env(values):
     return result
 
 
-def merge_config(parent, profile):
-    """Prefer explicit process settings to product defaults in the profile."""
+def merge_config(parent, profile, *, update_test=False):
+    """The isolated update probe tests the saved settings. Normal launches prefer process overrides."""
     values = internal_env(parent)
     for k, v in internal_env({str(k): str(v) for k, v in profile.items()}).items():
-        if k.startswith(LEGACY_ENV_PREFIX):
+        if not update_test and k.startswith(LEGACY_ENV_PREFIX):
             values.setdefault(k, v)
         else:
             values[k] = v

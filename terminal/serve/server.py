@@ -5226,7 +5226,7 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
     elif gpu_list(cfg):                              # issue #51: the GPU(s) to run on, numbered as nvidia-smi does; CUDA's
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"      # own default order (fastest first) can number the cards otherwise
         env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in ordered_gpus(cfg))
-    env = brand.merge_config(env, cfg.get("env") or {})
+    env = brand.merge_config(env, cfg.get("env") or {}, update_test=cfg.get("_update_test_start") is True)
     setup_lanecell_dropped(cfg, env)                 # 0.2.34: an older setup's STRATA_ATTN_LANECELL=1 (780M / 890M switch set) is not passed on
     qwen4_kind.with_exact_default_env(cfg, env)     # a .strata build on a matched Strix Halo / a gfx1100: the engine's EXACT switches (a name of the person's in the environment or the config wins, =0 too)
     hip_graph_env.with_gfx103_graph_env(cfg, env)    # 0.2.34: an engine on an RX 6000 card (gfx103x): the HIP runtime's graph segment scheduling off (a name of the person's wins)

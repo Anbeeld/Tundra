@@ -1218,7 +1218,9 @@ class RunConfigEnvInTheTestStart(UpdaterCase):
             self.assertEqual(seen[0]["env"], {"STRATA_HC_Q8_TC": "0", "STRATA_HC_Q8_BF16TC": "0", "STRATA_HC_Q8": "0", **updater.TEST_ENV})
             engine_env = child_env(seen[0])            # what serve.server gives the engine it starts from that config
             self.assertEqual((engine_env["STRATA_HC_Q8_TC"], engine_env["STRATA_HC_Q8_BF16TC"], engine_env["STRATA_HC_Q8"]), ("0", "0", "0"),
-                             "the config's env wins over the shell's, for the test start as for a normal start")
+                             "the update probe must exercise the saved settings")
+            self.assertNotIn("_update_test_start", json.loads(self.config.read_text()))
+            self.assertEqual(child_env(cfg)["STRATA_HC_Q8_TC"], "1")
             self.assertEqual(engine_env["STRATA_PLE_AUTO_RAM"], "0")
         self.assertNotIn("STRATA_PLE_AUTO_RAM", json.loads(self.config.read_text()).get("env", {}), "the person's run config is not written by a test start")
 
@@ -1238,7 +1240,9 @@ class RunConfigEnvInTheTestStart(UpdaterCase):
         (stage / "engine").mkdir(parents=True)
         shutil.copytree(folder, stage / "engine" / folder.name)
         component = ec.read_manifest(stage / "engine" / folder.name)
-        with mock.patch.dict(os.environ, {"STRATA_HC_Q8_TC": "1", "STRATA_HC_Q8_BF16TC": "1"}):
+        from strata_control.brand_names import ENV_PREFIX
+        with mock.patch.dict(os.environ, {"STRATA_HC_Q8_TC": "1", "STRATA_HC_Q8_BF16TC": "1",
+                                          ENV_PREFIX + "HC_Q8_TC": "1", ENV_PREFIX + "PLE_AUTO_RAM": "1"}):
             result = updater.default_test_start(stage, component, self.ctx())
         self.assertEqual(result["generation_ready"], True)
         self.assertEqual((self.root / "ran.txt.env").read_text(), "STRATA_HC_Q8_TC=0 STRATA_HC_Q8_BF16TC=0 STRATA_PLE_AUTO_RAM=0")

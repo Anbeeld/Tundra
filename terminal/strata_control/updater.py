@@ -1694,7 +1694,10 @@ def default_test_start(stage_root: Path, component: ec.EngineComponent, ctx: Con
         if isinstance(cfg.get("args"), list):
             cfg["args"] = light_test_args(cfg["args"])
         mine = sorted(str(k) for k in (cfg.get("env") if isinstance(cfg.get("env"), dict) else {}))
-        cfg["env"] = {**(cfg.get("env") if isinstance(cfg.get("env"), dict) else {}), **TEST_ENV}
+        # Test the saved engine settings in isolation, even when the updater inherited overrides.
+        from strata_control import brand_names
+        cfg["_update_test_start"] = True
+        cfg["env"] = {**brand_names.internal_env(cfg["env"] if mine else {}), **TEST_ENV}
         if mine:
             # #6868: the person can see that the settings they put in their run config's "env" are in this test (and which file it read)
             ctx.say("test", f"Testing engine {component.version} with the run config {source}, with its environment settings {', '.join(mine)}", component="engine")
