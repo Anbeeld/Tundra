@@ -35,7 +35,7 @@ using namespace strata::nemochonk;
 
 namespace {
 
-#include "../nc_serve_loop.inc"
+#include "nc_serve_loop.inc"
 
 void print_usage() {
     std::fprintf(stderr,
