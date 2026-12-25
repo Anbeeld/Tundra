@@ -16,7 +16,7 @@ out=$(mktemp -d "$PWD/wave2.XXXXXXXX")
 echo "Logs in $out"
 locked() {
   local mask=$1; shift
-  python3 "$LOCK" run --lane all4 --owner AMPERE-1104-W2 --timeout 900 --check-idle -- \
+  python3 "$LOCK" run --lane all4 --owner AMPERE-1104-W2 --timeout 2700 --check-idle -- \
     env CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$mask" \
     timeout -k 4s 170s flock -w 4 -x /tmp/mistral5-gpu.lock "$@"
 }
