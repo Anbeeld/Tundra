@@ -28,7 +28,7 @@ class Gate(unittest.TestCase):
         lock = load_baseline()
         self.assertEqual(len(lock), 66)
         self.assertEqual(sum(item["reason"] == "public marker" for item in lock.values()), 21)
-        for name in ("README.md", next(x for x in lock if x.startswith("engine/"))):
+        for name in lock:
             raw = git("show", BASE + ":" + name)
             reason = lock[name]["reason"]
             self.assertTrue(inherited_finding(lock, name, raw, reason))

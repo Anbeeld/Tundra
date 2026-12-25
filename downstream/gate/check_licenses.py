@@ -56,7 +56,7 @@ def inherited_finding(lock, name, raw, reason):
 def commit_markers():
     # Traverse both parents. Only the exact archived object can carry a legacy marker.
     records = git("log", "-z", "--format=%H%x00%an %ae %cn %ce %B", BASE+"..HEAD").split(b"\0")
-    for sha, body in zip(records[::2][:-1], records[1::2], strict=True):
+    for sha, body in zip(records[:-1:2], records[1::2], strict=True):
         if TRACES.search(body.decode("utf8", "replace")):
             yield sha.decode("ascii")
 
@@ -140,6 +140,8 @@ def audit(strict):
     inherited = []
     for name in sorted(files):
         raw = (ROOT/name).read_bytes()
+        if name in lock and hashlib.sha256(raw).hexdigest() != lock[name]["sha256"]:
+            errors.append("modified upstream exception " + name)
         if b"\x00" in raw[:8192]:
             continue
         edited = name in changed or name not in original
@@ -150,7 +152,7 @@ def audit(strict):
         for reason in problems(name, raw.decode("utf8", "replace"), files, edited, added):
             legacy = not edited and inherited_finding(lock, name, raw, reason)
             (inherited if legacy else errors).append(f"{name}: {reason}")
-    for name in (MAYA + "LICENSE", MAYA + "NOTICE.md", "LICENSE"):
+    for name in (MAYA + "LICENSE", MAYA + "NOTICE.md", "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.md"):
         if name not in files or not (ROOT/name).read_bytes().strip():
             errors.append("missing " + name)
     if MAYA + "LICENSE" in files and hashlib.sha256((ROOT/MAYA/"LICENSE").read_bytes()).hexdigest() != DIGEST:
@@ -179,8 +181,8 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, help="also run the MMQ binary check")
     args = parser.parse_args()
     failed = audit(args.strict_all)
-    check_render()
     if not failed:
+        check_render()
         subprocess.run([sys.executable, "tools/check_no_ggml.py", "--sources"], cwd=ROOT, check=True)
         if args.binary:
             subprocess.run([sys.executable, "tools/check_no_ggml.py", "--nm", "nm", "--tool-timeout", "600",
