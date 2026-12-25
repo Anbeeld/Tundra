@@ -21,7 +21,7 @@
 #include "nc_gdp_wy_sm86.cuh"
 #include <cuda_fp8.h>
 #include "nc_gguf.hpp"
-#define NC_MMPROJ_STB_IMPL
+#include "nc_vision.hpp"
 #include "../nc_mmproj.hpp"
 #include "../nc_sampling.hpp"
 
@@ -579,6 +579,7 @@ struct PeerCtx {
 
 struct NcEngine::Impl {
     NcMmprojEncoder mmproj;
+    std::unique_ptr<NcxVision> vision;
     const uint16_t* image_rows = nullptr;
     // Only the first turn boundary per physical KV history is retained.
     // Later appends never overwrite those slots. A mismatch resets both.
@@ -2269,7 +2270,7 @@ NcEngine::NcEngine() : impl_(std::make_unique<Impl>()) {}
 NcEngine::~NcEngine() { unload(); }
 
 void NcEngine::unload() {
-    if (impl_) impl_->mmproj.unload();
+    if (impl_) { impl_->vision.reset(); impl_->mmproj.unload(); }
     tp_.reset();
     if (!impl_) return;
     for (auto& bw : impl_->blocks) {
@@ -3234,7 +3235,20 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
     if (!opts.quiet && (impl_->stable || q!="bf16")) std::fprintf(stderr,"[wave] quant=%s q8=%d fp8=%d stable=%d\n",
         q.c_str(),impl_->q8_count,impl_->fp8_linear_count,int(impl_->stable));
     impl_->cpu_pool = std::make_unique<CpuMxfp4Pool>(opts.cpu_threads,impl_->stable,opts.cpu_q8);
-    if (!opts.mmproj_path.empty()) {
+    if (!opts.vision_mode.empty()) {
+        if ((opts.vision_mode != "cpu" && opts.vision_mode != "gpu") ||
+            !opts.mmproj_path.empty() || opts.load_mtp || opts.graphs ||
+            opts.gpu_ids.size() != 1 || cfg_.dim != 3072) {
+            err="Use --vision-mode cpu|gpu with single-card Nano safetensors, without MTP, graphs or --mmproj";
+            return false;
+        }
+        auto vis=std::make_unique<NcxVision>();
+        vis->cuda_device=opts.gpu_ids.front();
+        vis->threads=std::min(16,std::max(1,opts.cpu_threads));
+        if (!load_nano_vision(impl_->st,*vis,opts.vision_mode=="gpu",err)) return false;
+        std::fprintf(stderr,"[nc] Pixtral BF16 weights loaded on %s\n",opts.vision_mode.c_str());
+        impl_->vision=std::move(vis);
+    } else if (!opts.mmproj_path.empty()) {
         if (opts.load_mtp || opts.graphs || opts.gpu_ids.size()!=1) {
             err="Image input requires single-card split without graphs or MTP";
             return false;
@@ -3731,9 +3745,32 @@ int NcEngine::reuse_prefix(const int* ids,int n,std::string& err) {
     return best->pos;
 }
 
-bool NcEngine::has_mmproj() const { return impl_->mmproj.is_loaded(); }
+bool NcEngine::has_mmproj() const { return impl_->vision || impl_->mmproj.is_loaded(); }
 bool NcEngine::encode_image_url(const std::string& url,std::vector<uint16_t>& out,int& n,std::string& err) const {
-    return impl_->mmproj.encode_image_url(url,out,n,err);
+    if (!impl_->vision) return impl_->mmproj.encode_image_url(url,out,n,err);
+    const auto sep = url.find(";base64,");
+    if (url.rfind("data:image/",0)!=0 || sep==std::string::npos) {
+        err="Expected a base64 image data URI"; return false;
+    }
+    auto raw=NcMmprojEncoder::decode_base64(url.data()+sep+8,url.size()-sep-8);
+    std::vector<float> chw;
+    int h=0,w=0,gh=0,gw=0;
+    if (raw.size()>INT_MAX || !ncx_load_image_memory(raw.data(),(int)raw.size(),chw,h,w)) {
+        err="Cannot decode image or image exceeds the pixel limit"; return false;
+    }
+    std::vector<uint16_t> rows;
+    if (!impl_->vision->encode(chw.data(),h,w,rows,gh,gw,err)) return false;
+    // The HTTP frontend supplies the final [IMG_END]. Keep the learned
+    // [IMG_BREAK] token between rows just as in ncx_vision_image_tokens.
+    n = gh*(gw+1)-1;
+    const size_t dim=cfg_.dim;
+    out.resize(size_t(n)*dim);
+    for (int r=0;r<gh;++r) {
+        auto* dst=out.data()+size_t(r)*(gw+1)*dim;
+        std::memcpy(dst,rows.data()+size_t(r)*gw*dim,gw*dim*2);
+        if (r+1<gh) std::memcpy(dst+gw*dim,impl_->tok_embeddings.get()+12*dim,dim*2);
+    }
+    return true;
 }
 bool NcEngine::forward_embeddings_bf16(const uint16_t* rows,int n,bool full,std::vector<float>* logits,int* id,std::string& err){
     if (!has_mmproj() || !rows || n<=0) {err="Invalid image input";return false;}

@@ -920,7 +920,7 @@ inline int run_openai_http_server(NcEngine& eng,
         std::string err;
 #ifdef NC_SM86_HTTP
         if (!image_urls.empty() && !eng.has_mmproj()) {
-            send_json_response(cli, 400, "Bad Request", R"({"error":{"message":"Missing --mmproj"}})", cors_hdrs);
+            send_json_response(cli, 400, "Bad Request", R"({"error":{"message":"Missing --mmproj or --vision-mode"}})", cors_hdrs);
             nc_close_sock(cli);
             continue;
         }

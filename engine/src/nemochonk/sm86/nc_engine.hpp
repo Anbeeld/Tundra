@@ -28,6 +28,7 @@ using NcHintSink = void (*)(void*, const NcExpertHint&);
 
 struct NcEngineOpts {
     std::string mmproj_path;
+    std::string vision_mode;
     static constexpr int lookup_min_match = 0;
     static constexpr bool mtp_sample = false;
     std::string model_dir;

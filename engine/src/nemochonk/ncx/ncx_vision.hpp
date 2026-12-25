@@ -25,6 +25,7 @@
 #include <string>
 #include <vector>
 
+namespace ncx { struct Pack; }
 struct NcxVisionImpl;
 
 struct NcxVision {
@@ -42,6 +43,7 @@ struct NcxVision {
     // GPU + fp32_activations: TF32 tensor-core GEMMs (1.8x faster than exact fp32, a little noisier, see above).
     bool allow_tf32 = false;
 
+    bool load_weights(const ncx::Pack& pk, bool use_gpu, std::string& err);
     bool load(const std::string& vision_pack, bool use_gpu, std::string& err);
     // rgb_chw_normalized: [3, h, w] float, already normalised; h, w multiples of 28.
     // out_bf16: n_tokens*3072 bf16 bit patterns; grid_h = h/28, grid_w = w/28 (merged grid).
@@ -64,6 +66,7 @@ bool ncx_vision_pick_gpu(const std::string& mode, int cuda_device, std::string* 
 // antialiased support when shrinking) to target_h x target_w and normalise with the Pixtral/CLIP mean/std.
 // target_h/target_w <= 0: keep the aspect, shrink so the longer side <= max_side (1540), round each side up to a
 // multiple of 28 (mistral_common ImageEncoder rule). chw receives [3, H, W]; out_h/out_w the final size.
+bool ncx_load_image_memory(const uint8_t* bytes, int len, std::vector<float>& chw, int& h, int& w);
 bool ncx_load_image_rgb(const std::string& path, int target_h, int target_w, std::vector<float>& chw,
                         int* out_h = nullptr, int* out_w = nullptr, int max_side = 1540);
 

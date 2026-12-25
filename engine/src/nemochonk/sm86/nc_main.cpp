@@ -184,6 +184,7 @@ void print_usage() {
         "  --pp CSV               Prefill lengths for --bench (default: 512,2048)\n"
         "  --tg N                 Decode tokens for --bench (default: 128)\n"
         "  --repeats N            Benchmark repeats (default: 1)\n"
+        "  --vision-mode cpu|gpu  Use the BF16 Pixtral encoder embedded in Nano safetensors\n"
         "  --port N               Serve the OpenAI API on loopback (optional --mmproj PATH)\n"
         "  --serve                Run Strata engine line protocol (stdin/stdout)\n"
         "  --version              Print version\n",
@@ -407,6 +408,7 @@ int main(int argc, char** argv) {
             http.port=std::atoi(nx().c_str());
             if(http.port<1 || http.port>65535) return 2;
         }
+        else if (a == "--vision-mode") opts.vision_mode=nx();
         else if (a == "--mmproj") opts.mmproj_path=nx();
         else if (a == "--serve") do_serve = true;
         else if (a == "--model") opts.model_dir = nx();

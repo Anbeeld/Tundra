@@ -599,6 +599,7 @@ private:
         }
     }
 
+public:
     static std::vector<uint8_t> decode_base64(const char* s, size_t len) {
         static const std::array<int8_t, 256> T = [] {
             std::array<int8_t, 256> t{};
@@ -624,6 +625,7 @@ private:
         return out;
     }
 
+private:
     bool loaded_ = false;
     int cuda_dev_ = 0;
     NcMmprojConfig cfg_;

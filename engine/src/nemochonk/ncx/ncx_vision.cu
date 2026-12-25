@@ -284,6 +284,13 @@ struct GpuVision {
             return upload(t, (void**)&m.w);
         };
         auto qmat = [&](const std::string& name, QMat& m) -> bool {
+#ifdef NCX_VISION_BF16_ONLY
+            const ncx::Tensor* t = get(name, ncx::C_BF16);
+            if (!t || t->shape.size()!=2 || t->bytes!=2*t->numel()) return false;
+            m.N = (int)t->shape[0];
+            m.K = (int)t->shape[1];
+            wscr_elems = std::max(wscr_elems, (size_t)m.N * m.K);
+#else
             const ncx::Tensor* t = get(name, ncx::C_S8_K);
             if (!t) return false;
             m.N = (int)t->shape[0];
@@ -295,6 +302,7 @@ struct GpuVision {
                 return false;
             }
             wscr_elems = std::max(wscr_elems, n);
+#endif
             return upload(t, (void**)&m.raw);
         };
         bool ok = bmat("vision_encoder.patch_conv.weight", patch) && f32("vision_encoder.ln_pre.weight", &ln_pre);
@@ -334,9 +342,19 @@ struct GpuVision {
     }
     template <typename T>
     bool qlinear(const QMat& m, const T* X, int M, T* Y, std::string& err) {
+#ifdef NCX_VISION_BF16_ONLY
+        const T* w = reinterpret_cast<const T*>(m.raw);
+        if (sizeof(T) == 4) {
+            const size_t cnt = (size_t)m.N * m.K;
+            k_bf16_to_f32<<<grid_for(cnt), 256, 0, st>>>(reinterpret_cast<const bf16*>(m.raw), (float*)wscr, cnt);
+            w = (const T*)wscr;
+        }
+        return gemm<T>(w, m.N, m.K, X, M, (size_t)m.K, Y, err);
+#else
         if (sizeof(T) == 2) ncx::launch_decode_bf16(ncx::C_S8_K, m.raw, m.N, m.K, m.fwht, nullptr, (bf16*)wscr, st);
         else ncx::launch_decode_f32(ncx::C_S8_K, m.raw, m.N, m.K, m.fwht, nullptr, (float*)wscr, st);
         return gemm<T>((const T*)wscr, m.N, m.K, X, M, (size_t)m.K, Y, err);
+#endif
     }
     template <typename T>
     bool blinear(const BMat& m, const T* X, int M, size_t ldx, T* Y, std::string& err) {
@@ -471,13 +489,19 @@ NcxVision::~NcxVision() {}
 
 bool NcxVision::load(const std::string& vision_pack, bool use_gpu, std::string& err) {
     err.clear();
-    impl.reset(new NcxVisionImpl());
+    impl.reset();
     ncx::Pack pk;
     if (!pk.open(vision_pack, err)) return false;
     if (!pk.find("vision_encoder.patch_conv.weight")) {
         err = "not a Vision pack (no vision_encoder.patch_conv.weight): " + vision_pack;
         return false;
     }
+    return load_weights(pk, use_gpu, err);
+}
+
+bool NcxVision::load_weights(const ncx::Pack& pk, bool use_gpu, std::string& err) {
+    err.clear();
+    impl.reset(new NcxVisionImpl());
     impl->gpu = use_gpu;
     if (use_gpu) {
         impl->g.reset(new GpuVision());
