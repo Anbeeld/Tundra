@@ -1,0 +1,269 @@
+{
+  "upstream": "5a390ff9c9b4091b4dfa290328e0588fcdf18537",
+  "files": {
+    "README.md": {
+      "reason": "public marker",
+      "sha256": "e4e1ac251b75064db16de72c719ad1cb291ae3d78b5d3cc82faafb0b3cc0ecd9"
+    },
+    "docs/bench-results/2026-10-02-community-2x5060ti/README.md": {
+      "reason": "public marker",
+      "sha256": "087b8b15eb5549bc33097de450c74eb08f44032f500dfa1cde68c2f7fb6b2f59"
+    },
+    "docs/bench-results/2026-10-02-community-rtx-5090-iq3s/README.md": {
+      "reason": "public marker",
+      "sha256": "f1a15cf110d59e3bd4319cb241e715f62b9f30ff69bfe6f406c47df8e0ea54d1"
+    },
+    "docs/bench-results/2026-10-03-community-z840-rtx3090ti/README.md": {
+      "reason": "public marker",
+      "sha256": "5e9ab6977fa8be7c29cc1d36f99c763579e507f639236eebcceb4d64fede6ccd"
+    },
+    "docs/bench-results/2026-10-04-community-4090-32gb-ram-512k/README.md": {
+      "reason": "public marker",
+      "sha256": "d103bfe113b324c1285ed68b11046d584960f39c4740140d2e2b37fb757038a7"
+    },
+    "docs/bench-results/2026-10-04-community-4090-agents-vs-dense-27b/README.md": {
+      "reason": "public marker",
+      "sha256": "ba84ee34c3c5b2ee69cbe235bcfbf72c1cb95579ae540b8bc49dc414e63d2488"
+    },
+    "docs/bench-results/2026-10-04-community-v100-16gb-ram/README.md": {
+      "reason": "public marker",
+      "sha256": "8f839d60757e8398d7c54435c49a3f417e9adb98fea8c57eb83b64d3dc9bbc1d"
+    },
+    "docs/bench-results/2026-10-04-community-v100-rtx4070-split/README.md": {
+      "reason": "public marker",
+      "sha256": "547726efdec539a2c3dd24df91b3f21dc6eff06443d39d3f51c67224dd8c57c1"
+    },
+    "docs/bench-results/2026-10-05-community-2x-p40/README.md": {
+      "reason": "public marker",
+      "sha256": "aa645a17285097459e1303fd6e06417617c956a317d10f81b1418747be1ab572"
+    },
+    "docs/bench-results/2026-10-06-community-2x-rtx-pro-4500-engine-0.1.40.1/README.md": {
+      "reason": "public marker",
+      "sha256": "5ca31fc23c760635f852237fb3efa6cd22de6126d8516162e96219e074fdf2d5"
+    },
+    "docs/bench-results/2026-10-06-community-4x-tesla-p100/README.md": {
+      "reason": "public marker",
+      "sha256": "bb3b444026ad14e53e6485b53fbfd5a182a4d2db60ea4d2e282740dc89c60a3e"
+    },
+    "docs/bench-results/2026-10-06-community-rx-7900-xtx/README.md": {
+      "reason": "public marker",
+      "sha256": "ebd9a939aec77fcbd96f2ddf9f9050fdd1f9be51b05ba86b8735df367ee463ef"
+    },
+    "docs/bench-results/2026-10-07-community-gfx1150/README.md": {
+      "reason": "public marker",
+      "sha256": "2787576bdb73c3c52f08e85449e2068e5e927305fd985971ebe64734727057c8"
+    },
+    "docs/history/apps/host/audit-fixes/README.md": {
+      "reason": "public marker",
+      "sha256": "626e638b72324ddd87898c74de440932e111a273b49935ea87c3bb2af44d339c"
+    },
+    "docs/lang/README.de.md": {
+      "reason": "public marker",
+      "sha256": "a83297691681354cd3983496e7a1953b50ff451e74c16ae4168104085b7218cd"
+    },
+    "docs/lang/README.es.md": {
+      "reason": "public marker",
+      "sha256": "6da2a566214eb679c2c1dc3ef355cc90b080d01fa647de03836a519cd1560ce2"
+    },
+    "docs/lang/README.fr.md": {
+      "reason": "public marker",
+      "sha256": "66b0b0209b546235327ed2d4a398d95c63b135d8fb34dab9b9bf6097632677bc"
+    },
+    "docs/lang/README.ja.md": {
+      "reason": "public marker",
+      "sha256": "2d0ceb6b12aafc2a66d81c127f9a0224bb0d72c507af42e8b6a6f03f046d8349"
+    },
+    "docs/lang/README.pl.md": {
+      "reason": "public marker",
+      "sha256": "23c9693d5e253a526d7fa8d26197c53dcbb05aaa8eeafa825b5bb962dc856377"
+    },
+    "docs/lang/README.pt-BR.md": {
+      "reason": "public marker",
+      "sha256": "4c3db4b7e1123db98def982fb79d207e6f520e0ea41fd49594997aeba5bcc2ce"
+    },
+    "docs/lang/README.zh-CN.md": {
+      "reason": "public marker",
+      "sha256": "da580a920482b658073cdddea350dabe09630e1ce840539227e12cbe459e4715"
+    },
+    "engine/sycl/include/dpct/atomic.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "f95e543bb0ac98bfe5bff5a27b1185f9739d7cd69a501a9aed472a3a27f01ff0"
+    },
+    "engine/sycl/include/dpct/bindless_images.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "6b6957e6a8b267df77da112d84fb775fbda844f08004eba5a87db427eb6680b2"
+    },
+    "engine/sycl/include/dpct/blas_gemm_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "e64b637e5dae9553478f0a6db315a2a4c03f3fa8b5d61cfa9819fbe5703e540f"
+    },
+    "engine/sycl/include/dpct/blas_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "89c7ad7c7bf3b150f7ae9eeffdf2db646fa3a680782a1822545a00a312f71810"
+    },
+    "engine/sycl/include/dpct/ccl_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "bfc87344587af49d1f2dfccb7bfcc0b1314387fc66a3ac4270a204f7860cadea"
+    },
+    "engine/sycl/include/dpct/codepin/codepin.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "0bed26903641aca05508942281048233b290be5eaa98ba4ec69551d876cda5d0"
+    },
+    "engine/sycl/include/dpct/codepin/serialization/basic.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "f621d73bf311a72715f95b27205c8bf143fd7b4542ca47f24eabab6cf7d383a4"
+    },
+    "engine/sycl/include/dpct/compat_service.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "823f64cd7e0093ef6f588fefa6033519b9349098c4fd00ff113740fbe8b5b6a9"
+    },
+    "engine/sycl/include/dpct/detail/blas_gemm_utils_detail.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "85bdbc645a706bf02401718cd15d2b7afe87fd034c8aff4bba0fdf96c4ee2a1c"
+    },
+    "engine/sycl/include/dpct/detail/blas_utils_detail.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "acfaebfcded1e593f3f230c718ec841113029ffa09eba232e0d2dd53542caed7"
+    },
+    "engine/sycl/include/dpct/detail/ccl_utils_detail.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "c4e9e12ca82fa20174c728569a5536aae1e9079b48e8cfd3b726834f22a2bc3d"
+    },
+    "engine/sycl/include/dpct/detail/dnnl_utils_detail.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "72ab770dff1fae0c74ed804051055b263a726e6c7bd591b4ee76228d4e946ce8"
+    },
+    "engine/sycl/include/dpct/detail/group_utils_detail.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "5759677d8f5608d8e7abba55aefd93c393ada27612e8b5b8f0fb0a4757536e81"
+    },
+    "engine/sycl/include/dpct/detail/lapack_utils_detail.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "bed923120c42571fff4d5bf9532f4a361061a0614321c55b73e03b8b501de682"
+    },
+    "engine/sycl/include/dpct/detail/lib_common_utils_detail.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "3bccac089253d479e605d622350633188951c0c0ce50c6e528778a00c13b1df1"
+    },
+    "engine/sycl/include/dpct/detail/math_detail.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "93b193a0ea4c6c53de6d44e95b60e244b211bf1508a6862c6f79e43ca691fc58"
+    },
+    "engine/sycl/include/dpct/detail/memory_detail.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "228878aebdcff40ccf868b730ea5384949b2355cb5314c44782d5ba3fa153327"
+    },
+    "engine/sycl/include/dpct/detail/rng_utils_detail.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "a13999b5cf2bf0b4102281868f2775c52fd0a82447abf10d093d518924bb311c"
+    },
+    "engine/sycl/include/dpct/detail/sparse_utils_detail.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "685f319115624dfe0560dfee3e7d5b3165c788383a47802298d44db609205c65"
+    },
+    "engine/sycl/include/dpct/device.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "a212bc9d460e3c88d8281c9d36e69b8a321623bcb34ac31888f8288b0e491be7"
+    },
+    "engine/sycl/include/dpct/dnnl_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "8b211e3b5768a512cf276a0c4d0a20f6d0a241843a9b656ab21e42d166948231"
+    },
+    "engine/sycl/include/dpct/dpct.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "feb2098e7de5192263a90464f2876d3c0499fc6c88661592a5013145a2f68e1e"
+    },
+    "engine/sycl/include/dpct/dpl_extras/algorithm.h": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "06571321824ef56288ae66617002021319a42f17ab6c52eb43ca8b8668ca2fba"
+    },
+    "engine/sycl/include/dpct/dpl_extras/dpcpp_extensions.h": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "286c1e54a4c264fcadd12c8fb884f3425fc941c5be98199634df2a366035a356"
+    },
+    "engine/sycl/include/dpct/dpl_extras/functional.h": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "6048e0cb85753d2aebdb0235962ecc2090e3dab7bb5065a04111e3b9dce6f456"
+    },
+    "engine/sycl/include/dpct/dpl_extras/iterator_adaptor.h": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "a0ed225f6949a7d906a5d51c69d86c6c10f22695e8bb73a49044f09c4175e2be"
+    },
+    "engine/sycl/include/dpct/dpl_extras/iterators.h": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "cd64494a713654e1e867eebf8cf520a8509e61726cd68be48916ba03fe68bdf9"
+    },
+    "engine/sycl/include/dpct/dpl_extras/memory.h": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "88d3113dcdd7bbeb44edb962f8454f1ece33d6bd68a66888851467655c29d7b1"
+    },
+    "engine/sycl/include/dpct/dpl_extras/numeric.h": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "4bf13685e72d163d8c7cb18a205ca79ea1eaf6ae39ec63099175fbf1b83fe933"
+    },
+    "engine/sycl/include/dpct/dpl_extras/vector.h": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "209b7e20a5c7739255c06dd89ca3ac7d50e0e9d600b57e59a06c31457706fefb"
+    },
+    "engine/sycl/include/dpct/dpl_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "a14a7c285458398720f099067a037bb8a1aebfe69c1d8b9427d0ea65c4ce8e72"
+    },
+    "engine/sycl/include/dpct/fft_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "17c82a0ee104391ce56ac34196bbff2010a353c0d5e71b0c8e663b5d0446e380"
+    },
+    "engine/sycl/include/dpct/graph.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "9933c09306a7a91bb242fa913694541fc4166bcf6d5a1a2a81ee9dac91b05f31"
+    },
+    "engine/sycl/include/dpct/group_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "59951e5afe5a9011aa98124a2598f00302305bb9547462107c98130ad91921fc"
+    },
+    "engine/sycl/include/dpct/image.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "affbd46b2009a89c8c591dcc98ce9e5734382ab604264e82456bb03c2aa46952"
+    },
+    "engine/sycl/include/dpct/kernel.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "ed8978c16d577c5443dd3e2d153c3cc2441922001aed0510383ce688345cf676"
+    },
+    "engine/sycl/include/dpct/lapack_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "b78541102784c698f5e36c6e56eb6bc52d44666bfd150c83fe7200a6fc16673b"
+    },
+    "engine/sycl/include/dpct/lib_common_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "4295a572e3890b4306afd7b483570a725cc0463c32a742e03a9b2d2b77073e72"
+    },
+    "engine/sycl/include/dpct/math.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "7c1b7175dbe29a43bff30a94381131096437d88415881a8a8c0704de53394c58"
+    },
+    "engine/sycl/include/dpct/memory.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "dfcfb7cbbedb77471f9cb77c04158d174f66f165c787b412d1c5c5494c843db6"
+    },
+    "engine/sycl/include/dpct/rng_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "3afa0245e01285e5402b62ce6778ee1a3b4a8bb1c2ee56c313d96d878ed6577a"
+    },
+    "engine/sycl/include/dpct/shmem_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "0db725510a1d4dc1588cb1ca746cfc787cf5798581b2e89ba26dc24f093c9aae"
+    },
+    "engine/sycl/include/dpct/sparse_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "3fb5ee3497da9f01e4f4f4b10951f4f9599a98fb21cb0c351ea1b1da75fb04f6"
+    },
+    "engine/sycl/include/dpct/util.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "c76e74a7d18721523839e30c8d77e89f108423e49044aebb8f50ae1fbd3f424b"
+    },
+    "engine/sycl/include/dpct/ze_utils.hpp": {
+      "reason": "license Apache-2.0 WITH LLVM-exception",
+      "sha256": "8ec6a57a054ca3aeeb3bb5582e55410dd731b6118b6c7ae388bf3e8eb5aca4b7"
+    }
+  }
+}

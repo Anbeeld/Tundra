@@ -1,5 +1,8 @@
 # {{BRAND_NAME}} third-party materials
 
+Copyright (c) 2026 Niko1221 and the Strata contributors
+Copyright (c) 2026 Alexey Fateev (alesha-pro)
+
 This index accompanies the full texts. Ship the applicable originals in
 source archives, binary packages and containers. Paths start at the repository root.
 

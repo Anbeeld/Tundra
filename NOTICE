@@ -1,0 +1,14 @@
+shuntmod
+Repository: alesha-pro/shuntmod
+
+An independent distribution based on Strata 0.2.43 (5a390ff9c).
+Copyright (c) 2026 Niko1221 and the Strata contributors
+Copyright (c) 2026 Alexey Fateev (alesha-pro)
+
+Project Maya MIT components:
+Copyright (c) 2026 Peasant Smith and the Project Maya contributors
+See third_party/project-maya/NOTICE.md and third_party/project-maya/LICENSE.
+
+Keep THIRD_PARTY_LICENSES.md and the referenced notices and license texts
+with distributions. Model weights, fonts, runtime libraries and other
+third-party materials retain their respective terms.
