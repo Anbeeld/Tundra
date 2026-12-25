@@ -60,6 +60,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "terminal"          # the Terminal's source tree: the same layout as the archive
 LOCKS = REPO / "tools" / "packaging" / "locks"
+sys.path.insert(0, str(ROOT))
+from strata_control import brand_names as brand
 
 PBS_RELEASE = "20261009"
 PYTHON_VERSION = "3.12.15"
@@ -529,7 +531,7 @@ def main() -> int:
     version = args.version or _source_version()
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    name = f"strata-terminal-{version}-{target}"
+    name = brand.package_name(version, target)
 
     cache = Path(args.cache) if args.cache else Path(tempfile.gettempdir()) / "strata-packaging-cache"
     cache.mkdir(parents=True, exist_ok=True)
@@ -579,6 +581,7 @@ def main() -> int:
             if launcher == "strata":
                 (bin_dir / launcher).chmod(0o755)
 
+        brand.stage_package(root, launchers)
         installed: dict[str, str] = {}
         removed: list[str] = []
         pip_removed: dict | None = None
@@ -602,7 +605,7 @@ def main() -> int:
         if not args.skip_deps and probe.returncode != 0:
             raise SystemExit("the bundled interpreter cannot import the runtime packages")
 
-        (root / "README.txt").write_text(_readme(version, target), encoding="utf-8")
+        (root / "README.txt").write_text(brand.package_readme(_readme(version, target), version, target), encoding="utf-8")
 
         archive_path = write_archive(root, name, out_dir, pin["archive"])
         digest = sha256(archive_path)

@@ -14,6 +14,8 @@ import sys
 import time
 from pathlib import Path
 
+from strata_control import brand_names as brand
+brand.init_env()
 from strata_control import profiles
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +35,7 @@ class _VersionAction(argparse.Action):
 
     def __call__(self, parser, namespace, values, option_string=None):
         import strata_cli
-        sys.stdout.write(f"strata {strata_cli.PRODUCT_VERSION} (build {strata_cli.version()}; python {sys.version.split()[0]} at {sys.executable})\n")
+        sys.stdout.write(f"{brand.CLI_PROG} {strata_cli.PRODUCT_VERSION} (build {strata_cli.version()}; python {sys.version.split()[0]} at {sys.executable})\n")
         parser.exit()
 
 
@@ -41,6 +43,9 @@ class _StrataParser(argparse.ArgumentParser):
     """The parser of `strata` and of every command with sub-commands. One change to argparse's behaviour (S10): a command that needs a
     sub-command (`strata components`, `strata drafting`) and got none lists its sub-commands in a few short lines, instead of ending with a
     usage error that names an internal word ("the following arguments are required: components_command"). The exit code stays 2."""
+
+    def format_help(self):
+        return brand.render_help(super().format_help())
 
     def error(self, message: str):
         if re.search(r"required: \w+_command$", message) and self._subcommand_lines():
@@ -60,14 +65,14 @@ class _StrataParser(argparse.ArgumentParser):
 
 
 def parser() -> argparse.ArgumentParser:
-    ap = _StrataParser(prog="strata", description="Strata serving and terminal clients")
+    ap = _StrataParser(prog=brand.CLI_PROG, description=brand.TAGLINE or f"{brand.APP_NAME} serving and terminal clients")
     ap.add_argument("--version", action=_VersionAction, nargs=0,
                     help="print the version and the interpreter this terminal runs on")
     sp = ap.add_subparsers(dest="command", required=True)
-    serve = sp.add_parser("serve", help="start the existing Strata inference server in the foreground")
+    serve = sp.add_parser("serve", help=f"start the {brand.APP_NAME} inference server in the foreground")
     serve.add_argument("--profile", "--config", dest="config", required=True, metavar="CONFIG.json")
-    serve.add_argument("--engine", choices=("strata", "mock"), default="strata",
-                       help="strata: the engine in the run config (default); mock: a scripted engine for client tests, "
+    serve.add_argument("--engine", type=brand.engine_name, choices=("strata", "mock"), metavar=f"{{{brand.CLI_PROG},strata,mock}}", default="strata",
+                       help=f"{brand.CLI_PROG} runs the configured engine (default). Use mock for client tests with "
                             "no GPU and no model")
     serve.add_argument("--host")
     serve.add_argument("--port", type=int)

@@ -1,0 +1,30 @@
+{
+  "build_dir": "engine/build/ampere-first",
+  "active_trace": "/absolute/observed-kernels.json",
+  "model": "qwen4-35b-a3b",
+  "mode": "strict",
+  "cards": 1,
+  "command": ["engine/build/ampere-first/strata", "generate", "--native", "/absolute/model.gguf", "--greedy", "--adapt-swaps", "0", "--max-context", "4096"],
+  "draft_args": ["--mtp", "/absolute/mtp"],
+  "prompt": [],
+  "vocab": null,
+  "width": 4,
+  "limit": 32,
+  "teacher_ids": [],
+  "reference_ids": [],
+  "reference_f32": "/absolute/oracle.f32",
+  "reference_sha256": "",
+  "solo_config": "/absolute/solo.json",
+  "cpu_vision_config": "/absolute/cpu-fallback.json",
+  "gpu_vision_config": "/absolute/gpu-elastic.json",
+  "batch_config": "/absolute/batch.json",
+  "images": {"red": "/absolute/red.png", "blue": "/absolute/blue.png"},
+  "unload_timeout_s": 150,
+  "projection_probe": "",
+  "passport": {
+    "sha": "", "model": "qwen4-35b-a3b", "model_sha256": "", "quant": "", "quant_sha256": "",
+    "gpu": "", "pcie": "", "p2p": "", "power_limit_w": null, "drafter": "", "kv_dtype": "",
+    "ctx": 4096, "state": "warm", "ttft_ms": null, "prefill_tps": null, "decode_tps": null,
+    "acceptance": null, "peak_vram_mib": null, "peak_ram_mib": null
+  }
+}

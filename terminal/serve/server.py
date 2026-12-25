@@ -70,6 +70,8 @@ from jinja2 import TemplateSyntaxError
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a module
+from strata_control import brand_names as brand
+brand.init_env()
 from serve.server_parts.anthropic_api import (  # noqa: F401  (moved unchanged, file split)
     THINKING_SIGNATURE,
     anthropic_collect,
@@ -464,6 +466,8 @@ def popen(what: str, args: list, role: str = "engine", **kw):
     if os.name == "nt":
         kw.setdefault("creationflags", getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
+        if kw.get("env") is not None:
+            kw["env"] = brand.export_env(kw["env"])
         return lifeline.popen(args, role, **kw)       # a child that cannot outlive this server (serve/lifeline.py)
     except OSError as e:
         if getattr(e, "winerror", None) in (4551, 1260):
@@ -5222,8 +5226,7 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
     elif gpu_list(cfg):                              # issue #51: the GPU(s) to run on, numbered as nvidia-smi does; CUDA's
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"      # own default order (fastest first) can number the cards otherwise
         env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in ordered_gpus(cfg))
-    for k, v in (cfg.get("env") or {}).items():      # engine settings the config carries (AMD: the GEMM tuning table)
-        env[str(k)] = str(v)
+    env = brand.merge_config(env, cfg.get("env") or {})
     setup_lanecell_dropped(cfg, env)                 # 0.2.34: an older setup's STRATA_ATTN_LANECELL=1 (780M / 890M switch set) is not passed on
     qwen4_kind.with_exact_default_env(cfg, env)     # a .strata build on a matched Strix Halo / a gfx1100: the engine's EXACT switches (a name of the person's in the environment or the config wins, =0 too)
     hip_graph_env.with_gfx103_graph_env(cfg, env)    # 0.2.34: an engine on an RX 6000 card (gfx103x): the HIP runtime's graph segment scheduling off (a name of the person's wins)
@@ -6902,6 +6905,11 @@ class Service:
             engine["ling32"] = ling32_kind.stats_view(getattr(self.engine, "info", None), getattr(self.engine, "last", None), getattr(self.engine, "stat", None), self.totals, args=(getattr(self.engine, "spawn", None) or (None, []))[1])
         if getattr(self.engine, "nemochonk_engine", False) is True:   # NemoChonk-Nano-95B-A7B: the memory tier, experts per tier, tok/s (serve/nemochonk_kind.py)
             engine["nemochonk"] = nemochonk_kind.stats_view(getattr(self.engine, "info", None), getattr(self.engine, "last", None), getattr(self.engine, "stat", None), self.totals)
+        if self.vision is not None and callable(getattr(self.vision, "alive", None)):
+            engine["vision_loaded"] = self.vision.alive()
+            engine["vision_backend"] = ("cpu" if getattr(self.vision, "on_cpu", False)
+                                        or getattr(self.vision, "cpu_only", False) else "gpu")
+            engine["vision_elastic"] = bool(getattr(self.vision, "elastic", False))
         if getattr(self.vision, "cpu_note", None):         # the card had no room for the picture reader: the Terminal says so in its summary
             engine["vision_note"] = self.vision.cpu_note
         tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "history": {}, "static": {}}
@@ -9229,6 +9237,8 @@ class _ChunkedWriter:
 
 def make_handler(svc: Service):
     class Handler(BaseHTTPRequestHandler):
+        server_version = brand.CLI_PROG
+        sys_version = ""
         timeout = PEER_STALL_S
         protocol_version = "HTTP/1.0"                       # non-SSE stays HTTP/1.0; _sse() upgrades per-response to HTTP/1.1 chunked (#8121)
 
@@ -9584,6 +9594,8 @@ def make_handler(svc: Service):
                     self._json(404, {"error": {"message": "not found"}})
                     return
                 body = sub[0].read_bytes()
+                if path.startswith("/web/locales/") and sub[0].suffix == ".json":
+                    body = brand.render_locale(body)
                 self.send_response(200)
                 self.send_header("Content-Type", sub[1])
                 self.send_header("Cache-Control", "no-cache")
@@ -9602,6 +9614,8 @@ def make_handler(svc: Service):
                     self._json(404, {"error": {"message": "not found"}})
                     return
                 body = f.read_bytes()
+                if name == "tokens.css":
+                    body = brand.render_tokens(body)
                 self.send_response(200)
                 self.send_header("Content-Type", types[ext])
                 self.send_header("Cache-Control", "no-cache")
@@ -9840,6 +9854,8 @@ def make_handler(svc: Service):
                 return
             if path == "" or (path == "/api-monitor" and svc.api_monitor):
                 body = (ROOT / "serve" / "web" / ("monitor.html" if path else "index.html")).read_bytes()
+                if not path:
+                    body = brand.render_index(body)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 if not path:
@@ -9895,7 +9911,7 @@ def make_handler(svc: Service):
                     # meta.llamaswap.max_output_tokens.  Without them a client guesses (1,024, 32k, or its own default)
                     # the context size under the names other APIs use too (vLLM's max_model_len, OpenRouter's
                     # context_length), so a client that sizes its window from /v1/models reads it
-                    model = {"id": svc.model, "object": "model", "created": created, "owned_by": "strata",
+                    model = {"id": svc.model, "object": "model", "created": created, "owned_by": brand.API_OWNED_BY,
                              "status": {"value": "loaded"},
                              "max_model_len": ctx, "context_length": ctx, "max_context_length": ctx,
                              "limit": {"context": ctx, "output": cap},
@@ -9910,7 +9926,7 @@ def make_handler(svc: Service):
                     data = [model, *({**model, "id": x, "alias_of": svc.model} for x in svc.aliases)]
                     data = data if loaded else []
                     if svc.images is not None:            # the image model: POST /v1/images/generations
-                        data.append({"id": svc.images.model, "object": "model", "created": created, "owned_by": "strata",
+                        data.append({"id": svc.images.model, "object": "model", "created": created, "owned_by": brand.API_OWNED_BY,
                                      "status": {"value": "loaded"},
                                      "architecture": {"input_modalities": ["text"], "output_modalities": ["image"]}})
                     if path in ("/v1/models", "/models"):
@@ -10238,7 +10254,7 @@ def make_handler(svc: Service):
                 props["model_path"] = svc.engine.model_path
             version = getattr(svc.engine, "info", {}).get("version")
             if version:
-                props["build_info"] = "Strata " + str(version)
+                props["build_info"] = brand.APP_NAME + " " + str(version)
             self._json(200, props)
 
         def _control_body(self) -> bool:
@@ -11874,8 +11890,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             # A closed event consumer must not strand the owned engine or API.
             event_sink = None
 
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", choices=["mock", "strata"], default="mock")
+    ap = argparse.ArgumentParser(prog=brand.CLI_PROG + " serve", description=brand.render_help(__doc__), formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--engine", type=brand.engine_name, choices=["mock", "strata"], metavar=f"{{mock,{brand.CLI_PROG},strata}}", default="mock")
     ap.add_argument("--config", help="strata engine config (JSON: exe, args, cwd, tokenizer, model_name), "
                                      "written by setup.py")
     ap.add_argument("--host", default=None,
@@ -12015,6 +12031,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if a.config and a.engine == "strata" and not hy4_kind.is_hy4(cfg) and not inkling_kind.is_inkling(cfg) and not ling32_kind.is_ling32(cfg) and not nemochonk_kind.is_nemochonk(cfg) and not muse_kind.is_muse(cfg) and not dsv41_kind.is_dsv41(cfg):     # (custom shape engines have no Flash-Next tuning knobs)
         cfg = apply_saved_tuning(cfg)
     attestation_key = os.environ.pop("STRATA_OWNER_ATTEST_KEY", None)
+    os.environ.pop(brand.ENV_PREFIX + "OWNER_ATTEST_KEY", None)
     launch_attestation = None
     if a.owner_fd is not None:
         if attestation_key is None or not re.fullmatch(r"[0-9a-f]{64}", attestation_key):
@@ -12588,6 +12605,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.start_idle_unload()
     svc.start_vision_idle()
     here = "[::1]" if a.host == "::" else "127.0.0.1" if a.host in ("0.0.0.0", "") else f"[{a.host}]" if ":" in a.host else a.host
+    print(brand.APP_NAME, brand.TAGLINE, flush=True)
     print(f"ready: http://{here}:{bound_port}/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, "
           f"context {engine.max_context} tokens{', images on' if svc.has_vision() else ''}"
           f"{', API key required' if svc.api_key else ''})", flush=True)

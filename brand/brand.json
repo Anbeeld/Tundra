@@ -1,0 +1,10 @@
+{
+  "app_name": "shuntmod",
+  "cli_prog": "shuntmod",
+  "env_prefix": "SHUNTMOD_",
+  "repo_slug": "alesha-pro/shuntmod",
+  "update_feed_url": "",
+  "api_owned_by": "shuntmod",
+  "tagline": "LLM inference for 1x, 2x and 4x RTX 3090. A software shunt mod, no soldering.",
+  "palette": {"background": "#0B0C0F", "foreground": "#C9CED3", "accent": "#FF4A1C"}
+}

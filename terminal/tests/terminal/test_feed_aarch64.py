@@ -21,11 +21,11 @@ sys.path.insert(0, str(ROOT))
 import feed_tool  # noqa: E402
 from strata_cli import update_cmd  # noqa: E402
 from strata_control import feed as feedmod  # noqa: E402
-from strata_control import updater  # noqa: E402
+from strata_control import brand_names, updater  # noqa: E402
 
 COMMON = "strata-feed.json"
 ARM = "strata-feed-linux-aarch64.json"
-RELEASE = "https://github.com/Niko1221/Strata/releases/latest/download"
+RELEASE = "https://updates.example/releases/latest/download"
 
 
 def host(platform):
@@ -48,12 +48,18 @@ class FeedFileName(unittest.TestCase):
         with mock.patch("strata_control.feed.host_platform", side_effect=RuntimeError("no")):
             self.assertEqual(feedmod.feed_name(), COMMON)
 
-    def test_the_common_name_and_default_are_unchanged(self):
+    def test_the_common_name_and_configured_default(self):
         self.assertEqual(feedmod.FEED_NAME, COMMON)
-        self.assertEqual(update_cmd.DEFAULT_FEED, RELEASE + "/" + COMMON)
+        self.assertEqual(update_cmd.DEFAULT_FEED, brand_names.UPDATE_FEED_URL)
+        self.assertNotIn("niko1221/strata", update_cmd.DEFAULT_FEED.lower())
 
 
 class DefaultSource(unittest.TestCase):
+    def setUp(self):
+        feed = mock.patch.object(update_cmd, "DEFAULT_FEED", RELEASE + "/" + COMMON)
+        feed.start()
+        self.addCleanup(feed.stop)
+
     def source(self, remembered=None, feed=None, env=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -64,6 +70,7 @@ class DefaultSource(unittest.TestCase):
             with mock.patch.dict("os.environ", {}, clear=False):
                 import os
                 os.environ.pop(update_cmd.ENV_FEED, None)
+                os.environ.pop("STRATA_UPDATE_FEED", None)
                 if env:
                     os.environ[update_cmd.ENV_FEED] = env
                 return update_cmd._feed_source(SimpleNamespace(feed=feed), root)
