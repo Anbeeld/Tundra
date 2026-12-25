@@ -54,8 +54,9 @@ class ServerStartEnv(unittest.TestCase):
         self.assertEqual(start_env({"backend": "cuda"}, {NAME: "4"})[NAME], "4")
         self.assertEqual(start_env({"backend": "cuda"}, {NAME: "0"})[NAME], "0")
 
-    def test_the_run_config_is_applied_over_the_persons_environment_as_before(self):
-        self.assertEqual(start_env({"backend": "cuda", "env": {NAME: "0"}}, {NAME: "7"})[NAME], "0")
+    def test_explicit_process_values_override_the_profile_including_zero(self):
+        self.assertEqual(start_env({"backend": "cuda", "env": {NAME: "0"}}, {NAME: "7"})[NAME], "7")
+        self.assertEqual(start_env({"backend": "cuda", "env": {NAME: "7"}}, {NAME: "0"})[NAME], "0")
 
     def test_the_default_changes_nothing_else(self):
         env = start_env({"backend": "cuda", "env": {"STRATA_KVA": "1"}})

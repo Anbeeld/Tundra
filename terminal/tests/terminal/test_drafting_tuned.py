@@ -391,18 +391,23 @@ class Fetch(Base):
         os.utime(old, (1, 1))
         self.assertFalse(drafting_fetch._recent_miss(self.data), "a mark older than the interval is ignored")
 
-    def test_with_no_feed_named_the_projects_release_feed_is_read(self):
+    def test_the_only_implicit_feed_is_the_configured_product_feed(self):
         from strata_cli import update_cmd
         asked = []
 
         def fetch(source, trusted, **kw):
             asked.append(source)
             raise drafting_fetch.feedmod.FeedError("the update feed could not be read: offline", 6)
-        env = {k: v for k, v in __import__("os").environ.items() if k != update_cmd.ENV_FEED}
+        env = {k: v for k, v in __import__("os").environ.items() if k not in (update_cmd.ENV_FEED, "STRATA_UPDATE_FEED")}
         with mock.patch.dict("os.environ", env, clear=True), mock.patch("strata_control.feed.fetch", fetch):
             self.assertIsNone(drafting_fetch.ensure_tuned(self.data))
-        self.assertEqual(asked, [update_cmd.default_feed()])
-        self.assertTrue(update_cmd.default_feed().startswith("https://github.com/Niko1221/Strata/releases/"))
+            if not update_cmd.default_feed():
+                self.assertIsNone(drafting_fetch.tuned_offered())
+        self.assertEqual(asked, [update_cmd.default_feed()] if update_cmd.default_feed() else [])
+        self.assertNotIn("niko1221/strata", update_cmd.default_feed().lower())
+        with mock.patch.dict(os.environ, {update_cmd.ENV_FEED: "current", "STRATA_UPDATE_FEED": "legacy"}):
+            self.assertEqual(drafting_fetch._feed_source(), "current")
+            self.assertEqual(drafting_fetch._feed_source("explicit"), "explicit")
 
     def test_a_download_that_fails_the_safety_check_is_deleted_and_said(self):
         (self.host / drafting.TUNED_NAME).write_bytes(b"z" * len(TUNED_BYTES))

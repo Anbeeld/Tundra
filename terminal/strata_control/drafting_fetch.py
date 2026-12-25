@@ -246,7 +246,7 @@ def _feed_source(feed: str | None = None) -> str:
     if feed:
         return feed
     from strata_cli import update_cmd
-    return os.environ.get(update_cmd.ENV_FEED) or update_cmd.default_feed()
+    return os.environ.get(update_cmd.ENV_FEED) or os.environ.get("STRATA_UPDATE_FEED") or update_cmd.default_feed()
 
 
 def _accepted_sequence(components: str | Path | None = None) -> tuple[int | None, Path | None]:
@@ -276,6 +276,8 @@ def tuned_from_feed(*, feed: str | None = None, backend: str | None = None, size
     want_sha = pin.sha256 if sha256 is None else sha256
     want_name = name or pin.name
     source = _feed_source(feed)
+    if not source:
+        return None
     last, state_file = _accepted_sequence(components)
     try:
         loaded = feedmod.fetch(source, signing.load_trusted_keys(), timeout=FEED_TIMEOUT, channel="stable", last_sequence=last)
@@ -300,9 +302,12 @@ def tuned_offered(*, feed: str | None = None, backend: str | None = None, varian
     that does not verify): the launch says what happened itself. Reads the feed once; nothing is written. Used by the plan, so it lists the size the launch really downloads (0217 item 3)."""
     from strata_control import signing
     pin = drafting.tuned_pack(variant)
+    source = _feed_source(feed)
+    if not source:
+        return None
     last, _state = _accepted_sequence(components)
     try:
-        loaded = feedmod.fetch(_feed_source(feed), signing.load_trusted_keys(), timeout=FEED_TIMEOUT, channel="stable", last_sequence=last)
+        loaded = feedmod.fetch(source, signing.load_trusted_keys(), timeout=FEED_TIMEOUT, channel="stable", last_sequence=last)
     except Exception:                                     # noqa: BLE001 - not known is not "no": the plan keeps the tuned size until the feed answers
         return None
     return any(e.name == pin.name and (backend or drafting.TUNED_BACKEND) in e.backends and e.size == pin.size and e.sha256 == pin.sha256 for e in loaded.drafters)
