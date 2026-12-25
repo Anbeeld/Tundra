@@ -310,9 +310,8 @@ bool vhead_q6k16_supported() {
 #if !defined(STRATA_Q4_OPT) || STRATA_VERIFY_MAX_T <= 8
     return false;
 #else
-    static const bool env_off = [] { const char* v = ampere_setting("STRATA_HEAD_IL16"); return v != nullptr && v[0] == '0'; }();
-    if (env_off || !strata::core::q4_opt_enabled()) return false;
-    static int ok[64] = {};
+    if (!strata::core::q4_opt_enabled()) return false;
+    static thread_local int ok[64] = {};
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return false; }
     if (ok[dev] == 0) {

@@ -1,17 +1,15 @@
 // include/strata/kernels/vhead_q6k16.hpp - the verify head's Q6_K matvec for 9..16 columns in one pass (dec2).
 //
-// Today a window wider than 8 columns runs the head as groups of at most 8 columns (native_mmvq_il), each group reading
-// the whole matrix.  This reads it once: the same kernel structure as native_mmvq_il_kernel<IlQ6K, NC, R> (a warp a
-// row, lane l's block chunks and its four partial sums, the same per-column dot, the same warp sum), so each column is
-// bitwise the column of the 8-column call (vhead_q6k16_parity checks it).  CUDA, sm_86, the q4_lite build with a window
-// wider than 8; STRATA_HEAD_IL16=0 keeps the groups of 8.
+// The one-pass kernel follows native_mmvq_il's four partial sums and warp reduction.
+// The parity test compares each output to a group of at most eight columns.
+// The verifier selects it only when STRATA_HEAD_IL16=1 and the bitplane path declined.
 #pragma once
 
 #include <cstddef>
 
 namespace strata::kernels {
 
-/// True where the one-pass head applies (the build, the card, STRATA_HEAD_IL16 not 0).
+/// Build and device eligibility shared by the router and head. Each has a separate opt-in.
 bool vhead_q6k16_supported();
 /// Bytes of the 16-column interleaved activation copy for n_in inputs.
 std::size_t vhead_q6k16_il_bytes(int n_in);

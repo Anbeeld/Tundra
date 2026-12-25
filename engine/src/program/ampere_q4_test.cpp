@@ -32,6 +32,9 @@ int main() {
         eq("STRATA_BATCH_WIDE_DF2", planner ? "1" : nullptr);
         eq("STRATA_DF2_BATCH_AUTO", env == existing ? "0" : planner ? "1" : nullptr);
         eq("STRATA_HC_Q8_Q4", q4);
+        const strata::memory::Placement facts{false, false, true, false, false, 10240, 24, 10240,
+                                              strata::memory::KvFormat::Int8};
+        check(config.resolve(64, facts, {64}, 512, 512).has_value(), "c=24 runtime policy");
     };
     test(wanted, 2, 6, 82, false, nullptr);
     test(wanted, 1, 0, 108, false, nullptr);

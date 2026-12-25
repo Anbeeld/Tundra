@@ -4845,7 +4845,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         // The 16-row kernel uses the native router's fast math. Never change the IEEE policy.
                         static const bool route16 = [] {
                             const char* v = strata::program::RuntimeConfig::value("STRATA_ROUTE_PLAN16");
-                            return v && std::atoi(v) == 1;
+                            return v && std::strcmp(v, "1") == 0;
                         }();
                         if (route16 && n > 8 && n <= 16 && strata::core::ar_router_exact_fused() &&
                             strata::kernels::vhead_q6k16_supported()) launch = strata::kernels::route_plan16_launch;
@@ -5803,7 +5803,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 #ifdef STRATA_AMPERE_Q4_WIDE
                     static const bool il16 = [] {
                         const char* v = strata::program::RuntimeConfig::value("STRATA_HEAD_IL16");
-                        return v && std::atoi(v) == 1;
+                        return v && std::strcmp(v, "1") == 0;
                     }();
                     if (!(il16 && head_->type() == 14 && T >= 9 && T <= 16 && N == 2048 &&
                           strata::kernels::vhead_q6k16(head_->weights(), xq_, xil_, head_logits_, (int) N, (int) n_vocab_, T, cs)))
