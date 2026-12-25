@@ -1,0 +1,44 @@
+# Ampere code origins
+
+## DeepSeek header audit
+
+Niko1221/Strata 5a390ff9c9b4091b4dfa290328e0588fcdf18537 had 26 files matching
+`git grep -inE 'Peasant Smith|project-maya|project maya' -- engine/src/dsv41`.
+Lines below refer to that revision, including subsequent port notes and references in comments.
+Most headers cite mw00/project-maya v1.1.17, Peasant Smith and the Project Maya contributors, MIT.
+The packaging notice (tools/packaging/dsv41/NOTICE-dsv41.txt line 3) described a cleanroom runtime.
+The referenced third_party/project-maya/NOTICE.md and LICENSE were absent. Both are restored here.
+This inventories declarations, not an independent chain-of-title review.
+
+- `engine/src/dsv41/ds4_attn_split.cuh` lines 1, 2
+- `engine/src/dsv41/ds4_engram_io.hpp` lines 1, 2
+- `engine/src/dsv41/ds4_gguf.cu` lines 1, 2
+- `engine/src/dsv41/ds4_gguf.cuh` lines 1, 2
+- `engine/src/dsv41/ds4_gguf_cpu.cpp` lines 1, 2
+- `engine/src/dsv41/ds4_gguf_cpu.hpp` lines 1, 2
+- `engine/src/dsv41/ds4_iq.cu` lines 1, 2
+- `engine/src/dsv41/ds4_iq.cuh` lines 1, 2
+- `engine/src/dsv41/ds4_kernels.cu` lines 1, 2, 510, 1804
+- `engine/src/dsv41/ds4_kernels.cuh` lines 1, 2
+- `engine/src/dsv41/ds4_main.cpp` lines 1, 2, 238, 1142, 1551, 1649, 1716, 1993
+- `engine/src/dsv41/ds4_model.cu` lines 1, 2, 914, 1017, 1341, 1349, 1570, 2711, 3760, 4224, 4469, 4814, 5546, 7522, 8927, 9626, 9664, 9698, 9853, 11792, 11965, 12485, 13318, 14058, 15472, 15767
+- `engine/src/dsv41/ds4_model.hpp` lines 1, 2, 192, 221
+- `engine/src/dsv41/ds4_mx_kern.inc` lines 1, 2
+- `engine/src/dsv41/ds4_numerics.cuh` lines 1, 2, 21
+- `engine/src/dsv41/ds4_os.hpp` lines 1, 2, 50
+- `engine/src/dsv41/ds4_pool.hpp` lines 1, 2
+- `engine/src/dsv41/ds4_q6k.cuh` lines 1, 2
+- `engine/src/dsv41/ds4_ring_link.hpp` lines 3
+- `engine/src/dsv41/ds4_vision.cu` lines 1, 2
+- `engine/src/dsv41/ds4_vision.cuh` lines 1, 2
+- `engine/src/dsv41/vendor/exl3.cu` lines 1, 2
+- `engine/src/dsv41/vendor/exl3_cpu.cpp` lines 5, 6
+- `engine/src/dsv41/vendor/exl3_legacy.cu` lines 1, 2
+- `engine/src/dsv41/vendor/moe_win.cu` lines 1, 2, 4
+- `engine/src/dsv41/vendor/sampler.cu` lines 1, 2
+
+## Additional MIT sources
+
+The full notices are in third_party/project-maya/LICENSE. No external quantization codebooks are imported.
+
+- H3. alesha-pro/project-maya b95b59edc4e5cd2bd059834d0a317f4b410e4498, src/ds4/ds4_gguf.cu lines 501-682, 1629-1678, alesha-pro, MIT. CUDA Q8 staging, tensor core math, checks and dispatch adapted to Strata launches.
