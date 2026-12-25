@@ -131,6 +131,7 @@ bool batch_wide_commit_groups_enabled() {
 #include "strata/kernels/elementwise.hpp"
 #include "strata/kernels/qsa_prompt_attn.hpp"
 #include "strata/kernels/fused_gr.hpp"
+#include "../../../downstream/pr_harvest/hc_q8_bigblk.hpp"
 #include "strata/kernels/route_prior.hpp"
 #include "strata/kernels/cvec.hpp"
 #ifdef STRATA_WITH_LOOP
@@ -2428,11 +2429,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const bool wide_lfuse = moe_plan.owner->wide();
     auto gr_read=[&](const FusedGrArgs* a,int n,float* scratch,void* stream,
                      unsigned long long* stamps=nullptr,int index=0) {
+        if (strata::kernels::bigblk::try_read(a,n,scratch,stream,stamps,index)) return true;
         return fused_gr_read_planned(moe_plan.gr,a,n,scratch,stream,stamps,index);
     };
 #else
     auto gr_read=[](const FusedGrArgs* a,int n,float* scratch,void* stream,
                     unsigned long long* stamps=nullptr,int index=0) {
+        if (strata::kernels::bigblk::try_read(a,n,scratch,stream,stamps,index)) return true;
         return fused_gr_read_multi(a,n,scratch,stream,stamps,index);
     };
     const bool wide_lfuse = strata::core::wide_lfuse_16_enabled();

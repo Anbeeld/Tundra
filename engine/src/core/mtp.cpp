@@ -33,6 +33,7 @@
 #endif
 #include "strata/kernels/elementwise.hpp"
 #include "strata/kernels/fused_gr.hpp"
+#include "../../../downstream/pr_harvest/hc_q8_bigblk.hpp"
 #include "strata/kernels/gr.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_q8.hpp"
@@ -1910,7 +1911,7 @@ bool MtpDrafter::record_front(int T, int row0, cudaStream_t cs, std::string& err
                 fa[k].inject_out = inj_ + t * HC; fa[k].mixed = mixed_ + t * N;
                 if (qfuse_hc) fa[k].q8_mixed = xq_ + (size_t) t * (N / 32) * 36;
             }
-            if (!fused_gr_read_multi(fa, nt, xn_, cs)) q8_attn = false;
+            if (!strata::kernels::bigblk::read(fa, nt, xn_, cs)) q8_attn = false;
         }
         g_mp.stamp(3, cs);
         // ---- attention: K/V into the layer's own cache
@@ -2076,7 +2077,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
                 fa[t].inject_out = inj2_ + t * HC; fa[t].mixed = mixed_ + t * N;
                 if (qfuse_hc) fa[t].q8_mixed = (native_experts_ ? hit_xq_ : xq_) + (size_t) t * (N / 32) * 36;
             }
-            q8_mlp = fused_gr_read_multi(fa, T, xn_, cs);
+            q8_mlp = strata::kernels::bigblk::read(fa, T, xn_, cs);
         }
         g_mp.stamp(8, cs);
         // ---- MoE: router, the 512 resident experts, the shared expert (on a branch beside them on CUDA), the
@@ -2214,7 +2215,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
                 fa[t].inject_out = dummy_inj_; fa[t].mixed = sample_ + t * N;
                 if (qfuse_hc) fa[t].q8_mixed = xq_ + (size_t) t * (N / 32) * 36;
             }
-            q8_head = fused_gr_read_multi(fa, T, xn_, cs);
+            q8_head = strata::kernels::bigblk::read(fa, T, xn_, cs);
         } else if (head_mix_multi_on) {
             // the window's rows in one read (STRATA_HEAD_MIX_MULTI=0 keeps gr_read per row): bitwise the same sums
             FusedGrArgs fa[kFusedGrWideT];
@@ -2226,7 +2227,7 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
                 fa[t].eps = EPS; fa[t].lo = lo_ + t * g.hc_lr; fa[t].rs = rs_ + t * HC; fa[t].mixed = sample_ + t * N;
                 if (qfuse_hc) fa[t].q8_mixed = xq_ + (size_t) t * (N / 32) * 36;
             }
-            q8_head = fused_gr_read_multi(fa, T, xn_, cs);
+            q8_head = strata::kernels::bigblk::read(fa, T, xn_, cs);
         } else {
             for (int t = 0; t < T; ++t)
                 gr_read(R_ + (size_t) t * HC * N, f32("hyper_connection_mixer.hc_norm.weight"),
@@ -3734,7 +3735,7 @@ bool MtpDrafter::record_front_slots(int T, const int32_t* tok_d, const int32_t* 
                 fa[k].inject_out = inj_ + t * HC; fa[k].mixed = mixed_ + t * N;
                 if (qfuse_hc) fa[k].q8_mixed = xq + (size_t) t * (N / 32) * 36;
             }
-            if (!fused_gr_read_multi(fa, nt, xn_, cs)) q8_attn = false;
+            if (!strata::kernels::bigblk::read(fa, nt, xn_, cs)) q8_attn = false;
         }
         if (!q8_attn) native_quantize_q8_1(mixed_, xq, (int) N, T, cs);
         native_mmvq(wt_k_proj, wp_k_proj, xq, kcur_, (int) N, (int) (NKV * HD), T, cs);
@@ -3963,7 +3964,7 @@ bool MtpDrafter::record_rest_slots(int T, int32_t* step_d, const int32_t* pos_d,
                 fa[k].inject_out = inj2_ + t * HC; fa[k].mixed = mixed_ + t * N;
                 if (qfuse_hc) fa[k].q8_mixed = xq + (size_t) t * (N / 32) * 36;
             }
-            if (!fused_gr_read_multi(fa, nt, xn_, cs)) q8_mlp = false;
+            if (!strata::kernels::bigblk::read(fa, nt, xn_, cs)) q8_mlp = false;
         }
 
         NativeSharedWeights nsw;
@@ -4101,7 +4102,7 @@ bool MtpDrafter::record_rest_slots(int T, int32_t* step_d, const int32_t* pos_d,
                     fa[k].inject_out = bm_dummy_inj_ + t * HC; fa[k].mixed = sample_ + t * N;
                     if (qfuse_hc) fa[k].q8_mixed = xq + (size_t) t * (N / 32) * 36;
                 }
-                if (!fused_gr_read_multi(fa, nt, xn_, cs)) q8_head = false;
+                if (!strata::kernels::bigblk::read(fa, nt, xn_, cs)) q8_head = false;
             }
         } else if (head_mix_multi_on) {
             q8_head = true;
@@ -4117,7 +4118,7 @@ bool MtpDrafter::record_rest_slots(int T, int32_t* step_d, const int32_t* pos_d,
                     fa[k].eps = EPS; fa[k].lo = lo_ + t * g.hc_lr; fa[k].rs = rs_ + t * HC; fa[k].mixed = sample_ + t * N;
                     if (qfuse_hc) fa[k].q8_mixed = xq + (size_t) t * (N / 32) * 36;
                 }
-                if (!fused_gr_read_multi(fa, nt, xn_, cs)) q8_head = false;
+                if (!strata::kernels::bigblk::read(fa, nt, xn_, cs)) q8_head = false;
             }
         } else {
             for (int t = 0; t < T; ++t)
