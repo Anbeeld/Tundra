@@ -18636,6 +18636,9 @@ int main(int argc, char** argv) {
                 in.pack = o.pack;
                 in.mtp = o.mtp;
                 if (srcp != nullptr) in.experts = srcp->model_inputs();
+#ifdef STRATA_WITH_LOOP
+                if (const auto& la = strata::kernels::loop_adapter(); la.loaded()) in.loop_adapter = la.ckpt_path;
+#endif
                 std::vector<strata::core::SessionModelFile> files = strata::core::session_model_inputs(in);
                 // the pack's other files the loader reads (weights.cpp, expert_layout.cpp)
                 if (!o.pack.empty()) {
@@ -18689,7 +18692,10 @@ int main(int argc, char** argv) {
 #ifdef STRATA_WITH_LOOP
                 if (strata::kernels::loop_adapter().loaded()) {
                     const auto& lad = strata::kernels::loop_adapter();
-                    c.switches.push_back({"loop_passes", lad.num_passes});
+                    c.loop_passes = lad.num_passes;
+                    c.loop_cd_omega = lad.cd_omega;
+                    const char* single = strata::program::RuntimeConfig::value("STRATA_LOOP_PREFILL_SINGLE");
+                    c.switches.push_back({"loop_prefill_single", single && std::atoi(single) == 1});
                     c.switches.push_back({"loop_core_start", lad.core_start});
                     c.switches.push_back({"loop_core_end", lad.core_end});
                 }
