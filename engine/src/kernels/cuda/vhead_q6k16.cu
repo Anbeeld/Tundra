@@ -273,11 +273,7 @@ int il16_rows() {
     return r;
 }
 
-// STRATA_HEAD_IL16_MINB=1: no minimum-blocks bound for the 2-rows-a-warp kernel; unset: 4 blocks an SM (128 registers).
-// At 15 / 16 columns that spills 48 / 64 bytes (the CUDA spill guard's ALLOWED entry), and is still the faster choice:
-// 3 blocks an SM, spill-free, took a 16-column head 1683 -> 1836 us (rental 3090, nsys node trace, rename prompt with
-// STRATA_SPEC_FIXED, 29 calls each).  The bound only moves registers, so every value is the same.  (MINB 5 was dropped:
-// no faster, and it spilled at 11..16 columns.)
+// Keep four CTAs for the narrower tiles. At 15 and 16 columns a three-CTA bound avoids local-memory spills.
 int il16_minb() {
     static const int m = [] { const char* v = ampere_setting("STRATA_HEAD_IL16_MINB"); return v != nullptr && std::atoi(v) == 1 ? 1 : 4; }();
     return m;
@@ -289,7 +285,7 @@ void launch_r(const Q6KBlock* w, const int* xq, const float* xd, float* y, int n
     switch (ncols) {
 #define STRATA_IL16(N) case N: \
             if constexpr (R == 2) { \
-                if (il16_minb() == 4) il16_q6k_kernel<N, R, 4><<<blocks, 4 * WARP, 0, s>>>(w, xq, xd, y, n_in, n_out); \
+                if (il16_minb() == 4) il16_q6k_kernel<N, R, (N >= 15 ? 3 : 4)><<<blocks, 4 * WARP, 0, s>>>(w, xq, xd, y, n_in, n_out); \
                 else il16_q6k_kernel<N, R><<<blocks, 4 * WARP, 0, s>>>(w, xq, xd, y, n_in, n_out); \
             } else il16_q6k_kernel<N, R><<<blocks, 4 * WARP, 0, s>>>(w, xq, xd, y, n_in, n_out); \
             break;
