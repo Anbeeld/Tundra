@@ -1,0 +1,3 @@
+# Local table of four GGUF control names in engine/src/inkling2/ink_gguf_loader.h.
+^::ggml_mods$
+^_ZZN4ink211GgufAdapter9open_intoINS_11InkManifestENS_5TInfoEEEbRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERT_RSt6vectorIiSaIiEERSE_ItSaItEERS9_bSB_E9ggml_mods$

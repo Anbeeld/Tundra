@@ -1,0 +1,6 @@
+{
+  "exe": "build/strata",
+  "tokenizer": "tokenizer",
+  "args": ["--max-context", "32768", "--prompt-cache", "6", "--prompt-cache-every", "2048"],
+  "env": {"STRATA_MOE_SH9": "0", "STRATA_GDN_SPLIT": "16"}
+}

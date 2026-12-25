@@ -1,0 +1,62 @@
+name: shuntmod CI
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.8.1-devel-ubuntu22.04
+    timeout-minutes: 300
+    env:
+      CUDA_VISIBLE_DEVICES: ""
+      CUDAToolkit_ROOT: /usr/local/cuda-12.8
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y git ninja-build python3-pip build-essential
+          python3 -m pip install cmake==3.31.10 numpy pytest jsonschema jinja2 pyyaml regex psutil requests pillow tqdm zstandard
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check against the imported tree
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          base=$(cat downstream/sync/upstream.rev)
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" -- terminal/data/settings-register.json
+          python3 downstream/sync/diff_budget.py "$base" --against-w5
+          python3 downstream/sync/disable_upstream_workflows.py --dry-run
+          python3 tools/check_no_ggml.py --sources
+      - name: Profiles, compatibility and regressions
+        run: |
+          python3 configs/ampere-profiles/validate_profiles.py
+          python3 downstream/ci/validate.py
+          python3 downstream/compat/check_hf_configs.py
+          python3 -m pytest -q tools/ampere_gate downstream
+      - name: Terminal compatibility
+        working-directory: terminal
+        run: |
+          python3 -m pytest -q serve/test_web_header_brand.py \
+            tests/terminal/test_feed_aarch64.py tests/terminal/test_childenv_arenas.py \
+            tests/terminal/test_update_feed_memory.py tools/test_setup_pins.py \
+            tools/test_setup_hotfix_tag.py tools/vision/test_vision_packaging.py
+      - name: Build and inspect sm_86
+        working-directory: engine
+        run: |
+          cmake --preset ampere-first
+          cmake --build build/ampere-first --target SpillGate -j 3
+          build/ampere-first/bin/shuntmod --version
+          python3 ../downstream/ci/check_products.py build/ampere-first
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shuntmod-sm86
+          path: engine/build/ampere-first/spills.*
+          if-no-files-found: error

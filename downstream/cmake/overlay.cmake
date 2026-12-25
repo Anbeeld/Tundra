@@ -2,6 +2,14 @@
 include_guard(DIRECTORY)
 if(AMPERE_PROFILE)
   include("${CMAKE_CURRENT_LIST_DIR}/../../engine/cmake/AmpereFirst.cmake")
+  # Keep CLI and native engine paths distinct, including in release archives.
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin")
+  if(UNIX)
+    file(CREATE_LINK "../cli/${_prog}" "${CMAKE_CURRENT_BINARY_DIR}/bin/${_prog}" SYMBOLIC)
+  elseif(WIN32)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bin/${_prog}.cmd"
+      CONTENT "@python \"${CMAKE_CURRENT_LIST_DIR}/../../terminal/strata.py\" %*\n")
+  endif()
   cmake_language(DEFER CALL ampere_finish)
 else()
   # The brand adapter can also be used with an unchanged upstream preset.
