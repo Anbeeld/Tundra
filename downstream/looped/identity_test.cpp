@@ -1,6 +1,7 @@
 #include "identity.hpp"
 #include <cassert>
 #include <fstream>
+#include <set>
 #include <filesystem>
 
 int main(int argc, char** argv) {
@@ -43,6 +44,24 @@ int main(int argc, char** argv) {
     first = model();
     std::ofstream(a.ckpt_path) << "changed";
     assert(model() != first);
+    // A single pass bypasses the adapter. Multiple passes use both RMS switches.
+    for (int passes : {1, 2}) {
+        a.num_passes = passes;
+        std::set<uint64_t> fingerprints;
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            a.s_hat_rms = mode & 1;
+            a.delta_rms = (mode >> 1) & 1;
+            fingerprints.insert(config());
+            auto key = strata::kernels::loop_cache_key_for(true, passes, a.cd_omega,
+                a.cd_thinking, a.think_start_id, a.think_end_id, mode);
+            SessionConfig expected{};
+            expected.switches.emplace_back("loop_key_lo", static_cast<uint32_t>(key));
+            expected.switches.emplace_back("loop_key_hi", key >> 32);
+            assert(config() == session_config_fingerprint(expected));
+        }
+        assert(fingerprints.size() == (passes == 1 ? 1u : 4u));
+    }
+    a.s_hat_rms = a.delta_rms = false;
     auto two = config();
     a.cd_omega = -0.f;
     assert(two == config());

@@ -19,7 +19,8 @@ inline void settings(strata::core::SessionConfig& config, const strata::kernels:
                      const std::string& coda) {
     if (!adapter.loaded()) return;
     const auto key = strata::kernels::loop_cache_key_for(true, adapter.num_passes, adapter.cd_omega,
-        adapter.cd_thinking, adapter.think_start_id, adapter.think_end_id);
+        adapter.cd_thinking, adapter.think_start_id, adapter.think_end_id,
+        unsigned(adapter.s_hat_rms) | (unsigned(adapter.delta_rms) << 1));
     config.switches.emplace_back("loop_key_lo", static_cast<uint32_t>(key));
     config.switches.emplace_back("loop_key_hi", key >> 32);
     if (adapter.dual_coda) config.switches.emplace_back("loop_coda_" + coda, 1);
