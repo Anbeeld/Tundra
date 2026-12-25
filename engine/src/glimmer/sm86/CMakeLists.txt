@@ -1,0 +1,36 @@
+# Inherit the configured CUDA toolkit, including the host compiler and linker.
+find_package(OpenSSL REQUIRED)
+find_package(OpenMP REQUIRED COMPONENTS CXX)
+add_library(glimmer86 STATIC
+  glimmer/weights/loader.cpp glimmer/weights/repack.cpp glimmer/weights/gguf.cpp
+  glimmer/weights/gguf_tile.cpp runner/control.cpp runner/request.cpp
+  glimmer/kernels/linear.cu glimmer/kernels/attn_prep.cu glimmer/kernels/attn_int8.cu
+  glimmer/kernels/attn_sm86.cu glimmer/kernels/norm_quant_sm86.cu glimmer/kernels/gguf.cu
+  glimmer/prefill/attention.cu glimmer/prefill/linear.cu glimmer/prefill/transport.cu
+  glimmer/target/target_engine.cu glimmer/draft/dflash_engine.cu glimmer/draft/spec_commit.cu
+  glimmer/selector/selector_sm86.cu glimmer/tp/tp_collectives.cu)
+target_include_directories(glimmer86 PUBLIC . third_party ../../../include)
+target_compile_definitions(glimmer86 PUBLIC GLIMMER_GGUF)
+target_compile_features(glimmer86 PUBLIC cxx_std_20 cuda_std_17)
+target_compile_options(glimmer86 PUBLIC "$<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr;-Xcompiler=-fopenmp>")
+target_link_libraries(glimmer86 PUBLIC OpenMP::OpenMP_CXX OpenSSL::Crypto)
+add_executable(glimmer_runner runner/glimmer_runner.cu)
+target_link_libraries(glimmer_runner PRIVATE glimmer86)
+add_executable(glimmer86_probe glimmer/tp/tp_probe.cu)
+set_target_properties(glimmer86_probe PROPERTIES OUTPUT_NAME tp_probe)
+add_dependencies(glimmer_runner glimmer86_probe)
+set_target_properties(glimmer86 glimmer_runner glimmer86_probe PROPERTIES CUDA_ARCHITECTURES 86-real CUDA_STANDARD 17)
+if(STRATA_BUILD_TESTS)
+  foreach(test requests attention block_b_linear block_c_target block_de)
+    if(test STREQUAL "requests")
+      set(ext cpp)
+    else()
+      set(ext cu)
+    endif()
+    add_executable(glimmer86_${test} tests/test_${test}.${ext})
+    target_link_libraries(glimmer86_${test} PRIVATE glimmer86)
+    set_target_properties(glimmer86_${test} PROPERTIES CUDA_ARCHITECTURES 86-real CUDA_STANDARD 17)
+  endforeach()
+  add_executable(glimmer86_layout tests/reference/layout.cpp)
+  target_link_libraries(glimmer86_layout PRIVATE glimmer86)
+endif()
