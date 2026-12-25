@@ -62,11 +62,28 @@ def stage(build, folder, version, archs):
         )
     for file in (
         "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_LICENSES.md",
         "terminal/requirements.txt",
         "downstream/docs/README.shuntmod.md",
     ):
         shutil.copy2(ROOT / file, folder)
     for file in (
+        "third_party/project-maya/LICENSE",
+        "third_party/project-maya/NOTICE.md",
+        "engine/third_party/ggml/LICENSE",
+        "engine/third_party/strata-ggml/LICENSE",
+        "engine/third_party/strata-gguf-py/LICENSE",
+        "engine/third_party/strata-gguf-py/converter/LICENSE",
+        "engine/third_party/sfnx/LICENSE",
+        "engine/third_party/sfnx/NOTICE.md",
+        "engine/third_party/gufo/NOTICE.md",
+        "engine/third_party/libstrix/NOTICE.md",
+        "engine/sycl/include/dpct/LICENSE.TXT",
+        "notices/DFLASH2-TJM8874-MIT.txt",
+        "notices/INKLING-2-MINI-DFLASH2-APACHE-2.0.txt",
+        "notices/QWEN4-35B-A3B-APACHE-2.0.txt",
+        "docs/media/models/LICENSE",
         "tools/packaging/notices/strata-static-components.txt",
         "tools/packaging/notices/nvidia-cuda-runtime.txt",
         "tools/packaging/glimmer/NOTICE-glimmer.txt",

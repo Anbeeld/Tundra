@@ -144,7 +144,8 @@ def workflow(text, release):
                 "validate_profiles.py",
                 "terminal/data/settings-register.json",
                 "pytest -q tools/ampere_gate",
-                "check_no_ggml.py",
+                "downstream/gate/check_licenses.py",
+                "downstream/profiles/validate.py",
                 "check_products.py",
             ]
         )

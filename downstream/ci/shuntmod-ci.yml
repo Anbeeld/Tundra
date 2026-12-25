@@ -33,10 +33,11 @@ jobs:
           git diff --exit-code "$base" -- terminal/data/settings-register.json
           python3 downstream/sync/diff_budget.py "$base" --against-w5
           python3 downstream/sync/disable_upstream_workflows.py --dry-run
-          python3 tools/check_no_ggml.py --sources
+          python3 downstream/gate/check_licenses.py
       - name: Profiles, compatibility and regressions
         run: |
           python3 configs/ampere-profiles/validate_profiles.py
+          python3 downstream/profiles/validate.py
           python3 downstream/ci/validate.py
           python3 downstream/compat/check_hf_configs.py
           python3 -m pytest -q tools/ampere_gate downstream
