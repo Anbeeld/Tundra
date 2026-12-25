@@ -12,10 +12,6 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from jinja2.sandbox import ImmutableSandboxedEnvironment
-from tokenizers import Tokenizer
-from tokenizers.decoders import DecodeStream
-
 from glimmer_protocol import Channels, Policy, fail, history
 
 MODEL = "muse-glimmer"
@@ -24,6 +20,9 @@ EFFORTS = ("low", "medium", "high", "xhigh")
 
 class ChatFormat:
     def __init__(self, root):
+        from jinja2.sandbox import ImmutableSandboxedEnvironment
+        from tokenizers import Tokenizer
+
         target = root / "packed-int4"
         self.tok = Tokenizer.from_file(str(target / "tokenizer.json"))
         self.bos = json.loads((target / "tokenizer_config.json").read_text())["bos_token"]
@@ -153,6 +152,7 @@ class Runner:
                           choices=[dict(index=0, delta=delta, finish_reason=finish)]))
 
         channels = Channels(policy, chunk)
+        from tokenizers.decoders import DecodeStream
         decoder = DecodeStream(skip_special_tokens=False)
         if urls:
             params["image_rows"] = sum(h * w for _, _, (h, w) in images)
@@ -301,6 +301,11 @@ def chat(runner, prompt):
         history.append(dict(role="assistant", content=answer))
 
 
+def default_runner():
+    sibling = Path(__file__).with_name("strata-glimmer-sm86")
+    return sibling if sibling.is_file() else Path("build/glimmer/sm86/strata-glimmer-sm86")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("chat", "serve"))
@@ -311,7 +316,7 @@ def main():
     parser.add_argument("--kv-type", choices=("q4", "int8", "auto"), help="Global KV cache. int8 by default for GGUF, q4 for packed INT4")
     parser.add_argument("--vram-budget", help="Fit the KV type and prefill width, for example 12G")
     parser.add_argument("--gpu-embed", action="store_true", help="Keep GGUF token embeddings on each device")
-    parser.add_argument("--runner", type=Path, default=Path("build/glimmer/sm86/strata-glimmer-sm86"))
+    parser.add_argument("--runner", type=Path, default=default_runner())
     parser.add_argument("--gpus", type=int, choices=(1, 2, 4), default=1)
     parser.add_argument("--vision-device", choices=("auto", "gpu", "cpu"), default="auto")
     parser.add_argument("--capacity", "--max-context", "--max-ctx", type=int, default=12288)

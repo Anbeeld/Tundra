@@ -436,7 +436,7 @@ def run(a) -> int:
         if machine:
             print(json.dumps({"schema_version": 1, "ok": False, "error": {"code": code, "message": message}}))
         else:
-            print(f"strata: {message}", file=sys.stderr)
+            print(f"{brand.CLI_PROG}: {message}", file=sys.stderr)
         return code
 
     root = Path(a.components_dir) if a.components_dir else default_components_dir(ec)
