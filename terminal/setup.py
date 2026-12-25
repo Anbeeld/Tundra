@@ -68,8 +68,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import tarfile
 from pathlib import Path
 
+from strata_cli import PRODUCT_VERSION
 from strata_control import brand_names as brand
 brand.init_env()
 from strata_control import acquisition
@@ -308,20 +310,17 @@ def ms_meta(repo: str, path: str, *, timeout: float = 60):
 HF = hf("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF")
 LLAMA_CPP_COMMIT = "3cf03257f219afbe7334045ff7c6a06ac68c627d"
 
-# The ready-made engine: <PREBUILT_URL><asset>, a zip with strata(.exe), strata-vision(.exe) and BUILD.json, built
-# by tools/make_release.py.  Set this to the GitHub release download folder when publishing, e.g.
-# "https://github.com/<you>/Strata/releases/latest/download/" (or pass --prebuilt / set STRATA_PREBUILT_URL).
-# With the default, the release of this checkout's own version (PREBUILT_TAG_URL, CMakeLists.txt's version) is
-# tried first and the latest release is the fallback (#214): an older checkout keeps the engine it shipped with.
+# Linux SM86 components are versioned by product release. Legacy zip packages
+# use the engine build number. Explicit mirrors keep their own URL.
 PREBUILT_URL = f"https://github.com/{brand.REPO_SLUG}/releases/latest/download/" if brand.REPO_SLUG else ""
 # The repository the release assets and their SHA-256 come from; `engine_digest` reads the API here even
 # when --prebuilt points the download somewhere else, because the hash is only worth having if it comes
 # from somewhere the download does not.
 REPO = brand.REPO_SLUG
 PREBUILT_TAG_URL = f"https://github.com/{REPO}/releases/download/v{{version}}/" if REPO else ""
-PREBUILT_ASSET = "strata-windows-x64.zip" if WIN else "strata-linux-x64.zip"
-# the CUDA libraries the ready-made engine loads (the same CUDA 13.0 it is built with), from NVIDIA's pip packages
-CUDA_WHEELS = ["nvidia-cublas==13.0.2.14", "nvidia-cuda-runtime==13.0.96"]
+PREBUILT_ASSET = "strata-windows-x64.zip" if WIN else f"{brand.CLI_PROG}-{PRODUCT_VERSION}-linux-x86_64-cuda12.8.tar.gz"
+CUDA_WHEELS = ["nvidia-cublas-cu12==12.8.4.1", "nvidia-cuda-runtime-cu12==12.8.90"]
+WIN_CUDA_WHEELS = ["nvidia-cublas==13.0.2.14", "nvidia-cuda-runtime==13.0.96"]
 MIN_DRIVER = 580                       # CUDA 13.0
 # Older NVIDIA GPUs (experimental): CUDA 13 dropped Pascal (sm_60/61) and Volta (sm_70), so a model whose GPUs include
 # one runs a second engine, built with CUDA 12.9 (-DSTRATA_EXPERIMENTAL_SM60=ON) and kept in its own folder: the
@@ -6938,7 +6937,7 @@ def _next_release_note(what: str, err: Exception) -> None:
     say(f"  The ready-made {what} for v{source_version()} could not be reached ({err}): trying the latest release")
 
 
-def prebuilt_bases(url_base) -> list[str]:
+def prebuilt_bases(url_base, *, version=None) -> list[str]:
     """Where to look for the ready-made engine, in order (each ending in a slash).  The default: the release of this
     checkout's version first, then the latest (#214); an explicit --prebuilt / STRATA_PREBUILT_URL: only that."""
     if not url_base:
@@ -6946,7 +6945,7 @@ def prebuilt_bases(url_base) -> list[str]:
     base = url_base if url_base.endswith(("/", "\\")) else url_base + "/"
     if base != PREBUILT_URL:
         return [base]
-    version = source_version()
+    version = version or source_version()
     if version == "0":                                  # no source tree to name a release by (the packaged Terminal): the latest release
         return [base]
     return [PREBUILT_TAG_URL.format(version=version), base]
@@ -7047,7 +7046,10 @@ def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | No
     updating: called to replace an installed engine, which starts instead when this fails (no compile).
     toolkit 12: the experimental CUDA 12 engine (CUDA12_ASSET) in engine-cuda12/."""
     eng = engine_dir(toolkit)
-    asset = CUDA12_ASSET if int(toolkit) == 12 else PREBUILT_ASSET
+    # A driver below the CUDA 13 floor also selects the CUDA 12 engine directory.
+    ampere = not WIN and str(gpu["arch"]) == "86"
+    asset = CUDA12_ASSET if int(toolkit) == 12 and not ampere else PREBUILT_ASSET
+    component_tar = asset.endswith(".tar.gz")
     info = eng / "BUILD.json"
     older = None
     if info.exists() and (eng / EXE).exists() and json.loads(info.read_text(encoding="utf-8")).get("backend") != "hip":
@@ -7082,7 +7084,7 @@ def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | No
         return None
     eng.mkdir(exist_ok=True)
     z = eng / asset
-    bases = prebuilt_bases(url_base)
+    bases = prebuilt_bases(url_base, version=PRODUCT_VERSION if component_tar else None)
     for i, base in enumerate(bases):
         if not base.startswith(("http://", "https://")):
             break
@@ -7111,13 +7113,28 @@ def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | No
         return None
     tmp = eng / "_unpack"
     shutil.rmtree(tmp, ignore_errors=True)
+    from strata_control import components, engine_component
     try:
-        with zipfile.ZipFile(z) as f:
-            f.extractall(tmp)
-    except zipfile.BadZipFile:                         # not a zip, or a damaged one: a kept .done mark would make
-        drop_archive(z)                                # every later run fail on it instead of downloading it again
+        if component_tar:
+            components.safe_extract(z, tmp, fmt="tar.gz")
+            component = engine_component.read_manifest(tmp)
+            if (component.version, component.platform, component.backend, component.variant, component.entrypoint) != (
+                    PRODUCT_VERSION, "linux-x86_64", "cuda", "cuda12", EXE):
+                raise ValueError("wrong Linux engine component")
+            engine_component.verify(component, full=True)
+            # The source installer tracks the engine build separately from the release.
+            build = (tmp / "terminal/VERSION").read_text(encoding="utf-8").strip()
+            meta = dict(version=build, release=component.version, backend="cuda", cuda="12.8",
+                        cuda_major=12, archs=component.archs, vision_archs=component.archs)
+            (tmp / "BUILD.json").write_text(json.dumps(meta), encoding="utf-8")
+        else:
+            with zipfile.ZipFile(z) as f:
+                f.extractall(tmp)
+            meta = json.loads((tmp / "BUILD.json").read_text(encoding="utf-8"))
+    except (OSError, EOFError, ValueError, components.UnsafeArchive, tarfile.TarError, zipfile.BadZipFile):
+        shutil.rmtree(tmp, ignore_errors=True)
+        drop_archive(z)
         raise
-    meta = json.loads((tmp / "BUILD.json").read_text(encoding="utf-8"))
     if tuple(int(x) for x in str(meta.get("version", "0")).split(".")[:4] if x.isdigit()) < MIN_ENGINE:
         need = ".".join(map(str, MIN_ENGINE))
         if updating:                                   # these files are newer than the published release (#58)
@@ -7306,12 +7323,15 @@ def update_installed_engine(url_base, toolkit=None, rebuild=False) -> None:
 
 
 def pip_cuda_libs(toolkit=13) -> None:
-    """NVIDIA's cuBLAS and CUDA runtime for a ready-made engine, from pip: CUDA 13's, or the CUDA 12 engine's."""
+    """Match the runtime to the installed package, including the default Linux component."""
     acquisition.require("NVIDIA's CUDA libraries (pip)")
-    if int(toolkit) == 12:
+    info = engine_dir(toolkit) / "BUILD.json"
+    if not WIN and info.is_file() and json.loads(info.read_text(encoding="utf-8")).get("cuda_major") == 12:
+        pip_install(CUDA_WHEELS, "NVIDIA CUDA 12.8 libraries (cuBLAS, CUDA runtime)")
+    elif int(toolkit) == 12:
         pip_install(CUDA12_WHEELS, "NVIDIA CUDA 12 libraries for the experimental engine (cuBLAS, CUDA runtime; ~0.7 GB)")
     else:
-        pip_install(CUDA_WHEELS, "NVIDIA CUDA libraries (cuBLAS, CUDA runtime; ~0.4 GB)")
+        pip_install(WIN_CUDA_WHEELS if WIN else CUDA_WHEELS, "NVIDIA CUDA libraries (cuBLAS, CUDA runtime; ~0.4 GB)")
 
 
 CUDA_SM120_SUSPECT = (13, 2)   # #892 #968: nvcc 13.2.0 / 13.2.1 (build 13.2.51) for sm_120 made garbage answers (IQ1_S / IQ2_S / IQ3_S) and prompts
@@ -10346,7 +10366,7 @@ def get_cuda12_engine(url_base, gpu, vision, yes, build=False) -> Path:
 def engine_lib_dirs(eng: Path, toolkit=13) -> list:
     """The library folders a CUDA engine loads from: its own (a compiled one: the toolkit's), else pip's wheels."""
     meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
-    return meta.get("lib_dirs") or meta.get("cuda_dirs") or cuda_lib_dirs(toolkit)
+    return meta.get("lib_dirs") or meta.get("cuda_dirs") or cuda_lib_dirs(meta.get("cuda_major", toolkit))
 
 
 def use_cuda12(cards, cfg_path: Path, cfg: dict, yes: bool) -> dict:
@@ -10851,7 +10871,7 @@ def engine_step(a, gpu, hip, amd, cuda_tk, vision):
     if hip and WIN:                                    # the ready-made engine's rocm/bin, first on the engine's PATH
         lib_dirs = [str(d) for d in hip_lib_dirs(eng)]
     else:
-        lib_dirs = meta.get("lib_dirs") or meta.get("cuda_dirs") or cuda_lib_dirs(cuda_tk)
+        lib_dirs = meta.get("lib_dirs") or meta.get("cuda_dirs") or cuda_lib_dirs(meta.get("cuda_major", cuda_tk))
     return llama, eng, meta, lib_dirs, gpu, vision
 
 
@@ -18554,7 +18574,7 @@ def main() -> int:
              "the engine from this source")
         eng = build_engine(gpu, vision, a.yes, llama, toolkit=cuda_tk)
         meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
-        lib_dirs = meta.get("lib_dirs") or meta.get("cuda_dirs") or cuda_lib_dirs(cuda_tk)
+        lib_dirs = meta.get("lib_dirs") or meta.get("cuda_dirs") or cuda_lib_dirs(meta.get("cuda_major", cuda_tk))
     engine_ver = tuple(int(x) for x in str(meta.get("version", "0")).split(".")[:4] if x.isdigit())
     need_engine = MODELS[model].get("engine", UNSLOTH_ENGINE)
     # checked before the 94-188 GB download

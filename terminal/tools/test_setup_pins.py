@@ -224,7 +224,9 @@ class Engine(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         (self.root / "engine").mkdir()
+        # These fixtures exercise the legacy BUILD.json zip contract.
         self.patches = [mock.patch.object(setup, "ROOT", self.root),
+                        mock.patch.object(setup, "PREBUILT_ASSET", "legacy-engine.zip"),
                         mock.patch.object(setup, "source_version", lambda: "0.1.31")]
         for p in self.patches:
             p.start()
