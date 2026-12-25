@@ -43,3 +43,12 @@ if(GLIMMER_FLASHINFER_ROOT)
   set_source_files_properties(glimmer/prefill/long_fa.cu PROPERTIES INCLUDE_DIRECTORIES
     "${GLIMMER_FLASHINFER_ROOT}/include;${GLIMMER_FLASHINFER_ROOT}/cutlass/include;${GLIMMER_FLASHINFER_ROOT}/cccl/libcudacxx/include")
 endif()
+
+if(STRATA_BUILD_TESTS)
+  foreach(unit kernels/attn_bench draft/bench_proposal tp/bench_wave4)
+    get_filename_component(name "${unit}" NAME)
+    add_executable(glimmer86_${name} EXCLUDE_FROM_ALL glimmer/${unit}.cu)
+    target_link_libraries(glimmer86_${name} PRIVATE glimmer86)
+    set_target_properties(glimmer86_${name} PROPERTIES CUDA_ARCHITECTURES 86-real CUDA_STANDARD 17)
+  endforeach()
+endif()
