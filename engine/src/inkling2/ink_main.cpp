@@ -1123,6 +1123,8 @@ int main(int argc, char** argv) {
             tkl_only = next();
         } else if (a == "--native" || a == "--model") {
             cfg.model_path = next();
+        } else if (a == "--control-bank") {
+            cfg.bopts.control_bank = next();
         } else if (a == "--vision") {
             cfg.vision_path = next();
             cfg.bopts.vision_path = cfg.vision_path;
@@ -1383,6 +1385,15 @@ int main(int argc, char** argv) {
                 cfg.bopts.layer_split.c_str());
 #endif
 
+    if (!cfg.bopts.control_bank.empty()) {
+#ifndef INKLING_ENABLE_CUDA
+        fprintf(stderr, "control banks require CUDA\n"); return 2;
+#else
+        if (cfg.force_cpu || cfg.bopts.gpus!=1 || !cfg.bopts.layer_split.empty()) {
+            fprintf(stderr, "control banks require one CUDA device\n"); return 2;
+        }
+#endif
+    }
     if (mode_info) return cmd_info(info_file, cfg.vision_path, cfg.bopts.dspark_path);
     if (mode_export) return cmd_export_tokenizer(export_file, export_dir);
     if (mode_selfcheck) return cmd_selfcheck(cfg.model_path, cfg.force_cpu, verify_hash, cfg.bopts);

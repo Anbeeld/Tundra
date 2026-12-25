@@ -817,6 +817,14 @@ public:
             }
             try {
                 runner_->init(max_slots_, std::max(256, opts.max_ctx), chunk_try, cuda_kvd, kv_offload_mode);
+                if (!opts.control_bank.empty()) {
+                    if (model_.ls_active || model_.ep2_active || model_.n_host_experts) {
+                        err="control bank requires one GPU and resident experts";
+                        return false;
+                    }
+                    try { runner_->load_bank(opts.control_bank); }
+                    catch(const std::exception& e) { err=e.what(); return false; }
+                }
                 break;
             } catch (const strata::ink::InkAllocFailure& ex) {
                 runner_->free_all();
@@ -935,6 +943,10 @@ public:
         return true;
     }
 
+    uint64_t control_digest() const override { return runner_ ? runner_->control.digest : 0; }
+    void control_slot(int slot,bool enabled) override {
+        if (control_digest()) INK_CK(cudaMemsetAsync(runner_->bank_on+slot, enabled?1:0, sizeof(int),runner_->st));
+    }
     bool alloc_slot(int slot, int /*max_ctx*/, KvDtype /*kv_dtype*/, std::string& err) override {
         if (!initialized_ || slot < 0 || slot >= max_slots_) {
             err = "invalid slot " + std::to_string(slot);

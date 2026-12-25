@@ -1851,6 +1851,7 @@ class StrataEngine:
             for p in sampling.get("strata_inkling_images") or []:
                 keys += " image=" + inkling_kind.encode_path(p)
             if inkling:
+                keys += StrataEngine.projection_key(sampling)
                 prefix = sampling.get("strata_prefix")
                 if isinstance(prefix, dict):
                     pn = prefix.get("tokens")

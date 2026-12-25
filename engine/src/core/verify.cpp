@@ -1060,6 +1060,7 @@ Verifier::~Verifier() {
     if (tap_cs_) cudaStreamDestroy(tap_cs_);
     if (logit_bias_device_) cudaFree(logit_bias_device_);
     for (float* b : slot_bias_dev_) if (b) cudaFree(b);
+    if (control_rows_) cudaFree(control_rows_);
     if (slot_hist_d_) cudaFree(slot_hist_d_);
     if (slot_hist_h_) cudaFreeHost(slot_hist_h_);
     if (cs_ && cs_ != ext_stream_) cudaStreamDestroy(cs_);   // set_stream: the stage's stream, shared, not ours
@@ -1367,6 +1368,7 @@ int Verifier::select_graph(int64_t pos0, int T, bool trace) const {
 
 bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
                     const NativeHead* head, int max_t, std::string& err) {
+    control_profile_ = strata::kernels::cvec().profile;
     g_diag_verifier.store(this);
     diag_verify_fn().store(&diag_active_verifier);
     for (auto& slot : g_live) {
@@ -5491,6 +5493,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             loop_lora_add_gated(mixed_ + (size_t) tb * N, (int) N, bo_ + (size_t) tb * N, (int) N, pass, l,
                                 LoopTarget::kMlp, n, cs, cd_omega_ + tb);
 #endif
+        const int* control = batch_rec_ && control_rows_ ? control_rows_ + tb : nullptr;
+        cvec_pre_moe(bo_ + tb * N, l, n, cs, control);
         stamp(l, 24, grp);
 #ifdef STRATA_WITH_LOOP
         // LoopCD-Hidden on this step's rows (the core's last layer on the last pass): a tap here takes the corrected rows
@@ -5555,7 +5559,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (!fuse_head_gr) {
                 if (dec_batch && !g_no_multi_gr) gr_write_multi(Rt(tb), bo_ + tb * N, inj2_ + tb * HC, gs, Rt(tb), n, cs);
                 else for (int t = tb; t < te; ++t) gr_write(Rt(t), bo_ + t * N, inj2_ + t * HC, gs, Rt(t), cs);
-                if (cvec().covers(l)) cvec_apply(Rt(tb), l, n, HC * N, nullptr, 0, nullptr, 0, false, cs);
+                if (cvec().covers(l)) cvec_verify(Rt(tb), l, n, HC * N, nullptr, 0, nullptr, 0, false, cs, control);
 #ifdef STRATA_WITH_LOOP
                 if (loop_on && stp.materialize_after) loop_after();
 #endif
@@ -5564,11 +5568,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         } else if (loop_on && stp.materialize_after) {
             if (dec_batch && !g_no_multi_gr) gr_write_multi(Rt(tb), bo_ + tb * N, inj2_ + tb * HC, gs, Rt(tb), n, cs);
             else for (int t = tb; t < te; ++t) gr_write(Rt(t), bo_ + t * N, inj2_ + t * HC, gs, Rt(t), cs);
-            if (cvec().covers(l)) cvec_apply(Rt(tb), l, n, HC * N, nullptr, 0, nullptr, 0, false, cs);
+            if (cvec().covers(l)) cvec_verify(Rt(tb), l, n, HC * N, nullptr, 0, nullptr, 0, false, cs, control);
             loop_after();
 #endif
         } else if (cvec().covers(l)) {
-            cvec_apply(Rt(tb), l, n, HC * N, bo_ + tb * N, N, inj2_ + tb * HC, HC, true, cs);
+            cvec_verify(Rt(tb), l, n, HC * N, bo_ + tb * N, N, inj2_ + tb * HC, HC, true, cs, control);
         }
         return true;
     };
@@ -8179,6 +8183,11 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
     commitb_ = (int32_t*) d;
     tail_snap_b_ = (float*) ((uint8_t*) d + a);
     slots_ = slots;
+    if (control_profile_ && !control_rows_ &&
+        cudaMalloc((void**)&control_rows_, sizeof(control_mask_)) != cudaSuccess) {
+        err = "verify: cannot allocate control mask";
+        return false;
+    }
     slot_sp_.assign(slots.size(), sampling_);   // greedy until set_slot_sampling
     slot_bias_dev_.assign(slots.size(), nullptr);
     slot_tail_.assign(slots.size(), {});
@@ -8310,7 +8319,7 @@ bool Verifier::capture_batch(const int* rows, int S, int hbase, std::string& err
 }
 
 bool Verifier::capture_batch_single_slot(const int* rows, int S, int hbase, std::string& err) {
-    const auto skey = strata::program::batch_direct_slot::make_single_slot_graph_key(S, hbase, ar_off_);
+    const auto skey = strata::program::batch_direct_slot::make_single_slot_graph_key(S, hbase, ar_off_, control_profile_);
     SingleSlotGraphEntry& entry = single_slot_bm_[skey];
     if (entry.exec != nullptr &&
         (entry.layer_ar_active != layer_ar_.active ||
@@ -8641,7 +8650,7 @@ bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::stri
 
 bool Verifier::capture_commit_batch_single_slot(const int* rows, int S, int hbase, std::string& err) {
     if (batch_self_commits(rows, S)) return true;   // the window keeps its rows: no commit graph
-    const auto skey = strata::program::batch_direct_slot::make_single_slot_graph_key(S, hbase, ar_off_);
+    const auto skey = strata::program::batch_direct_slot::make_single_slot_graph_key(S, hbase, ar_off_, control_profile_);
     SingleSlotGraphEntry& entry = single_slot_commit_bm_[skey];
     const int slot = rows[0];
     const std::vector<int> empty_keep;
@@ -9243,6 +9252,8 @@ bool Verifier::prepare(int T, bool& no_vram, std::string& err, int64_t pos0) {
 bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos,
                            std::string& err, bool allow_ple_overlap) {
     using namespace strata::kernels;
+    const int flags = control_count_;
+    control_count_ = 0;
     // the row layout: a slot may own a contiguous group of rows (--batch-mtp), also across the stages of a layer split,
     // whose hand-off buffers hold kVerifyNarrowT rows, or set_handoff_rows' (a stage that hands rows on or takes them); a
     // batch window keeps kVerifyMaxT rows (the row tables below) when max_t is longer (--lookup-max-t)
@@ -9266,7 +9277,7 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
     // --batch-mtp only (limit 0 = 0.1.39: no eviction): slot rotation creates new layouts; bound the captured graph
     // pairs, evicting the least recently used layout.  Without a limit the same eviction frees VRAM for a capture.
     const bool single_slot_cache = use_single_slot_cache(rows, S);
-    const auto single_slot_key = strata::program::batch_direct_slot::make_single_slot_graph_key(S, hbase, ar_off_);
+    const auto single_slot_key = strata::program::batch_direct_slot::make_single_slot_graph_key(S, hbase, ar_off_, control_profile_);
     if (single_slot_cache) {
         single_slot_used_[single_slot_key] = ++bm_tick_;
         if (!capture_batch_single_slot(rows, S, hbase, err) ||
@@ -9282,6 +9293,14 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
         // (a pipelined window that commits after the verdict has its own commit graph: capture_deferred)
         if (!capture_batch(rows, S, hbase, err) || (!staging_deferred_ && !capture_commit_batch(rows, S, hbase, err)))
             return false;
+    }
+    if (control_rows_) {
+        // The graph reads this stage's own input. No device-wide barrier or
+        // mutable process switch is needed between two pipelined groups.
+        const auto rc = flags == S
+            ? cudaMemcpyAsync(control_rows_, control_mask_, S*sizeof(int), cudaMemcpyHostToDevice, cs_)
+            : cudaMemsetAsync(control_rows_, cvec_enabled() ? 1 : 0, S*sizeof(int), cs_);
+        if (rc != cudaSuccess) { err = "verify: control mask upload failed"; return false; }
     }
     const Clock::time_point t0 = Clock::now();
     const QsaShapes s = shapes_of(g);

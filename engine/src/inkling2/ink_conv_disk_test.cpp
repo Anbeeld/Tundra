@@ -165,6 +165,23 @@ int main() {
         CHECK(d2.load_best(ids, {}, out, n, note) && n == 200 && out == blob(45000, 3));
         CHECK(d.written_bytes() > 0);
     }
+    // The same tokens can be parked under two projection profiles and the original version 1.
+    {
+        const auto dir = (root / "profiles").string();
+        ink2::ConvDisk d, restart;
+        CHECK(d.open(dir, 1u << 20, ID, err));
+        for (uint64_t key : {0, 17, 23}) {
+            CHECK(!d.covered(seq(1, 100), {}, key));
+            CHECK(d.save(seq(1, 100), {}, blob(50, key).data(), 50, err, key));
+        }
+        CHECK(d.save(seq(1, 150), {}, blob(50, 23).data(), 50, err, 23));
+        CHECK(restart.open(dir, 1u << 20, ID, err) && restart.count() == 3);
+        for (uint64_t key : {0, 17, 23}) {
+            CHECK(restart.load_best(seq(1, 200), {}, out, n, note, 0, key));
+            CHECK(n == (key == 23 ? 150 : 100) && out == blob(50, key));
+        }
+        CHECK(!restart.load_best(seq(1, 200), {}, out, n, note, 0, 99));
+    }
     fs::remove_all(root);
     if (failed) { std::fprintf(stderr, "ink_conv_disk_test: %d failed\n", failed); return 1; }
     std::printf("ink_conv_disk_test: ok\n");

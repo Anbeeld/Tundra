@@ -25,8 +25,12 @@ namespace strata::kernels {
 struct Cvec {
     const float* dir = nullptr;   ///< device, n_layers * n_embd: project = the unit v_l, add = d_l; zero rows elsewhere
     const float* s = nullptr;     ///< device, n_layers: project = s_l, add = 1; 0 = the layer is not steered
-    const int* on = nullptr;      ///< device int: 0 = this request runs the stock model
-    int mode = 0;                 ///< 0 = project, 1 = add
+#ifdef STRATA_USE_SYCL
+    const int* on = nullptr;      ///< legacy SYCL backend only
+#endif
+    uint64_t profile = 0;         ///< bound at load, before graph capture
+    int directions = 1;           ///< K independent directions per point
+    int mode = 0;                 ///< 0 = project, 1 = add, 2 = stream_moe, 3 = writes_moe
     int first = 0, last = -1;     ///< the steered layers, inclusive
     int64_t n_embd = 0, hc = 0;
     bool loaded() const { return dir != nullptr; }
@@ -62,4 +66,18 @@ bool cvec_tables(const float** dir, const float** s, const int** on);
 void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* bo, int64_t bo_ld, const float* inj,
                 int64_t inj_ld, bool write, void* stream);
 
+// Slot windows provide one bit per physical row (including repeated slots).
+#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL)
+void cvec_bind_digest(uint64_t profile);
+// Project the FFN output before the hyper-connection residual write.
+void cvec_pre_moe(float* bo, int64_t layer, int64_t T, void* stream, const int* rows = nullptr);
+void cvec_verify(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* bo, int64_t bo_ld,
+                 const float* inj, int64_t inj_ld, bool write, void* stream, const int* rows);
+#else
+inline void cvec_pre_moe(float*, int64_t, int64_t, void*, const int* = nullptr) {}
+inline void cvec_verify(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* bo, int64_t bo_ld,
+                        const float* inj, int64_t inj_ld, bool write, void* stream, const int*) {
+    cvec_apply(R,layer,T,r_ld,bo,bo_ld,inj,inj_ld,write,stream);
+}
+#endif
 }  // namespace strata::kernels
