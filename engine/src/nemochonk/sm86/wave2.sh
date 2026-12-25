@@ -18,7 +18,7 @@ locked() {
   local mask=$1; shift
   python3 "$LOCK" run --lane all4 --owner AMPERE-1104-W2 --timeout 900 --check-idle -- \
     env CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES="$mask" \
-    flock -x /tmp/mistral5-gpu.lock timeout -k 15 900 "$@"
+    timeout -k 4s 170s flock -w 4 -x /tmp/mistral5-gpu.lock "$@"
 }
 for cards in 2 3 4; do
   case $cards in
