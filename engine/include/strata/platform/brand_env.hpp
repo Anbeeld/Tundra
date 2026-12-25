@@ -42,11 +42,12 @@ inline void import_brand_env() {
     for (auto& suffix : suffixes) {
         const auto value = brand_getenv(suffix.c_str(), suffix.c_str());
         if (!value || !std::getenv((prefix + suffix).c_str())) continue;
+        const std::string val(value);
         const auto legacy = "STRATA_" + suffix;
 #ifdef _WIN32
-        _putenv_s(legacy.c_str(), value);
+        _putenv_s(legacy.c_str(), val.c_str());
 #else
-        setenv(legacy.c_str(), value, 1);
+        setenv(legacy.c_str(), val.c_str(), 1);
 #endif
     }
 }

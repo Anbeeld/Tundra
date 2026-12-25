@@ -6,11 +6,12 @@ namespace strata::ds4 {
 inline bool explicitly_enabled(const char* value) {
     return value && value[0] == '1' && value[1] == 0;
 }
+inline bool flow_option(const char* key, const char* legacy) {
+    const char* value = std::getenv(key);
+    return explicitly_enabled(value ? value : std::getenv(legacy));
+}
 inline bool size_index_by_run() {
-    static const bool enabled=[] {
-        auto v=std::getenv("DS4_AI_RUN");
-        return explicitly_enabled(v);
-    }();
+    static const bool enabled = flow_option("STRATA_DS4_AI_RUN", "DS4_AI_RUN");
     return enabled;
 }
 struct IndexSlab { int rows; long long stride; };

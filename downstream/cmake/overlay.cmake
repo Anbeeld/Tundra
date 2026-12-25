@@ -1,6 +1,15 @@
 # CMAKE_PROJECT_strata_INCLUDE leaves upstream project() and target names intact.
 include_guard(DIRECTORY)
 if(AMPERE_PROFILE)
+  # Strip checkout paths from release diagnostics. Keep debug source paths intact.
+  include(CheckCXXCompilerFlag)
+  set(_map "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=shuntmod")
+  check_cxx_compiler_flag("${_map}" SHUNTMOD_HOST_PREFIX_MAP)
+  if(SHUNTMOD_HOST_PREFIX_MAP)
+    add_compile_options(
+      "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:${_map}>"
+      "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>>:-Xcompiler=${_map}>")
+  endif()
   include("${CMAKE_CURRENT_LIST_DIR}/../../engine/cmake/AmpereFirst.cmake")
   # Keep CLI and native engine paths distinct, including in release archives.
   file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin")
