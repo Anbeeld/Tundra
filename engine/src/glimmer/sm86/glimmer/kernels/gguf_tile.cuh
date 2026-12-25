@@ -1,7 +1,7 @@
 #pragma once
 // Decode the tile order from weights/gguf_tile.hpp to integer columns.
 //
-// Within one 256-column block every GGML format but Q8_0 and Q2_0 is one or
+// Within one 256-column block every supported GGUF format but Q8_0 and Q2_0 is one or
 // two FP16 factors times small integers. The kernels keep these sums in
 // int32, so their order does not matter. Integer logic runs at half the FP32
 // rate on SM86, hence the effort to expand eight columns per few LOP3/PRMT.
@@ -32,7 +32,7 @@ constexpr int terms(int t){return t==8?8:t==42?4:kind(t)==pair||kind(t)==stepped
 constexpr int step_width(int t){return kind(t)==halves?4:2;}
 constexpr bool has_steps(int t){return kind(t)==stepped||kind(t)==stepped_pair||kind(t)==halves||kind(t)==floats;}
 
-// Shared lookup tables, derived once per device from the GGML codebooks.
+// Shared lookup tables, derived once per device from the generated Strata strata-quant-common.h codebooks.
 // The codebook comes first, then the byte values of each scale index.
 constexpr int grid_bytes(int t){
     return t==16?1024:t==17?2560:t==18?1024:t==19||t==29?8192:t==21?2048:t==22?4096:0;

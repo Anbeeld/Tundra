@@ -198,6 +198,9 @@ __global__ void post(B* out,Quant z){
 __global__ void offset(int *dst,const int *src,int skip){*dst=*src+skip;}
 } // namespace
 
+#ifdef GLIMMER_LONG_FA
+void long_fa(Cache,int,B*,B*,B*,const B*,B*,cudaStream_t);
+#endif
 void prefill_attention(Cache c,int m,int chunk,Workspace& w,Quant z,cudaStream_t st){
     if(!w.cursor)throw std::invalid_argument("wide prefill cursor");
     // The 2176-position ring must hold both the preceding 2047 keys and
@@ -223,6 +226,13 @@ void prefill_attention(Cache c,int m,int chunk,Workspace& w,Quant z,cudaStream_t
             dim3 grid(n,c.heads/4,stride/16);
             if(c.global){
                 expand<<<(c.bucket*c.kv()*16+255)/256,256,0,st>>>(c,stride,(uint4*)w.decoded_k,(uint4*)w.decoded_v);
+#ifdef GLIMMER_LONG_FA
+                // Only the global, fully decoded BF16 workspace has the FA2 layout.
+                if (!std::getenv("GLIMMER_LONG_EXACT") && stride%128==0 && c.bucket>=8192) {
+                    long_fa(c,stride,q,w.decoded_k,w.decoded_v,w.gate+off,w.x+off,st);
+                    continue;
+                }
+#endif
                 auto view=c;
                 view.k=w.decoded_k;view.v=w.decoded_v;
                 if(!c.cells)flash<true,4><<<grid,128,0,st>>>(view,stride,chunk,q,w.partial);

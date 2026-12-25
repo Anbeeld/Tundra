@@ -34,3 +34,12 @@ if(STRATA_BUILD_TESTS)
   add_executable(glimmer86_layout tests/reference/layout.cpp)
   target_link_libraries(glimmer86_layout PRIVATE glimmer86)
 endif()
+
+# Optional external headers only. No FlashInfer or CUTLASS sources are vendored.
+set(GLIMMER_FLASHINFER_ROOT "" CACHE PATH "FlashInfer data directory for experimental long-context FA2")
+if(GLIMMER_FLASHINFER_ROOT)
+  target_sources(glimmer86 PRIVATE glimmer/prefill/long_fa.cu)
+  set_source_files_properties(glimmer/prefill/attention.cu PROPERTIES COMPILE_DEFINITIONS GLIMMER_LONG_FA)
+  set_source_files_properties(glimmer/prefill/long_fa.cu PROPERTIES INCLUDE_DIRECTORIES
+    "${GLIMMER_FLASHINFER_ROOT}/include;${GLIMMER_FLASHINFER_ROOT}/cutlass/include;${GLIMMER_FLASHINFER_ROOT}/cccl/libcudacxx/include")
+endif()

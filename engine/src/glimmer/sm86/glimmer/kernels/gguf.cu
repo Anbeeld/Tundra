@@ -606,6 +606,7 @@ struct Narrow16 {
         }
     }
 };
+// Q4_K needs more than 128 registers on CUDA 12.8. Preserve the default for other formats.
 template<int T> __global__ __launch_bounds__(32*Y16, T == 12 ? 3 : 0) void product16(Plan p){share<T>(p,Narrow16{});}
 // M=64..512. A CTA covers M128 x N128, one or two share an SM. Each of its
 // eight warps decodes two row tiles to 8-bit columns in shared memory, then
