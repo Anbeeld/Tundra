@@ -791,13 +791,22 @@ __global__ void __launch_bounds__(256) k_ink_moe_reduce8_sconv_m1(
     history[2 * kInkHidden + c] = cur;
 }
 
+// Disabled rows already received their fused residual. Never read their scratch.
+__global__ void __launch_bounds__(256) k_ink_add_pending(
+    float* dst, const float* pending, const int32_t* slots, const int* enabled) {
+    const int b=blockIdx.y, c=blockIdx.x*256+threadIdx.x;
+    if (c>=kInkHidden || !enabled[slots[b]]) return;
+    const size_t i=size_t(b)*kInkHidden+c;
+    dst[i]+=pending[i];
+}
+
 __global__ void __launch_bounds__(256) k_ink_moe_reduce8_sconv_batched(
     const float* __restrict__ y_pair,     // [B, 8, 2304]
     const float* __restrict__ static_w,   // [2304, 4]
     float* __restrict__ history_pool,     // [max_slots, 3, 2304]
     const int32_t* __restrict__ slot_ids, // [B]
     float* __restrict__ cur_io,           // [B, 2304]
-    int B) {
+    int B, float* pending, const int* enabled) {
     const int b = blockIdx.y;
     const int c = blockIdx.x * 256 + threadIdx.x;
     if (b >= B || c >= kInkHidden) return;
@@ -812,7 +821,9 @@ __global__ void __launch_bounds__(256) k_ink_moe_reduce8_sconv_batched(
     const float h1 = hist[1 * kInkHidden + c];
     const float h2 = hist[2 * kInkHidden + c];
     const float acc = h0 * sw.x + h1 * sw.y + h2 * sw.z + cur * sw.w;
-    cur_io[(size_t)b * kInkHidden + c] += (cur + acc) * 0.44721359549995793f;
+    const size_t i=(size_t)b * kInkHidden + c;
+    if (pending && enabled[slot]) pending[i] = (cur + acc) * 0.44721359549995793f;
+    else cur_io[i] += (cur + acc) * 0.44721359549995793f;
     hist[0 * kInkHidden + c] = h1;
     hist[1 * kInkHidden + c] = h2;
     hist[2 * kInkHidden + c] = cur;

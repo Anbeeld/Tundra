@@ -2956,7 +2956,19 @@ struct InkCudaRunner {
     strata::kernels::ControlBank control;
     float* bank_dirs=nullptr;
     int* bank_on=nullptr;
+    // Single-slot launches must retain the original fused residual arithmetic
+    // when disabled. Mixed batches always consult the stream-ordered device mask.
+    std::vector<unsigned char> bank_enabled;
+    uint64_t slot_bank_key(int slot) const {
+        return control.key(bank_dirs && bank_enabled.at(slot));
+    }
+    void set_bank_slot(int slot, bool enabled) {
+        if (!bank_dirs || bank_enabled.at(slot)==enabled) return;
+        INK_CK(cudaMemsetAsync(bank_on+slot, enabled ? 1 : 0, sizeof(int), st));
+        bank_enabled[slot]=enabled;
+    }
     void load_bank(const std::string& path) {
+        bank_enabled.assign(max_slots,1);
         control=strata::kernels::ControlBank::load(path,kInkHidden,kInkPhysLayers,kInkVisits);
         size_t bytes=control.directions.size()*sizeof(float);
         INK_CK(cudaMalloc(&bank_dirs,bytes));
@@ -5687,7 +5699,8 @@ struct InkCudaRunner {
                 rtx5090::k_ink_sconv4_bspec<<<g, 256, 0, st>>>(
                     src, sw, hbase, d_slots, dst,
                     d_bspec_sconv + (size_t)visit * bspec_m_cap * kInkSconvCh,
-                    ch_off, M, C, bspec_k_slot, add_to_out);
+                    ch_off, M, C, bspec_k_slot, add_to_out,
+                    (dst==d_moe_conv || dst==d_wo_conv) ? d_cur : nullptr, bank_on);
             } else if (mode == 3) {
                 // 5060 Ti-family multi-chain speculative verify (K8V4 multi-slot DSpark)
                 dim3 g((C + 255) / 256, mc_cur_B);
@@ -6177,8 +6190,10 @@ struct InkCudaRunner {
             ++n_blocks;
         }
         // SConv writes before the residual add, including the block boundary (no add).
-        const int attn_point=bank_dirs ? control.point(ip,visit,false) : -1;
-        const int moe_point=bank_dirs ? control.point(ip,visit,true) : -1;
+        const bool mixed=mode==1 || mode==3;
+        const bool apply_bank=mixed ? bank_dirs!=nullptr : slot_bank_key(slot0)!=0;
+        const int attn_point=apply_bank ? control.point(ip,visit,false) : -1;
+        const int moe_point=apply_bank ? control.point(ip,visit,true) : -1;
         const bool pre_attn=attn_point>=0 && !control.post() && !is_blk_bnd;
         const bool pre_moe=moe_point>=0 && !control.post();
         auto project=[&](float* x,int point) {
@@ -6189,6 +6204,14 @@ struct InkCudaRunner {
                 x,bank_dirs+size_t(point)*control.k*kInkHidden,kInkHidden,control.k,control.scale,
                 bank_on,slots,slot0,chain ? mc_cur_K : 1,kInkHidden);
         };
+        auto finish_write=[&](const float* pending, bool fused_off) {
+            if (fused_off) {
+                k_ink_add_pending<<<dim3((kInkHidden+255)/256,M),256,0,st>>>(d_cur,pending,d_slots,bank_on);
+            } else {
+                k_ink_add_f32<<<(n_hid+255)/256,256,0,st>>>(d_cur,pending,n_hid);
+            }
+        };
+        const bool bspec=mode==3 && d_bspec_sconv;
         float* attn_dst=pre_attn ? d_wo_conv : d_cur;
         if (wo_bf16_io) {
             float* hslot = d_sconv_pool[visit] + (size_t)(2 * kInkKVDim) * 3 * max_slots + (size_t)slot0 * 3 * kInkHidden;
@@ -6202,7 +6225,7 @@ struct InkCudaRunner {
         }
 
         project(attn_dst,attn_point);
-        if (pre_attn) k_ink_add_f32<<<(n_hid+255)/256,256,0,st>>>(d_cur,d_wo_conv,n_hid);
+        if (pre_attn) finish_write(d_wo_conv,bspec);
         dbg_hash(visit * 4 + 0, d_cur, M, kInkHidden);
         if (visit == dbg_tap_visit) { dbg_hash(193, d_q, M, kInkHeads * kInkHeadDim); dbg_hash(194, d_k, M, kInkKVDim); dbg_hash(195, d_v, M, kInkKVDim); dbg_hash(196, d_attn_out, M, kInkHeads * kInkHeadDim); dbg_hash(198, d_sinks, M, kInkHeads); }
         // 9. MoE Sublayer: Fused Pre-MLP Mix+CatRMS -> SITU MoE -> Fused Reduce8 + Post-MLP ShortConv4 + Add!
@@ -6373,7 +6396,7 @@ struct InkCudaRunner {
             static const bool pf_atomic_env = [] { const char* e = std::getenv("STRATA_INK_5090_PF_ATOMIC"); return e && e[0] == '1'; }();   // the fast prefill sums the MoE output with float atomics (order-dependent rounding): off by default, so the same prompt gives the same tokens on every start; =1 restores the atomic path
             const bool atomic_pf_moe = pf_atomic_env && rtx_moe && (mode == 0 && M >= 1024 && !rtx5090::exact_mode_on() && !m.moe_info[ip].has_sk && !m.moe_info[ip].has_gguf);
             const bool fuse_pf_reduce = rtx_moe && (mode == 0 && M > 16) && !atomic_pf_moe;
-            const bool fuse_moe_sconv = !pre_moe && ((mode == 0 && M == 1) || mode == 1 || mode == 2 || (mode == 3 && d_bspec_sconv == nullptr) || fuse_pf_reduce);
+            const bool fuse_moe_sconv = mode == 1 || (!pre_moe && ((mode == 0 && M == 1) || mode == 2 || (mode == 3 && d_bspec_sconv == nullptr) || fuse_pf_reduce));
             if (m.all_sf4_vram && fp8_sm.ready && cur_stage == 0 && M <= 3) {
                 launch_ink_moe_router(
                     st, cublas,
@@ -6432,7 +6455,8 @@ struct InkCudaRunner {
                         cur_moe_ws->y_pair, m.d_sconv_mlp[ip], hbase + (size_t)slot0 * 3 * kInkHidden, d_cur);
                 } else if (mode == 1) {
                     k_ink_moe_reduce8_sconv_batched<<<dim3((kInkHidden + 255) / 256, M), 256, 0, st>>>(
-                        cur_moe_ws->y_pair, m.d_sconv_mlp[ip], hbase, d_slots, d_cur, M);
+                        cur_moe_ws->y_pair, m.d_sconv_mlp[ip], hbase, d_slots, d_cur, M,
+                        pre_moe ? d_moe_conv : nullptr, bank_on);
                 } else if (mode == 3) {
                     uint16_t* stg = d_mc_sconv_stage ? (d_mc_sconv_stage + (size_t)visit * mc_cur_B * mc_cur_K * kInkSconvCh) : nullptr;
                     k_ink_moe_reduce8_sconv_multichain<<<dim3((kInkHidden + 255) / 256, mc_cur_B), 256, 0, st>>>(
@@ -6455,7 +6479,7 @@ struct InkCudaRunner {
         prof_mark_end(2);
         dbg_hash(visit * 4 + 3, cur_moe_ws->r_logits, M, kInkExperts);
         project(pre_moe ? d_moe_conv : d_cur,moe_point);
-        if (pre_moe) k_ink_add_f32<<<(n_hid+255)/256,256,0,st>>>(d_cur,d_moe_conv,n_hid);
+        if (pre_moe) finish_write(d_moe_conv,mode==1 || bspec);
         dbg_hash(visit * 4 + 2, d_cur, M, kInkHidden);
     }
 
@@ -7420,7 +7444,7 @@ struct InkCudaRunner {
         INK_CK(cudaMemcpyAsync(d_pos, h_pos, (size_t)M * 4, cudaMemcpyHostToDevice, st));
 
         if (use_cuda_graph && !swa_in_host && !m.ls_active && !has_img_step && max_passes_override == 0 && M == 1 && slot0 == 0 && !m.hybrid.needs_eager() && !elastic_kv.needs_eager_for_pos(cur_max_pos)) {
-            GraphKey key{M, 0, want_taps ? 1 : 0, (int)kv_dtype, control.digest};
+            GraphKey key{M, 0, want_taps ? 1 : 0, (int)kv_dtype, slot_bank_key(slot0)};
             cudaGraphExec_t exec = nullptr;
             for (const auto& e : graph_cache) if (e.key == key) { exec = e.exec; break; }
             if (!exec) {
@@ -7597,7 +7621,7 @@ struct InkCudaRunner {
 
         dpol_short_kv = false;
         if (use_cuda_graph && !m.ls_active && max_passes_override == 0 && slot0 == 0 && M <= tree_cap && m.n_host_experts == 0 && !elastic_kv.needs_eager_for_pos(cur_max_pos)) {
-            GraphKey key{M, 2, want_taps ? 1 : 0, (int)kv_dtype, control.digest};
+            GraphKey key{M, 2, want_taps ? 1 : 0, (int)kv_dtype, slot_bank_key(slot0)};
             cudaGraphExec_t exec = nullptr;
             for (const auto& e : graph_cache) if (e.key == key) { exec = e.exec; break; }
             if (!exec) {
@@ -7649,7 +7673,7 @@ struct InkCudaRunner {
             slot0 == 0 && M <= tree_cap && m.n_host_experts > 0 && !m.hybrid.tier_on && !elastic_kv.needs_eager_for_pos(cur_max_pos)) {
             const int fhc = first_host_coda_layer();
             if (fhc >= m.man.c.core_end && fhc < m.man.c.n_phys) {
-                GraphKey key{M, 200 + fhc, want_taps ? 1 : 0, (int)kv_dtype, control.digest};
+                GraphKey key{M, 200 + fhc, want_taps ? 1 : 0, (int)kv_dtype, slot_bank_key(slot0)};
                 cudaGraphExec_t exec = nullptr;
                 for (const auto& e : prefix_core_graph_cache) if (e.key == key) { exec = e.exec; break; }
                 if (!exec) {

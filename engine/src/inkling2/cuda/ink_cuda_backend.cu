@@ -945,7 +945,7 @@ public:
 
     uint64_t control_digest() const override { return runner_ ? runner_->control.digest : 0; }
     void control_slot(int slot,bool enabled) override {
-        if (control_digest()) INK_CK(cudaMemsetAsync(runner_->bank_on+slot, enabled?1:0, sizeof(int),runner_->st));
+        if (runner_) runner_->set_bank_slot(slot,enabled);
     }
     bool alloc_slot(int slot, int /*max_ctx*/, KvDtype /*kv_dtype*/, std::string& err) override {
         if (!initialized_ || slot < 0 || slot >= max_slots_) {

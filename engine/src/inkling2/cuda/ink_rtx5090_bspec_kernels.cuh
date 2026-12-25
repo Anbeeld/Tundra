@@ -234,7 +234,8 @@ __global__ void __launch_bounds__(256) k_ink_sconv4_bspec(
     const int32_t* __restrict__ slots,
     float* __restrict__ dst,
     float* __restrict__ stage_sconv,
-    int ch_off, int M, int C, int K_slot, bool add_to_out) {
+    int ch_off, int M, int C, int K_slot, bool add_to_out,
+    float* residual, const int* enabled) {
     const int m = blockIdx.y;
     const int c = blockIdx.x * 256 + threadIdx.x;
     if (m >= M || c >= C) return;
@@ -250,8 +251,10 @@ __global__ void __launch_bounds__(256) k_ink_sconv4_bspec(
     stage_sconv[(size_t)m * kInkSconvCh + ch_off + c] = cur;
     const float4 w = reinterpret_cast<const float4*>(sw)[c];
     const float y = (cur + h0 * w.x + h1 * w.y + h2 * w.z + cur * w.w) * 0.44721359549995793f;
-    if (add_to_out) dst[(size_t)m * C + c] += y;
-    else            dst[(size_t)m * C + c]  = y;
+    const size_t i=(size_t)m*C+c;
+    if (residual && !enabled[sl]) residual[i] += y;
+    else if (add_to_out) dst[i] += y;
+    else dst[i] = y;
 }
 
 __global__ void __launch_bounds__(256) k_ink_commit_sconv_bspec(
