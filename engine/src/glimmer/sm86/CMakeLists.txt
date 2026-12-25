@@ -1,0 +1,54 @@
+# Inherit the configured CUDA toolkit, including the host compiler and linker.
+find_package(OpenSSL REQUIRED)
+find_package(OpenMP REQUIRED COMPONENTS CXX)
+add_library(glimmer86 STATIC
+  glimmer/weights/loader.cpp glimmer/weights/repack.cpp glimmer/weights/gguf.cpp
+  glimmer/weights/gguf_tile.cpp runner/control.cpp runner/request.cpp
+  glimmer/kernels/linear.cu glimmer/kernels/attn_prep.cu glimmer/kernels/attn_int8.cu
+  glimmer/kernels/attn_sm86.cu glimmer/kernels/norm_quant_sm86.cu glimmer/kernels/gguf.cu
+  glimmer/prefill/attention.cu glimmer/prefill/linear.cu glimmer/prefill/transport.cu
+  glimmer/target/target_engine.cu glimmer/draft/dflash_engine.cu glimmer/draft/spec_commit.cu
+  glimmer/selector/selector_sm86.cu glimmer/tp/tp_collectives.cu)
+target_include_directories(glimmer86 PUBLIC . third_party ../../../include)
+target_compile_definitions(glimmer86 PUBLIC GLIMMER_GGUF)
+target_compile_features(glimmer86 PUBLIC cxx_std_20 cuda_std_17)
+target_compile_options(glimmer86 PUBLIC "$<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr;-Xcompiler=-fopenmp>")
+target_link_libraries(glimmer86 PUBLIC OpenMP::OpenMP_CXX OpenSSL::Crypto)
+add_executable(strata-glimmer-sm86 runner/glimmer_runner.cu)
+target_link_libraries(strata-glimmer-sm86 PRIVATE glimmer86)
+add_executable(glimmer86_probe glimmer/tp/tp_probe.cu)
+set_target_properties(glimmer86_probe PROPERTIES OUTPUT_NAME tp_probe)
+add_dependencies(strata-glimmer-sm86 glimmer86_probe)
+set_target_properties(glimmer86 strata-glimmer-sm86 glimmer86_probe PROPERTIES CUDA_ARCHITECTURES 86-real CUDA_STANDARD 17)
+if(STRATA_BUILD_TESTS)
+  foreach(test requests attention block_b_linear block_c_target block_de)
+    if(test STREQUAL "requests")
+      set(ext cpp)
+    else()
+      set(ext cu)
+    endif()
+    add_executable(glimmer86_${test} tests/test_${test}.${ext})
+    target_link_libraries(glimmer86_${test} PRIVATE glimmer86)
+    set_target_properties(glimmer86_${test} PROPERTIES CUDA_ARCHITECTURES 86-real CUDA_STANDARD 17)
+  endforeach()
+  add_executable(glimmer86_layout tests/reference/layout.cpp)
+  target_link_libraries(glimmer86_layout PRIVATE glimmer86)
+endif()
+
+# Optional external headers only. No FlashInfer or CUTLASS sources are vendored.
+set(GLIMMER_FLASHINFER_ROOT "" CACHE PATH "FlashInfer data directory for experimental long-context FA2")
+if(GLIMMER_FLASHINFER_ROOT)
+  target_sources(glimmer86 PRIVATE glimmer/prefill/long_fa.cu)
+  set_source_files_properties(glimmer/prefill/attention.cu PROPERTIES COMPILE_DEFINITIONS GLIMMER_LONG_FA)
+  set_source_files_properties(glimmer/prefill/long_fa.cu PROPERTIES INCLUDE_DIRECTORIES
+    "${GLIMMER_FLASHINFER_ROOT}/include;${GLIMMER_FLASHINFER_ROOT}/cutlass/include;${GLIMMER_FLASHINFER_ROOT}/cccl/libcudacxx/include")
+endif()
+
+if(STRATA_BUILD_TESTS)
+  foreach(unit kernels/attn_bench draft/bench_proposal tp/bench_wave4)
+    get_filename_component(name "${unit}" NAME)
+    add_executable(glimmer86_${name} EXCLUDE_FROM_ALL glimmer/${unit}.cu)
+    target_link_libraries(glimmer86_${name} PRIVATE glimmer86)
+    set_target_properties(glimmer86_${name} PROPERTIES CUDA_ARCHITECTURES 86-real CUDA_STANDARD 17)
+  endforeach()
+endif()

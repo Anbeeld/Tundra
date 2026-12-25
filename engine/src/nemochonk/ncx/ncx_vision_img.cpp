@@ -54,12 +54,28 @@ inline float clip8(double v) { return (float)std::min(255.0, std::max(0.0, std::
 
 }  // namespace
 
+static bool prepare_rgba(unsigned char* px, int w, int h, int th, int tw, std::vector<float>& chw,
+                         int* out_h, int* out_w, int max_side);
+
+bool ncx_load_image_memory(const uint8_t* bytes, int len, std::vector<float>& chw, int& h, int& w) {
+    int comp=0;
+    if (!bytes || len <= 0 || !stbi_info_from_memory(bytes,len,&w,&h,&comp) ||
+        w <= 0 || h <= 0 || (long long)w * h > kMaxImagePixels) return false;
+    auto* px=stbi_load_from_memory(bytes,len,&w,&h,&comp,4);
+    return prepare_rgba(px,w,h,0,0,chw,&h,&w,1540);
+}
+
 bool ncx_load_image_rgb(const std::string& path, int th, int tw, std::vector<float>& chw, int* out_h, int* out_w, int max_side) {
     int w = 0, h = 0, comp = 0;
     // refuse a huge picture before it is decoded: the RGBA decode plus the float copy cost 16 bytes per pixel (20000 x 20000 = 6.4 GB)
     if (!stbi_info(path.c_str(), &w, &h, &comp) || w <= 0 || h <= 0 || (long long)w * (long long)h > kMaxImagePixels) return false;
     unsigned char* px = stbi_load(path.c_str(), &w, &h, &comp, 4);
-    if (!px || w <= 0 || h <= 0) {
+    return prepare_rgba(px,w,h,th,tw,chw,out_h,out_w,max_side);
+}
+
+static bool prepare_rgba(unsigned char* px, int w, int h, int th, int tw, std::vector<float>& chw,
+                         int* out_h, int* out_w, int max_side) {
+    if (!px || w <= 0 || h <= 0 || (long long)w * h > kMaxImagePixels) {
         if (px) stbi_image_free(px);
         return false;
     }

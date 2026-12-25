@@ -2,6 +2,7 @@
 // Supports Mistral 5 NemoChonk-Nano-95B AND NemoChonk-Flash-422B (BF16 + FP8-E4M3 block-32 dense,
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
+#include "nc_eprof.hpp"
 #include "nc_elastic.hpp"
 #define NC_MMPROJ_STB_IMPL
 #include "nc_mmproj.hpp"
@@ -712,40 +713,6 @@ struct NcEngine::Impl {
             return (std::filesystem::path(opts.model_dir) / "nemochonk.eprof").string();
         }
         return opts.model_dir + ".eprof";
-    }
-
-    static bool read_eprof_file(const std::string& path, int n_layers, int n_exp, std::vector<uint64_t>& out) {
-        if (path.empty()) return false;
-        std::ifstream f(path, std::ios::binary);
-        if (!f) return false;
-        char magic[8] = {};
-        uint32_t nl = 0, ne = 0;
-        f.read(magic, 8);
-        f.read(reinterpret_cast<char*>(&nl), 4);
-        f.read(reinterpret_cast<char*>(&ne), 4);
-        if (!f || std::memcmp(magic, "NCEPROF1", 8) != 0 || (int)nl != n_layers || (int)ne != n_exp) return false;
-        out.resize((size_t)n_layers * n_exp);
-        f.read(reinterpret_cast<char*>(out.data()), (std::streamsize)(out.size() * sizeof(uint64_t)));
-        return (bool)f;
-    }
-
-    static void write_eprof_file(const std::string& path, int n_layers, int n_exp, const std::vector<uint64_t>& data) {
-        if (path.empty() || data.size() != (size_t)n_layers * n_exp) return;
-        std::string tmp = path + ".tmp";
-        {
-            std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-            if (!f) return;
-            const char magic[8] = {'N', 'C', 'E', 'P', 'R', 'O', 'F', '1'};
-            uint32_t nl = (uint32_t)n_layers, ne = (uint32_t)n_exp;
-            f.write(magic, 8);
-            f.write(reinterpret_cast<const char*>(&nl), 4);
-            f.write(reinterpret_cast<const char*>(&ne), 4);
-            f.write(reinterpret_cast<const char*>(data.data()), (std::streamsize)(data.size() * sizeof(uint64_t)));
-            if (!f) return;
-        }
-        std::error_code ec;
-        std::filesystem::rename(tmp, path, ec);
-        if (ec) std::filesystem::remove(tmp, ec);
     }
 
     struct GdpLayerSnap {
@@ -3076,7 +3043,7 @@ void NcEngine::unload() {
     if (!impl_) return;
     if (!impl_->eprof_path.empty() && cfg_.num_moe_layers > 0 && cfg_.num_experts > 0) {
         std::vector<uint64_t> merged((size_t)cfg_.num_moe_layers * cfg_.num_experts, 0);
-        Impl::read_eprof_file(impl_->eprof_path, cfg_.num_moe_layers, cfg_.num_experts, merged);
+        read_eprof_file(impl_->eprof_path, cfg_.num_moe_layers, cfg_.num_experts, merged);
         bool any_new = false;
         int moe_idx = 0;
         for (const auto& bw : impl_->blocks) {
@@ -3091,7 +3058,7 @@ void NcEngine::unload() {
             }
             moe_idx++;
         }
-        if (any_new) Impl::write_eprof_file(impl_->eprof_path, cfg_.num_moe_layers, cfg_.num_experts, merged);
+        if (any_new) write_eprof_file(impl_->eprof_path, cfg_.num_moe_layers, cfg_.num_experts, merged);
     }
     impl_->eprof_path.clear();
     impl_->eprof_counts.clear();
@@ -4021,7 +3988,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     }
 
     impl_->eprof_path = Impl::resolve_eprof_path(opts);
-    placement_.eprof_loaded = Impl::read_eprof_file(impl_->eprof_path, cfg_.num_moe_layers, cfg_.num_experts, impl_->eprof_counts);
+    placement_.eprof_loaded = read_eprof_file(impl_->eprof_path, cfg_.num_moe_layers, cfg_.num_experts, impl_->eprof_counts);
 
     int total_vram_exp = 0;
     int total_peer_exp = 0;
