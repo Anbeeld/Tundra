@@ -29,7 +29,8 @@ inline void ampere_q4_profile(int devices, int major, int minor, int sms) {
     const char* cap = RuntimeConfig::value("STRATA_BATCH_WIN_MAX");
     if (batch_window_planner::parse_window_cap(cap, 64)) {
         set("STRATA_BATCH_WINDOW_CAP", cap);
-        set("STRATA_BATCH_WINDOW_PLANNER", "2");
+        // RuntimeConfig::resolve accepts only the strict (0 ULP) planner mode.
+        set("STRATA_BATCH_WINDOW_PLANNER", "1");
         set("STRATA_BATCH_WIDE_DF2", "1");
         set("STRATA_DF2_BATCH_AUTO", "1");
     }
