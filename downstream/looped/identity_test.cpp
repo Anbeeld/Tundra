@@ -1,5 +1,6 @@
 #include "identity.hpp"
 #include <cassert>
+#include <chrono>
 #include <fstream>
 #include <set>
 #include <filesystem>
@@ -9,7 +10,10 @@ int main(int argc, char** argv) {
     namespace fs = std::filesystem;
     using namespace strata::core;
     strata::kernels::LoopAdapter a;
-    const auto stem = (fs::path(argv[1]) / "test").string();
+    const auto id_suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+    auto dir = fs::path(argv[1]) / ("loop-identity-" + std::to_string(id_suffix));
+    if (!fs::create_directory(dir)) return 1;
+    const auto stem = (dir / "test").string();
     a.ckpt_path = stem + ".safetensors";
     auto config = [&](std::string coda = "universal") {
         SessionConfig c{};
@@ -75,4 +79,7 @@ int main(int argc, char** argv) {
     assert(two != config());
     a.dual_coda = true;
     assert(config("compact") != config());
+    fs::remove(a.ckpt_path);
+    fs::remove(stem + ".json");
+    fs::remove(dir);
 }

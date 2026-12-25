@@ -8,11 +8,8 @@ From the repository root, use a dedicated CUDA build directory.
       -DSTRATA_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86-real \
       -DCMAKE_CUDA_FLAGS=-Xptxas=-v -DSTRATA_BUILD_CONVERSATION_TESTS=ON \
       -DSTRATA_BUILD_TESTS=ON
-    cmake --build build/flash --target strata loop_adapter_test conversation_file_test
-    ctest --test-dir build/flash -R '^(loop_adapter_test|conversation_file_test)$'
-    c++ -std=c++20 -pthread -Iengine/include downstream/looped/identity_test.cpp \
-      engine/src/core/conversation_file.cpp -o build/flash/identity_test
-    build/flash/identity_test "$(mktemp -d)"
+    cmake --build build/flash --target strata loop_adapter_test loop_v3_test identity_test conversation_file_test
+    ctest --test-dir build/flash -R '^(loop_adapter_test|loop_v3_test|identity_test|conversation_file_test)$'
 
 Use --loop-adapter PATH.safetensors --loop-passes 2 with the compatible
 Flash-Next model. Leave batch off. The default geometry selection is unchanged.
