@@ -5143,13 +5143,14 @@ class WebApp(unittest.TestCase):
             self.svc.api_key = ""
 
     def test_build_model_path_and_slot_status(self):
+        from strata_control.brand_names import APP_NAME
         engine = self.svc.engine
         engine.model_path = "models/example.gguf"
         engine.info = {"version": "0.1.21"}
         try:
             props = json.loads(self.get("/props")[2])
             self.assertEqual(props["model_path"], engine.model_path)
-            self.assertEqual(props["build_info"], "Strata 0.1.21")
+            self.assertEqual(props["build_info"], f"{APP_NAME} 0.1.21")
             for busy in (True, False):
                 with self.svc.status_lock:
                     self.svc.status["busy"] = busy

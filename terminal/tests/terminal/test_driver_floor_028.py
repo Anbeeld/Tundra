@@ -111,6 +111,7 @@ class SetupUsesThePackagesFloor(unittest.TestCase):
             self.assertEqual(S.cuda12_min_driver(), (576, "576.02", "as the installed engine package says"))
             self.assertEqual(S.cuda12_min_driver(), (576, "576.02", "as the installed engine package says"))
 
+    @mock.patch.dict("os.environ", {"STRATA_UPDATE_FEED": "https://updates.example.invalid/feed.json"})
     def test_a_plain_call_never_asks_the_feed_but_a_setup_run_may(self):
         with mock.patch.dict(S._CUDA12_FLOORS, clear=True), mock.patch("strata_control.engine_component.scan", return_value=([], [])), \
                 mock.patch.object(DF, "from_feed", return_value="576.02") as feed, mock.patch.object(S.acquisition, "is_forbidden", return_value=False):

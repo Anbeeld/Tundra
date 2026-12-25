@@ -388,6 +388,7 @@ class S6Offline(Base):
 
     def test_the_probe_says_offline_only_when_both_hosts_are_silent(self):
         ctx = make_ctx()
+        ctx.feed = "https://updates.example.invalid/feed.json"
         ctx.probe_offline = True
         with mock.patch.object(drafting_fetch, "online", return_value=False):
             ctx.check_offline()
@@ -398,6 +399,7 @@ class S6Offline(Base):
                 time.sleep(0.05)
         self.assertTrue(ctx.offline)
         ctx2 = make_ctx()
+        ctx2.feed = "https://updates.example.invalid/feed.json"
         ctx2.probe_offline = True
         with mock.patch.object(drafting_fetch, "online", side_effect=[False, True]):
             ctx2.check_offline()

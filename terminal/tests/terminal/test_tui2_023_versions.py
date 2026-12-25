@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 import strata_cli
+from strata_control.brand_names import CLI_PROG
 from strata_control import feed as feedmod, updater
 from tests.terminal import test_updater
 
@@ -67,7 +68,7 @@ class VersionBump(unittest.TestCase):
     def test_version_prints_the_product_and_the_build(self):
         done = subprocess.run([sys.executable, str(ROOT / "strata.py"), "--version"], capture_output=True, text=True, cwd=str(ROOT),
                               env={**os.environ, "STRATA_NO_HANDOVER": "1"})
-        self.assertTrue(done.stdout.startswith("strata 0.2.43 (build 0.1.95;"), done.stdout)
+        self.assertTrue(done.stdout.startswith(f"{CLI_PROG} 0.2.43 (build 0.1.95;"), done.stdout)
 
 
 class UpdateFromTheLastRelease(test_updater.UpdaterCase):
