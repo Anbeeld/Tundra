@@ -9328,9 +9328,8 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
     if (control_rows_) {
         // The graph reads this stage's own input. No device-wide barrier or
         // mutable process switch is needed between two pipelined groups.
-        const auto rc = flags == S
-            ? cudaMemcpyAsync(control_rows_, control_mask_, S*sizeof(int), cudaMemcpyHostToDevice, cs_)
-            : cudaMemsetAsync(control_rows_, cvec_enabled() ? 1 : 0, S*sizeof(int), cs_);
+        if (flags != S) std::fill_n(control_mask_, S, int(cvec_enabled()));
+        const auto rc = cudaMemcpyAsync(control_rows_, control_mask_, S*sizeof(int), cudaMemcpyHostToDevice, cs_);
         if (rc != cudaSuccess) { err = "verify: control mask upload failed"; return false; }
     }
     const Clock::time_point t0 = Clock::now();

@@ -2962,13 +2962,14 @@ struct InkCudaRunner {
     int* bank_on=nullptr;
     // Single-slot launches must retain the original fused residual arithmetic
     // when disabled. Mixed batches always consult the stream-ordered device mask.
-    std::vector<unsigned char> bank_enabled;
+    std::vector<int> bank_enabled;
     uint64_t slot_bank_key(int slot) const {
         return control.key(bank_dirs && bank_enabled.at(slot));
     }
     void set_bank_slot(int slot, bool enabled) {
         if (!bank_dirs || bank_enabled.at(slot)==enabled) return;
-        INK_CK(cudaMemsetAsync(bank_on+slot, enabled ? 1 : 0, sizeof(int), st));
+        static constexpr int flags[] = {0, 1};
+        INK_CK(cudaMemcpyAsync(bank_on+slot, flags+int(enabled), sizeof(int), cudaMemcpyHostToDevice, st));
         bank_enabled[slot]=enabled;
     }
     void load_bank(const std::string& path) {
@@ -2978,7 +2979,7 @@ struct InkCudaRunner {
         INK_CK(cudaMalloc(&bank_dirs,bytes));
         INK_CK(cudaMalloc(&bank_on,max_slots*sizeof(int)));
         INK_CK(cudaMemcpy(bank_dirs,control.directions.data(),bytes,cudaMemcpyHostToDevice));
-        INK_CK(cudaMemsetAsync(bank_on,1,max_slots*sizeof(int),st));
+        INK_CK(cudaMemcpy(bank_on,bank_enabled.data(),max_slots*sizeof(int),cudaMemcpyHostToDevice));
     }
     InkCudaModel& m;
     cudaStream_t st = nullptr;
