@@ -1321,8 +1321,8 @@ int main(int argc,char** argv){
         argc=pos;
         control.load(path,scale,layers);
         if(serve?argc!=2:(argc!=3&&argc!=8)){
-            cerr<<"glimmer_runner MODEL_ROOT PLAN.txt | MODEL_ROOT 1|2|4|hybrid serial|graph|eager a8|mix|qad|a16 fp32|bf16 TOKENS IDS.json\n"
-                <<"glimmer_runner MODEL_ROOT --serve-stdio [--gpus 1|2|4] [--capacity N]\n"
+            cerr<<"strata-glimmer-sm86 MODEL_ROOT PLAN.txt | MODEL_ROOT 1|2|4|hybrid serial|graph|eager a8|mix|qad|a16 fp32|bf16 TOKENS IDS.json\n"
+                <<"strata-glimmer-sm86 MODEL_ROOT --serve-stdio [--gpus 1|2|4] [--capacity N]\n"
                 <<"GGUF: --gguf FILE [--draft-gguf FILE | --no-draft] [--max-ctx N] [--kv-type q4|int8|auto] [--vram-budget 12G]\n"
                 <<"Options: [--cvec FILE.gguf] [--cvec-scale S] [--cvec-layers FIRST:LAST]\n";
             return 2;

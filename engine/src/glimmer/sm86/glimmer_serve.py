@@ -311,7 +311,7 @@ def main():
     parser.add_argument("--kv-type", choices=("q4", "int8", "auto"), help="Global KV cache. int8 by default for GGUF, q4 for packed INT4")
     parser.add_argument("--vram-budget", help="Fit the KV type and prefill width, for example 12G")
     parser.add_argument("--gpu-embed", action="store_true", help="Keep GGUF token embeddings on each device")
-    parser.add_argument("--runner", type=Path, default=Path("build/glimmer_runner"))
+    parser.add_argument("--runner", type=Path, default=Path("build/glimmer/sm86/strata-glimmer-sm86"))
     parser.add_argument("--gpus", type=int, choices=(1, 2, 4), default=1)
     parser.add_argument("--vision-device", choices=("auto", "gpu", "cpu"), default="auto")
     parser.add_argument("--capacity", "--max-context", "--max-ctx", type=int, default=12288)
