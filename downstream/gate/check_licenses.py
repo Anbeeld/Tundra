@@ -4,11 +4,11 @@ import argparse
 import hashlib
 import json
 import posixpath
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 BASE = "5a390ff9c9b4091b4dfa290328e0588fcdf18537"
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,20 +19,20 @@ ARCHIVED_MARKER = "d5ab53cf4b2fec85f64b3d61137aa788e6e2e9ca"
 NOTICE_SHA256 = "5a6dfd2cd4f49d040c4f3df91ae574775459d9165b6bf7af5ca746afd861f16d"
 MAYA = "third_party/project-maya/"
 DIGEST = "574cffb7c57769a9271043ac0c2b07c5e7e7621cfb81081b901d8981e791d121"
-SOURCE = set(".py .cpp .cc .c .cu .cuh .h .hpp .hh .hip .mm .metal .rs .js .tsx .ts .sh .cmake .inl .inc .mjs .go .swift".split())
+SOURCE = {".py", ".cpp", ".cc", ".c", ".cu", ".cuh", ".h", ".hpp", ".hh", ".hip", ".mm", ".metal", ".rs", ".js", ".tsx", ".ts", ".sh", ".cmake", ".inl", ".inc", ".mjs", ".go", ".swift"}
 REF = re.compile(r"(?<![\w./-])(?:engine/)?third_party/(?:[\w.+-]+/)+(?:NOTICE|LICENSE)(?:[.\-][\w.-]+)?")
 UPSTREAM_TRACES = re.compile(
-    r"Co-Authored-By\s*:|via\s+Голова|Created with Perplexity|\b(?:Claude|Codex|Antigravity|Orca)\b", re.I
+    r"Co-Authored-By\s*:|via\s+Голова|Created with Perplexity|\b(?:Claude|Codex|Antigravity|Orca)\b", re.IGNORECASE
 )
 TRACES = re.compile(
     UPSTREAM_TRACES.pattern
     + r"|\b(?:generated|written|created|assisted)\s+(?:by|with)\s+(?:an?\s+)?(?:AI|Perplexity)\b"
-    + r"|\b(?:Perplexity|ChatGPT|Copilot|GPT-\d+(?:\.\d+)*|AI[- ]generated)\b", re.I
+    + r"|\b(?:Perplexity|ChatGPT|Copilot|GPT-\d+(?:\.\d+)*|AI[- ]generated)\b", re.IGNORECASE
 )
-SPDX = re.compile(r"SPDX-License-" r"Identifier:\s*([^\r\n*]+)", re.I)
+SPDX = re.compile(r"SPDX-License-" r"Identifier:\s*([^\r\n*]+)", re.IGNORECASE)
 RESTRICTED = re.compile(r"Project Maya Attribution" + r" License|(?<!zero )MITNC-1\.0|GNU (?:Affero |Lesser )?General Public License|"
                         r"licensed under (?:the )?(?:Apache|GPL|BSD|MPL|AGPL)|"
-                        r"^\s*(?:[/#* -]+\s*)?(?:BSD(?:-\d-Clause)?|Apache|Mozilla Public|Proprietary) License", re.I | re.M)
+                        r"^\s*(?:[/#* -]+\s*)?(?:BSD(?:-\d-Clause)?|Apache|Mozilla Public|Proprietary) License", re.IGNORECASE | re.MULTILINE)
 
 
 def git(*args):
@@ -68,14 +68,14 @@ def problems(name, data, files, changed=True, added=None):
                     and (TRACES.search(line) or re.search(r"[\u2014\u00ab\u00bb]", line))]
         if comments:
             yield "source marker or punctuation"
-    if re.search(r"project\s+maya\s+attribution\s+license", data, re.I):
+    if re.search(r"project\s+maya\s+attribution\s+license", data, re.IGNORECASE):
         yield "restricted attribution"
     if path.suffix.lower() in SOURCE or path.name == "CMakeLists.txt":
         for tag in SPDX.findall(data):
             if tag.strip(" .\t/") not in {"MIT", "MIT OR Apache-2.0"}:
                 yield "license " + tag[:90]
         header = "\n".join(line for line in data[:5000].splitlines() if
-                           re.match(r"^\s*(?:[/#*]|GNU |Licensed |Copyright|Apache|BSD|MITNC)", line, re.I))
+                           re.match(r"^\s*(?:[/#*]|GNU |Licensed |Copyright|Apache|BSD|MITNC)", line, re.IGNORECASE))
         if RESTRICTED.search(header):
             yield "restricted source"
     public = (name.startswith(("downstream/legal/", "downstream/docs/"))
