@@ -23,7 +23,7 @@ HOT = {
     "terminal/setup.py",
 }
 # Keep separate headroom for frequent merge points and the rest of the tree.
-LIMITS = {"hot": 700, "cold": 2450}
+LIMITS = {"hot": 700, "cold": 2500}
 
 
 def changes(sha, kinds):

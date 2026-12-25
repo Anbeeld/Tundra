@@ -57,7 +57,7 @@ change or a file type change requires review. Three classes appear in the report
 - Other additions are listed separately as standalone files.
 - Changes and deletions in existing upstream files count against two
   limits based on the combined 0.2.43 tree. Frequently changed files
-  (the HOT list and CMakeLists.txt) have 700 lines. The rest have 2450.
+  (the HOT list and CMakeLists.txt) have 700 lines. The rest have 2500.
   The original Nano nc_main.cpp must always match upstream exactly.
 
 Renames count as deletion plus addition. The first two classes cost zero.

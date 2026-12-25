@@ -158,7 +158,7 @@ def test_fail_closed(repo):
     run, git, _ = repo
     Path(".github/workflows/release.yml").write_text("name: New")
     assert "Review workflows" in run(*DISABLE, ok=False)
-    Path("README.md").write_text("more\n" * 2451)
+    Path("README.md").write_text("more\n" * 2501)
     git("add", "README.md")
     assert "budget exceeded" in run(
         "python3", "downstream/sync/diff_budget.py", "main", ok=False
