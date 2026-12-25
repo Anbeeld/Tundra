@@ -3,6 +3,8 @@
 #include "strata/platform/aux_cpus.hpp"
 
 #include <algorithm>
+#include <cerrno>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -302,7 +304,27 @@ void DirectFile::wake() {
 // count is the queue depth).  It replaced one synchronous pread inside `submit`, which read the n-gram table's
 // rows one at a time.
 struct DirectFile::Impl {
-    int fd = -1;
+    int fd = -1, buffered = -1;
+    std::atomic<bool> direct{true};
+    size_t chunk=1<<20;
+
+    ssize_t exact(uint64_t offset, void* dst, size_t len) {
+        if (offset>size || len>size-offset) return -1;
+        size_t done=0;
+        while (done<len) {
+            const bool use_direct=direct.load(std::memory_order_relaxed);
+            size_t n=std::min(chunk,len-done);
+            ssize_t got=pread(use_direct ? fd : buffered, static_cast<char*>(dst)+done, n, offset+done);
+            if (got<0 && errno==EINTR) continue;
+            if (use_direct && got!=ssize_t(n)) {
+                direct.store(false,std::memory_order_relaxed);
+                continue; // retry the same range on the already verified file
+            }
+            if (got<=0) return -1;
+            done+=size_t(got);
+        }
+        return ssize_t(done);
+    }
     uint64_t size = 0;
     uint32_t sector_align = 4096;
     std::mutex mu;
@@ -320,7 +342,7 @@ struct DirectFile::Impl {
             const Pending p = queue.front();
             queue.pop_front();
             lk.unlock();
-            const ssize_t got = pread(fd, p.buffer, p.length, (off_t) p.offset);
+            const ssize_t got = buffered>=0 ? exact(p.offset,p.buffer,p.length) : pread(fd, p.buffer, p.length, (off_t) p.offset);
             lk.lock();
             done.push_back(Completion{p.tag, got < 0 ? 0u : (uint32_t) got, got >= 0});
             cv_done.notify_all();
@@ -359,16 +381,56 @@ bool DirectFile::open(const std::string& path, std::string& err) {
     return true;
 }
 
+#if defined(__linux__)
+bool DirectFile::open_exact(const std::string& path, std::string& err) {
+    close();
+    impl_->buffered=::open(path.c_str(),O_RDONLY|O_CLOEXEC);
+    struct stat st{}, ds{};
+    if (impl_->buffered<0 || fstat(impl_->buffered,&st) || !S_ISREG(st.st_mode) || st.st_size<0) {
+        close(); err="cannot open Ling slab file"; return false;
+    }
+    impl_->size=st.st_size;
+    impl_->fd=::open(path.c_str(),O_RDONLY|O_DIRECT|O_CLOEXEC);
+    if (impl_->fd>=0 && (fstat(impl_->fd,&ds) || ds.st_ino!=st.st_ino || ds.st_dev!=st.st_dev)) {
+        close(); err="Ling slab file changed during open"; return false;
+    }
+    impl_->direct.store(impl_->fd>=0);
+    impl_->chunk=1<<20;
+    // Time equal byte counts. Calibration is bounded to 4 MiB at load time.
+    if (impl_->direct && impl_->size >= (1<<20)) {
+        if (void* buf=alloc_aligned(1<<20)) {
+            double best=1e100;
+            size_t choice=1<<20;
+            for(size_t n=128<<10;n<=(1<<20);n*=2) {
+                impl_->chunk=n;
+                const double start=now_us();
+                const auto got=impl_->exact(0,buf,1<<20);
+                double elapsed=now_us()-start;
+                if (got!=(1<<20) || !impl_->direct) break;
+                if (elapsed<best) { best=elapsed; choice=n; }
+            }
+            impl_->chunk=choice;
+            free_aligned(buf);
+        }
+    }
+    const int n=io_threads(16);
+    for(int i=0;i<n;i++) impl_->pool.emplace_back([this]{strata::aux_cpus::pin_current_thread(); impl_->worker();});
+    return true;
+}
+#endif
+
 void DirectFile::close() {
     impl_->stop_pool();
     if (impl_->fd >= 0) ::close(impl_->fd);
+    if (impl_->buffered>=0) ::close(impl_->buffered);
+    impl_->buffered=-1;
     impl_->fd = -1;
     impl_->size = 0;
     impl_->done.clear();
     impl_->queue.clear();
 }
 
-bool DirectFile::is_open() const { return impl_->fd >= 0; }
+bool DirectFile::is_open() const { return impl_->fd >= 0 || impl_->buffered >= 0; }
 uint64_t DirectFile::size() const { return impl_->size; }
 uint32_t DirectFile::sector_alignment() const { return impl_->sector_align; }
 

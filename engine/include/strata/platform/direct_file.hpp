@@ -39,6 +39,10 @@ public:
     DirectFile& operator=(const DirectFile&) = delete;
 
     bool open(const std::string& path, std::string& err);
+#if defined(__linux__)
+    // Ling expert slabs only. Allow buffered fallback and fail on any incomplete slab.
+    bool open_exact(const std::string& path, std::string& err);
+#endif
     void close();
     bool is_open() const;
     uint64_t size() const;
