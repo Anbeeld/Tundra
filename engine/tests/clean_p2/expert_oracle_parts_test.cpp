@@ -64,19 +64,19 @@ int main() {
 #endif
 
     // 2. quantiser
-    const int N = 2560;
+    constexpr int N = H;
     std::vector<float> x(N);
     ActQ a;
     long nq = 0;
     for (int it = 0; it < 4000; ++it) {
         std::normal_distribution<float> nd(0.f, (it % 5 == 0) ? 1e-3f : (it % 7 == 0 ? 300.f : 1.f));
         for (int i = 0; i < N; ++i) x[i] = nd(rng);
-        if (it % 11 == 0) for (int c = 0; c < 80; ++c) if (c % 3 == 0) for (int i = 0; i < 32; ++i) x[c * 32 + i] = 0.f;     // all-zero chunks
+        if (it % 11 == 0) for (int c = 0; c < N / QKA; ++c) if (c % 3 == 0) for (int i = 0; i < 32; ++i) x[c * 32 + i] = 0.f;     // all-zero chunks
         if (it % 13 == 0) for (int i = 0; i < N; ++i) x[i] = std::ldexp(x[i], -20);                                       // tiny scales
         if (it % 17 == 0) for (int i = 0; i < N; i += 5) x[i] = (float)((int)(rng() % 255) - 127) * 0.5f;                  // many exact products
         quantize_oracle_q8_0(x.data(), N, a);
-        CHECK(a.nchunks == 80, "nchunks");
-        for (int c = 0; c < 80; ++c) {
+        CHECK(a.nchunks == N / QKA, "nchunks");
+        for (int c = 0; c < N / QKA; ++c) {
             float amax = 0;
             for (int i = 0; i < 32; ++i) amax = std::fmax(amax, std::fabs(x[c * 32 + i]));
             const float d = amax / 127.0f;
@@ -102,7 +102,7 @@ int main() {
     // 3. dots
     long nd2 = 0;
     for (int it = 0; it < 3000; ++it) {
-        const int nblocks = 1 + (int)(rng() % 40);
+        const int nblocks = 1 + (int)(rng() % (N / 64));
         std::vector<float> xx(nblocks * 64);
         for (auto& v : xx) v = (float)((int)(rng() % 2001) - 1000) / 311.0f;
         ActQ q;

@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -52,6 +53,8 @@ struct Dims {
 // Qwen3.6-35B-A3B (unsloth/Qwen3.6-35B-A3B-MTP-GGUF, every quant) and Qwen3.8-Flash-Next, as their files say
 const Dims kQwen36 = {41, 2048, 16, 2, 256, 256, 8, 512, 512, 4, 128, 16, 32, 4096, 4, 1, 0, 0, 0, 0};
 const Dims kFlashNext = {48, 2560, 24, 2, 256, 512, 10, 640, 640, 4, 128, 16, 48, 6144, 4, 0, 4, 320, 4, 128};
+const Dims kQ4Lite = {40, 2048, 16, 2, 256, 256, 8, 512, 512, 4, 128, 16, 32, 4096, 4, 0, 4, 256, 4, 128};
+const Dims& kTarget = std::string_view(strata::core::kGeometryName) == "q4_lite" ? kQ4Lite : kFlashNext;
 // tiny models of each family for the layout checks (every tensor F32, a few KB)
 const Dims kTiny36 = {5, 64, 2, 1, 16, 4, 2, 32, 32, 4, 8, 2, 4, 32, 4, 1, 0, 0, 0, 0};
 const Dims kTinyFlash = {8, 64, 2, 1, 16, 4, 2, 32, 32, 4, 8, 2, 4, 32, 4, 0, 2, 8, 2, 8};
@@ -221,7 +224,7 @@ int main(int argc, char** argv) {
         // the guards
         const fs::path q36 = d.path / "q36.gguf", fn = d.path / "fn.gguf", other = d.path / "other.gguf";
         fixture::write(q36, metadata("qwen35moe", kQwen36, 8), {});
-        fixture::write(fn, metadata("qwen4exp", kFlashNext, 8), {});
+        fixture::write(fn, metadata("qwen4exp", kTarget, 8), {});
         fixture::write(other, {fixture::str("general.architecture", "llama")}, {});
         const strata::GgufFile a(q36.string()), b(fn.string()), c(other.string());
         check(strata::model_family(a) == strata::ModelFamily::Qwen35Moe &&
@@ -288,7 +291,7 @@ int main(int argc, char** argv) {
         // the geometry of the real models, from their metadata values
         const fs::path q36 = d.path / "q36g.gguf", fn = d.path / "fng.gguf";
         fixture::write(q36, metadata("qwen35moe", kQwen36, 248320), {});
-        fixture::write(fn, metadata("qwen4exp", kFlashNext, 248320), {});
+        fixture::write(fn, metadata("qwen4exp", kTarget, 248320), {});
         strata::core::ModelGeometry g;
         int64_t k = 0;
         std::string err;
@@ -308,16 +311,16 @@ int main(int argc, char** argv) {
         check(!strata::core::compiled_geometry_mismatch(g).empty(), "Qwen3.6 does not match the compiled kernels");
         strata::core::ModelGeometry f;
         const bool okf = geometry_of(fn, f, k, err);
-        const strata::core::ModelGeometry c;
-        check(okf && strata::core::compiled_geometry_mismatch(f).empty() && k == 10 && f.n_expert == c.n_expert &&
+        const auto& c = strata::core::kCompiledGeometry;
+        check(okf && strata::core::compiled_geometry_mismatch(f).empty() && k == int64_t(kTarget.used) && f.n_expert == c.n_expert &&
                   f.ssm_conv_channels == c.ssm_conv_channels && f.n_vocab == c.n_vocab && f.hc_dim() == c.hc_dim(),
-              "Flash-Next's metadata gives exactly the compiled geometry");
-        Dims coder = kFlashNext;
-        coder.experts = 256;
+              "the target metadata gives exactly the compiled geometry");
+        Dims coder = kTarget;
+        coder.experts /= 2;
         const fs::path cp = d.path / "coder.gguf";
         fixture::write(cp, metadata("qwen4exp", coder, 8), {});
-        check(geometry_of(cp, f, k, err) && f.n_expert == 256 && strata::core::compiled_geometry_mismatch(f).empty(),
-              "the Coder's 256 experts are a run-time size, not a kernel mismatch");
+        check(geometry_of(cp, f, k, err) && f.n_expert == int64_t(coder.experts) && strata::core::compiled_geometry_mismatch(f).empty(),
+              "the expert count is a run-time size");
         Dims wrong = kQwen36;
         wrong.inner = 4000;
         const fs::path wp = d.path / "wrong.gguf";
