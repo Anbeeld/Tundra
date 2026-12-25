@@ -1,4 +1,4 @@
-"""Require all seven programs to pass both binary checks on Linux."""
+"""Require all configured programs to pass both binary checks on Linux."""
 
 import subprocess
 import sys

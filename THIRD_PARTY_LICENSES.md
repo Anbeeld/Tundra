@@ -9,7 +9,8 @@ source archives, binary packages and containers. Paths start at the repository r
 | Component | Terms | Text or credit |
 |---|---|---|
 | Strata 0.2.43 | MIT | LICENSE, Niko1221 and the Strata contributors |
-| Project Maya, DS4 and Inkling portions | MIT | third_party/project-maya/LICENSE and third_party/project-maya/NOTICE.md |
+| Project Maya, DS4 and Inkling portions | MIT | third_party/project-maya/LICENSE, third_party/project-maya/NOTICE.md and docs/AMPERE_HARVEST_ATTRIBUTION.md |
+| Glimmer SM86 and nlohmann/json | MIT | engine/src/glimmer/sm86/LICENSE and engine/src/glimmer/sm86/third_party/nlohmann/LICENSE.MIT |
 | ggml | MIT | engine/third_party/ggml/LICENSE and engine/third_party/strata-ggml/LICENSE |
 | gguf-py and converter | MIT | engine/third_party/strata-gguf-py/LICENSE and engine/third_party/strata-gguf-py/converter/LICENSE |
 | stb | MIT or public domain | engine/third_party/stb/LICENSE |

@@ -38,6 +38,29 @@ engine/build/ampere-first/bin/shuntmod --version
 cmake --build engine/build/ampere-first --target SpillGate -j 10
 ```
 
+### Additional Linux sm_86 engines
+
+Add `-DSTRATA_NANO_SM86=ON -DSTRATA_GLIMMER_SM86=ON` to the
+`ampere-first` configure command. Install OpenSSL development headers
+and OpenMP support. Build `ampere-products` and `SpillGate` in that directory.
+Keep each probe beside its executable when copying the binaries.
+
+* `nemochonk/strata-nemochonk-sm86` reads Nano safetensors. It uses
+  `nc_tp_probe` and selects Pixtral vision automatically.
+* `glimmer/sm86/strata-glimmer-sm86` uses `tp_probe` and the ATEM protocol.
+  Run `glimmer_serve.py serve --model-dir MODEL_ROOT --runner PATH` with the
+  path to that executable. The frontend, protocol and image helpers are
+  in `engine/src/glimmer/sm86` and beside the packaged executable.
+  See the [Glimmer requirements](../../engine/src/glimmer/sm86/README.md)
+  for the Python dependencies. The stock Glimmer program keeps its own protocol.
+
+Qwen4 split sessions work with the default window. To build the additional
+wide Qwen4 kernels, configure a separate `q4_lite` build with
+`-DSTRATA_WINDOW_MAX_T=64`. Wide head and routing dispatch require explicit
+`STRATA_HEAD_IL16=1` or `STRATA_ROUTE_PLAN16=1` settings. Inkling IQ
+verification and compact CUDA requantization are also opt-in, through
+`STRATA_INK_VERIFY_IQ=1` and `STRATA_INK_GGUF_COMPACT=1` respectively.
+
 ### Windows x64
 
 Open Developer PowerShell for Visual Studio 2022 with the x64 C++ toolchain.

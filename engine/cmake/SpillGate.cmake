@@ -5,7 +5,7 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CUDA>:-Xptxas=-v;-lineinfo>")
 function(ampere_spill_gate)
   set(products strata strata-vision)
   foreach(t strata-hy4 strata-hy4-gguf strata-inkling strata-dsv41 strata-glimmer strata-nemochonk strata-ling32 strata-split-2 strata-split-3 strata-split-4
-            strata-nemochonk-sm86 strata-glimmer-sm86 glimmer86_probe)
+            strata-nemochonk-sm86 nc_tp_probe strata-glimmer-sm86 glimmer86_probe)
     if(TARGET ${t})
       list(APPEND products ${t})
     endif()

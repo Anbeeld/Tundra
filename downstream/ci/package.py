@@ -34,7 +34,15 @@ SUFFIX = ".exe" if WIN else ""
 
 
 def programs(build):
-    return [build / (name + SUFFIX) for name in PROGRAMS]
+    paths = [build / (name + SUFFIX) for name in PROGRAMS]
+    cache = build / "CMakeCache.txt"
+    if not WIN and cache.is_file():
+        flags = set(cache.read_text(encoding="utf-8").splitlines())
+        if "STRATA_NANO_SM86:BOOL=ON" in flags:
+            paths.extend(build / "nemochonk" / name for name in ("strata-nemochonk-sm86", "nc_tp_probe"))
+        if "STRATA_GLIMMER_SM86:BOOL=ON" in flags:
+            paths.extend(build / "glimmer/sm86" / name for name in ("strata-glimmer-sm86", "tp_probe"))
+    return paths
 
 
 def check_images(build, expected):
@@ -71,6 +79,9 @@ def stage(build, folder, version, archs):
     for file in (
         "third_party/project-maya/LICENSE",
         "third_party/project-maya/NOTICE.md",
+        "docs/AMPERE_HARVEST_ATTRIBUTION.md",
+        "engine/src/glimmer/sm86/LICENSE",
+        "engine/src/glimmer/sm86/third_party/nlohmann/LICENSE.MIT",
         "engine/third_party/ggml/LICENSE",
         "engine/third_party/strata-ggml/LICENSE",
         "engine/third_party/strata-gguf-py/LICENSE",
@@ -97,6 +108,9 @@ def stage(build, folder, version, archs):
         dest = folder / "licenses" / file
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / file, dest)
+    if (folder / "strata-glimmer-sm86").is_file():
+        for name in ("glimmer_protocol.py", "glimmer_serve.py", "glimmer_vision.py"):
+            shutil.copy2(ROOT / "engine/src/glimmer/sm86" / name, folder)
     for sub in ("strata_control", "strata_cli", "serve", "data"):
         shutil.copytree(
             ROOT / "terminal" / sub,

@@ -33,6 +33,8 @@ if(STRATA_BUILD_TESTS)
   endforeach()
   add_executable(glimmer86_layout tests/reference/layout.cpp)
   target_link_libraries(glimmer86_layout PRIVATE glimmer86)
+  add_test(NAME glimmer86_requests COMMAND glimmer86_requests)
+  add_test(NAME glimmer86_layout COMMAND glimmer86_layout)
 endif()
 
 # Optional external headers only. No FlashInfer or CUTLASS sources are vendored.
