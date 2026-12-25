@@ -650,7 +650,7 @@ __global__ void __launch_bounds__(kThreads) mx_gate_up_kernel(const MxArgs a) {
 
 // grid (n_embd / 8, groups): a warp a row of the down for NE entries a pass, against their int8 h -> part
 template <int NE, bool ST>
-__global__ void __launch_bounds__(kThreads) mx_down_kernel(const MxArgs a) {
+__global__ void __launch_bounds__(kThreads, 1) mx_down_kernel(const MxArgs a) {
     __shared__ __align__(16) uint32_t stage[kWarps][32 * kMxBytes / 4];
     __shared__ int es[NE];
     const uint8_t* blob;

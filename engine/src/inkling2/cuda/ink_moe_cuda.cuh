@@ -4557,7 +4557,7 @@ inline void launch_ink_moe_dispatch_only(
     if (info.has_gguf) {
         static const bool verify_iq_on = [] {
             const char* v = std::getenv("STRATA_INK_VERIFY_IQ");
-            return v && std::atoi(v)==1;
+            return v && v[0] == '1' && v[1] == 0;
         }();
         if (verify_iq_on && M <= 8 && ink_has_int8_tc() &&
             verify_iq::launch(st, M, max_act, sec4_base, experts, info, x_f32, ws)) {

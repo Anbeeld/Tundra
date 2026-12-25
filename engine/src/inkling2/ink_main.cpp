@@ -1354,10 +1354,10 @@ int main(int argc, char** argv) {
         ink2::gguf_detail::keep_q8_0_dense() = !(q8e && q8e[0] == '0');
     }
     // Compacting a non-Q8 trunk changes arithmetic. CUDA only does this on explicit request.
-    if (!cfg.force_cpu && cfg.bopts.gpus == 1 && cfg.bopts.layer_split.empty() && ink2::ink_cuda_compact_trunk_supported(cfg.bopts.gpu_index)) {
-        const char* compact = std::getenv("STRATA_INK_GGUF_COMPACT");
-        ink2::gguf_detail::compact_trunk_allowed() = compact && std::strcmp(compact, "1") == 0;
-    }
+    const char* compact = std::getenv("STRATA_INK_GGUF_COMPACT");
+    ink2::gguf_detail::compact_trunk_allowed() =
+        compact && std::strcmp(compact, "1") == 0 && !cfg.force_cpu && cfg.bopts.gpus == 1 &&
+        cfg.bopts.layer_split.empty() && ink2::ink_cuda_compact_trunk_supported(cfg.bopts.gpu_index);
 #endif
 #if defined(INKLING_ENABLE_HIP) && !defined(INKLING_ENABLE_CUDA)
     // One HIP GPU: a GSQ-RCO file may compact its trunk (Q8_ROW unembed, embedding in pinned host RAM; the loader decides per file, STRATA_INK_GGUF_COMPACT=0 / 1 overrides)

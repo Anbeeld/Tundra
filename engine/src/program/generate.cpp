@@ -18209,7 +18209,7 @@ int main(int argc, char** argv) {
                 else {
                     sp.on_taps = [&](const float* taps, int64_t rows, int64_t pos0, std::string& e) -> bool {
                         df2_tap_dump(taps, rows, pos0, (int64_t) df2.tap_layers().size() * g.n_embd);
-                        const auto skip = std::max<int64_t>(0, rows - 2047);
+                        const auto skip = df2_all_taps() ? std::max<int64_t>(0, rows - 2047) : 0;
                         return df2.context(taps + skip * df2.tap_layers().size() * g.n_embd, rows - skip, pos0 + skip, e);
                     };
                     if (df2.sparse_kv_enabled()) {
@@ -29595,7 +29595,7 @@ int main(int argc, char** argv) {
                         sp.on_taps = [&](const float* taps, int64_t rows, int64_t pos0, std::string& e) -> bool {
                             df2_tap_dump(taps, rows, pos0, (int64_t) df2.tap_layers().size() * g.n_embd);
                             r97_tdump.write_ctx_taps(taps, rows, pos0, 1);
-                            const auto skip = std::max<int64_t>(0, rows - 2047);
+                            const auto skip = df2_all_taps() ? std::max<int64_t>(0, rows - 2047) : 0;
                             return df2.context(taps + skip * df2.tap_layers().size() * g.n_embd, rows - skip, pos0 + skip, e);
                         };
                         if (df2.sparse_kv_enabled()) {
@@ -36921,7 +36921,7 @@ int main(int argc, char** argv) {
             prefill.set_taps(df2.tap_layers(), df2_all_taps() ? 0 : std::max<int64_t>(0, n_prompt - 2047), df2_tap_capacity(), o.draft_tap_block);
             prefill.on_taps = [&](const float* taps, int64_t rows, int64_t pos0, std::string& e) -> bool {
                 df2_tap_dump(taps, rows, pos0, (int64_t) df2.tap_layers().size() * g.n_embd);
-                const auto skip = std::max<int64_t>(0, rows - 2047);
+                const auto skip = df2_all_taps() ? std::max<int64_t>(0, rows - 2047) : 0;
                 return df2.context(taps + skip * df2.tap_layers().size() * g.n_embd, rows - skip, pos0 + skip, e);
             };
         }
