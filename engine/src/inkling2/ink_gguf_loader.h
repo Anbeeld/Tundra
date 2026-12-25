@@ -52,9 +52,9 @@ inline bool& compact_trunk_allowed() {
     return v;
 }
 
-// A GGUF file whose routed experts use the GSQ-RCO types (IQ1_S, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_S gate/up, Q2_0 down): about 9.5 GB of experts, which only fit
+// A GGUF file whose routed experts use the GSQ-RCO types (IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_S gate/up, Q2_0 down): about 9.5 GB of experts, which only fit
 // a 12 GB card when the trunk is compact (host embedding, Q8_0 attention, Q8_ROW unembed) instead of 3.9 GB of BF16.
-inline bool type_is_rco_only(uint32_t t) noexcept { return t == 16 || t == 17 || t == 19 || t == 21 || t == 22 || t == 42; }
+inline bool type_is_rco_only(uint32_t t) noexcept { return t == 16 || t == 17 || t == 19 || t == 29 || t == 21 || t == 22 || t == 42; }
 
 // ggml's Q8_0 row quantiser: per 32 values d = amax / 127 (stored fp16), q = round(x / d). out = cols / 32 blocks of 34 bytes.
 inline void quantize_row_q8_0_bytes(const float* x, uint8_t* out, int64_t cols) {

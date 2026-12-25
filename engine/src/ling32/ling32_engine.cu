@@ -1,5 +1,6 @@
 // src/ling32/ling32_engine.cu - see ling32_engine.hpp
 #include "ling32_engine.hpp"
+#include "ling32_checkpoint.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -106,6 +107,7 @@ struct Ling32Engine::StageCtx {
     float* fa[2] = {nullptr, nullptr};          // float-activation slots (FWHT output when not Q8)
     // state
     std::vector<float*> S, hist;                // per layer (null for MLA layers), views into the pools
+    CheckpointShape saved{};
     float *S_pool = nullptr, *hist_pool = nullptr, *S_ck = nullptr, *hist_ck = nullptr;
     size_t S_sz = 0, hist_sz = 0;
     int n_kda = 0;
@@ -1261,6 +1263,7 @@ struct Ling32Engine::StageCtx {
 
 // The stages of one engine, in layer order.  One stage (all layers on `opt.device`) today; the entry points below loop over the list.
 struct Ling32Engine::Impl {
+    int saved_delta = 0;
     std::vector<std::unique_ptr<StageCtx>> stages;
     StageCtx& stage_of(int il) {
         for (auto& s : stages)
@@ -1333,7 +1336,7 @@ bool Ling32Engine::init(GpuModel& model, const EngineOptions& o, std::string& er
         for (auto& sp : p_->stages) { gpu::w2_reserve(sp->st); gpu::w2_reserve(sp->st2); }   // the WMMA paths split the activations in scratch memory; a graph capture must not allocate it
 #endif
     cap_.assign(model.cfg.n_layers, LayerCapture{});
-    pos_ = ckpt_pos_ = 0;
+    pos_ = 0; ckpt_pos_ = -1;
     return true;
 }
 
@@ -1367,11 +1370,11 @@ void Ling32Engine::fake_context(int n) {
             gpu::DeviceGuard dg(sp->device);
             sp->zero_cache();
         }
-    pos_ = ckpt_pos_ = n;
+    pos_ = n; ckpt_pos_ = -1;
 }
 
 void Ling32Engine::reset() {
-    pos_ = ckpt_pos_ = 0;
+    pos_ = 0; ckpt_pos_ = -1;
     rope_delta_ = 0;
     if (p_)
         for (auto& sp : p_->stages) {
@@ -1553,18 +1556,28 @@ std::string Ling32Engine::profile_report(bool reset) {
 }
 
 void Ling32Engine::checkpoint() {
+    ckpt_pos_ = -1;
+    if (!p_ || pos_ < 0 || pos_ > opt.max_ctx) return;
+    size_t left = size_t(2) << 30;
     for (auto& sp : p_->stages) {
-        StageCtx& I = *sp;
-        gpu::DeviceGuard dg(I.device);
-        if (!I.S_ck) {
-            cudaMalloc(reinterpret_cast<void**>(&I.S_ck), I.S_sz * I.n_kda * sizeof(float));
-            cudaMalloc(reinterpret_cast<void**>(&I.hist_ck), I.hist_sz * I.n_kda * sizeof(float));
-        }
-        cudaMemcpyAsync(I.S_ck, I.S_pool, I.S_sz * I.n_kda * sizeof(float), cudaMemcpyDeviceToDevice, I.st);
-        cudaMemcpyAsync(I.hist_ck, I.hist_pool, I.hist_sz * I.n_kda * sizeof(float), cudaMemcpyDeviceToDevice, I.st);
-        cudaStreamSynchronize(I.st);
+        auto& I = *sp;
+        auto shape = CheckpointShape{m_, opt.max_ctx, int(opt.latent), I.device, I.layer_first, I.layer_last, int(I.n_kda), I.S_sz, I.hist_sz};
+        if (!shape.consume(left) || (I.S_ck && !I.saved.matches(shape))) return;
     }
-    ckpt_pos_ = pos_;
+    for (auto& sp : p_->stages) {
+        auto& I = *sp;
+        I.saved = CheckpointShape{m_, opt.max_ctx, int(opt.latent), I.device, I.layer_first, I.layer_last, int(I.n_kda), I.S_sz, I.hist_sz};
+        if (!I.n_kda) continue;
+        gpu::DeviceGuard dg(I.device);
+        const size_t a=I.S_sz*I.n_kda*sizeof(float), b=I.hist_sz*I.n_kda*sizeof(float);
+        if (!I.S_ck && cudaMalloc(reinterpret_cast<void**>(&I.S_ck), a)!=cudaSuccess) return;
+        if (!I.hist_ck && cudaMalloc(reinterpret_cast<void**>(&I.hist_ck), b)!=cudaSuccess) return;
+        if (cudaMemcpyAsync(I.S_ck,I.S_pool,a,cudaMemcpyDeviceToDevice,I.st)!=cudaSuccess ||
+            cudaMemcpyAsync(I.hist_ck,I.hist_pool,b,cudaMemcpyDeviceToDevice,I.st)!=cudaSuccess ||
+            cudaStreamSynchronize(I.st)!=cudaSuccess) return;
+    }
+    p_->saved_delta=rope_delta_;
+    ckpt_pos_=pos_;
 }
 
 // ================================================================================================ speculative decoding (MTP drafting)
@@ -2034,15 +2047,28 @@ std::string Ling32Engine::mtp_controller_report() const {
 }
 
 void Ling32Engine::restore() {
+    if (!p_ || ckpt_pos_<0 || ckpt_pos_>pos_ || ckpt_pos_>opt.max_ctx) { reset(); return; }
+    // Check every stage before overwriting the first one.
     for (auto& sp : p_->stages) {
-        StageCtx& I = *sp;
-        if (!I.S_ck) return;
-        gpu::DeviceGuard dg(I.device);
-        cudaMemcpyAsync(I.S_pool, I.S_ck, I.S_sz * I.n_kda * sizeof(float), cudaMemcpyDeviceToDevice, I.st);
-        cudaMemcpyAsync(I.hist_pool, I.hist_ck, I.hist_sz * I.n_kda * sizeof(float), cudaMemcpyDeviceToDevice, I.st);
-        cudaStreamSynchronize(I.st);
+        auto& I=*sp;
+        if (!I.saved.matches(CheckpointShape{m_, opt.max_ctx, int(opt.latent), I.device, I.layer_first, I.layer_last, int(I.n_kda), I.S_sz, I.hist_sz}) || (I.n_kda && (!I.S_ck || !I.hist_ck))) {
+            reset();
+            return;
+        }
     }
-    pos_ = ckpt_pos_;
+    for (auto& sp : p_->stages) {
+        auto& I=*sp;
+        if (!I.n_kda) continue;
+        gpu::DeviceGuard dg(I.device);
+        if (cudaMemcpyAsync(I.S_pool,I.S_ck,I.S_sz*I.n_kda*sizeof(float),cudaMemcpyDeviceToDevice,I.st)!=cudaSuccess ||
+            cudaMemcpyAsync(I.hist_pool,I.hist_ck,I.hist_sz*I.n_kda*sizeof(float),cudaMemcpyDeviceToDevice,I.st)!=cudaSuccess ||
+            cudaStreamSynchronize(I.st)!=cudaSuccess) {
+            reset();
+            return;
+        }
+    }
+    rope_delta_=p_->saved_delta;
+    pos_=ckpt_pos_;
 }
 
 }  // namespace strata::ling32

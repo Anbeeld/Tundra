@@ -27,6 +27,7 @@ inline bool dormant_dspark_allowed() {
 }
 
 struct BackendOpts {
+    std::string control_bank;
     int max_ctx = 131072;    // 128K on every card (owner, 2026-12-02); the plan lowers it with a line when the card cannot hold it
     int parallel = 1;            // 1..64 concurrent slots
     int chunk = 512;             // prompt tokens per step; the CUDA backend picks a larger one by itself while chunk_auto (see strata/core/ink_chunk.hpp)
@@ -104,6 +105,8 @@ public:
     // Slot lifecycle (0 <= slot < opts.parallel)
     virtual bool alloc_slot(int slot, int max_ctx, KvDtype kv_dtype, std::string& err) = 0;
     virtual void free_slot(int slot) = 0;
+    virtual uint64_t control_digest() const { return 0; }
+    virtual void control_slot(int, bool) {}
     virtual void reset_slot(int slot) = 0;
     // Speculative rollback: restore KV + ShortConv state to `keep_len` (requires snapshot taken before verify!)
     virtual void snapshot_slot(int slot) = 0;

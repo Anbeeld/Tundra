@@ -10137,6 +10137,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 const int64_t nl = half == 0 ? l : l + 1;
 #endif
                 const bool steered = half == 1 && strata::kernels::cvec().covers(l);
+                if (steered) strata::kernels::cvec_pre_moe(m.bo, l, T, m.cs);
 #ifdef STRATA_WITH_LOOP
                 const bool loop_mat = half == 1 && loop_on && stp.materialize_after;
 #endif
@@ -12956,6 +12957,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                     }
                 } else if (l > LB) {   // (a later stage's first layer: the stage before wrote layer LB - 1)
                     // the previous layer's experts: the hyper-connection write of its FFN half
+                    strata::kernels::cvec_pre_moe(acc, l - 1, T, cs);
                     gr_write(m.R, acc, m.inj, HC, T, cs);
                     if (strata::kernels::cvec().covers(l - 1))
                         strata::kernels::cvec_apply(m.R, l - 1, T, D, nullptr, 0, nullptr, 0, false, cs);

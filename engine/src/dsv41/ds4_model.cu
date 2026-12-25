@@ -16,6 +16,7 @@
 #include "ds4_ring_link.hpp"
 #include "ds4_launch.h"   // strata_ds4_launch: <<<>>> on CUDA and HIP, a dispatch on Metal
 #include "ds4_model.hpp"
+#include "ds4_flow_limits.hpp"
 #include "ds4_pick_rule.hpp"
 #include "ds4_experts_rule.hpp"
 #include "ds4_engram_io.hpp"
@@ -4284,13 +4285,13 @@ struct Model::Impl {
             off += align256(n * sizeof(T));
         };
         const size_t Z = (size_t) C, D = (size_t) g.dim, H = (size_t) g.hc, HD = (size_t) g.hd, A = (size_t) c.A,
-                     AI = (size_t) c.AI, ss = (size_t) o.max_context + 64, HQ = (size_t) c.HQ, OG = (size_t) c.OG,
+                     AI = (size_t) c.AI, aim = size_index_by_run() ? 128 : AI, ss = (size_t) o.max_context + 64, HQ = (size_t) c.HQ, OG = (size_t) c.OG,
                      FF = (size_t) c.FF, ES = 256, cols = (size_t) (pk.eg_ngram - 1) * pk.eg_heads,
                      ehd = (size_t) pk.eg_hd;
         if (part & 1) {
             put(c.q, A * HQ), put(c.o, A * HQ), put(c.o16, A * HQ), put(c.oa, A * OG * g.o_lora);
-            put(c.oa16, A * OG * g.o_lora), put(c.iq, AI * g.ix_heads * g.ix_hd), put(c.scores, AI * ss);
-            put(c.bm, AI * bm_stride()), put(c.bounds, 2048), put(c.w16, c.w16_elems);
+            put(c.oa16, A * OG * g.o_lora), put(c.iq, aim * g.ix_heads * g.ix_hd), put(c.scores, AI * ss);
+            put(c.bm, aim * bm_stride()), put(c.bounds, 2048), put(c.w16, c.w16_elems);
             if (c.has_eg) put(c.eg_x, ES * cols * ehd), put(c.eg_x16, ES * cols * ehd), put(c.eg_kv, ES * (H + 1) * D);
         }
         if (part & 2) {
@@ -4993,7 +4994,11 @@ struct Model::Impl {
                 }
             }
         }
-        if (in_ram && ram_pinned && store_blob == nullptr) {   // (DMA'd from where it lies)
+        static const bool copy_dma = env_tri("DS4_FLOW_COPY_DMA") == 1;
+        // Partial registration (PCIe lane) is usable only for a whole contiguous host slot.
+        const bool slot_dma = copy_dma && in_ram && !store_blob && copy_mode && ln_zc &&
+                              size_t(l.ram[e]) < zc_slot.size() && zc_slot[l.ram[e]];
+        if (in_ram && !store_blob && (copy_mode ? contiguous_copy_dma(ram_pinned, slot_dma, NH, l.nm) : ram_pinned)) {   // (DMA'd from where it lies)
             const uint8_t* p = copy_mode ? ram_part[(size_t) l.ram[(size_t) e]][0]
                                          : ram_slots[(size_t) l.ram[(size_t) e]];
             for (int r = 0; r < 3; ++r)
@@ -6619,9 +6624,17 @@ struct Model::Impl {
                 const bool ro = std::getenv("DS4_COPY_PIN_RO") != nullptr && std::atoi(std::getenv("DS4_COPY_PIN_RO")) != 0;
                 const double tr = now_ms();
                 bool ok = true;
-                for (size_t i = 0; i < ram_chunks.size() && ok; ++i)
-                    ok = cudaHostRegister(ram_chunks[i], ram_chunk_bytes[i],
+                size_t registered = 0;
+                while (registered < ram_chunks.size()) {
+                    ok = cudaHostRegister(ram_chunks[registered], ram_chunk_bytes[registered],
                                           ro ? cudaHostRegisterReadOnly : cudaHostRegisterPortable) == cudaSuccess;
+                    if (!ok) {
+                        cudaGetLastError();
+                        while (registered) cudaHostUnregister(ram_chunks[--registered]);
+                        break;
+                    }
+                    ++registered;
+                }
                 if (ok) {
                     ram_pinned = true;
                     std::fprintf(stderr, "ds4: the copied experts pinned in %.1f s (%s): the prompt path DMAs them in place\n",
@@ -12319,8 +12332,12 @@ struct Model::Impl {
                     if (!gemm_f16w(c, l.i_wproj, g.ix_heads, D, c.x16, D, T,
                                    1.0f / std::sqrt((float) g.ix_hd) / std::sqrt((float) g.ix_heads), c.iw, 64, err))
                         return false;
-                    for (int a0 = 0; a0 < T; a0 += c.AI) {
-                        const int na = std::min(c.AI, T - a0);
+                    const auto slab = size_index_by_run()
+                        ? index_slab(c.AI, ss, (p0 + (long long)T) / R + 1,
+                                     l.uses_cand ? (long long)g.cand_topk * g.cand_blk : 0)
+                        : IndexSlab{c.AI, ss};
+                    for (int a0 = 0; a0 < T; a0 += slab.rows) {
+                        const int na = std::min(slab.rows, T - a0);
                         const int64_t pa = p0 + a0;
                         if (!gemm(d, c, l.i_wq_b, c.qr16 + (size_t) a0 * g.q_lora, g.q_lora, na, c.iq,
                                   g.ix_heads * g.ix_hd, 0.0f, err))
@@ -12348,20 +12365,20 @@ struct Model::Impl {
                             Rows cl = lim;
                             cl.gen = 2;
                             index_score(c.iq, iw, ks.ik[(size_t) l.dev], g.ix_heads, g.ix_hd, na, g.cand_topk * g.cand_blk,
-                                        cd, (int) cand_stride(), g.cand_blk, cl, c.scores, ss, s);
+                                        cd, (int) cand_stride(), g.cand_blk, cl, c.scores, slab.stride, s);
                             Rows tr = lim;
                             tr.gen = 3;
-                            topk(c.scores, ss, na, tr, cd, (int) cand_stride(), g.cand_blk, tk, (int) topk_stride(), s);
+                            topk(c.scores, slab.stride, na, tr, cd, (int) cand_stride(), g.cand_blk, tk, (int) topk_stride(), s);
                         } else {
                             index_score(c.iq, iw, ks.ik[(size_t) l.dev], g.ix_heads, g.ix_hd, na, nlast, nullptr, 0, 1,
-                                        lim, c.scores, ss, s);
+                                        lim, c.scores, slab.stride, s);
                             if (l.cand_src) {
                                 Rows cr = lim;
                                 cr.kcap = g.cand_topk;
-                                cand_blocks(c.scores, ss, na, cr, g.cand_blk, c.bm, (long long) bm_stride(), cd,
+                                cand_blocks(c.scores, slab.stride, na, cr, g.cand_blk, c.bm, (long long) bm_stride(), cd,
                                             (int) cand_stride(), s);
                             }
-                            topk(c.scores, ss, na, lim, nullptr, 0, 1, tk, (int) topk_stride(), s);
+                            topk(c.scores, slab.stride, na, lim, nullptr, 0, 1, tk, (int) topk_stride(), s);
                         }
                     }
                 }

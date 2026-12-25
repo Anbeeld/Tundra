@@ -695,6 +695,8 @@ void test_v4_single_slot_graph_reuse_policy() {
 
     // 3. SingleSlotGraphKey collapses all B slots to 1 key per (S, hbase, ar_off)
     const auto k_t1_ar0 = bds::make_single_slot_graph_key(1, 0, false);
+    const auto bank = bds::make_single_slot_graph_key(1, 0, false, 1ULL << 50);
+    CHECK(k_t1_ar0 != bank && k_t1_ar0 < bank && !(bank < k_t1_ar0));
     const auto k_t1_ar1 = bds::make_single_slot_graph_key(1, 0, true);
     const auto k_t1_hb2 = bds::make_single_slot_graph_key(1, 2, false);
     const auto k_t4_ar0 = bds::make_single_slot_graph_key(4, 0, false);

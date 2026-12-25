@@ -509,7 +509,11 @@ struct ExpertStore::Impl {
         if (cudaGetDeviceProperties(&prop, so.device) == cudaSuccess && !prop.unifiedAddressing) { err = "tier store: the device has no unified addressing (zero-copy reads need it)"; return false; }
 #endif
         const double t0 = now_s();
+#if defined(__linux__) && !defined(STRATA_USE_SYCL)
+        if (!df.open_exact(f.path(), err)) return false;
+#else
         if (!df.open(f.path(), err)) return false;
+#endif
         if (!cu(cudaStreamCreateWithFlags(&pf, cudaStreamNonBlocking), "stream", err)) return false;
         // memory
         l32::trace("tier store: start; cudaMalloc hot prefix %.2f GiB", vp / 1073741824.0);
@@ -957,7 +961,7 @@ struct ExpertStore::Impl {
             if (!df.submit(sec4_off + off, tmp, static_cast<uint32_t>(bytes), 7, err)) { ok = false; break; }
             int n = 0;
             while (n == 0) { n = df.wait(cs, 1, 10000); if (n == 1 && cs[0].tag == platform::DirectFile::WAKE_TAG) n = 0; }
-            if (!cs[0].ok) { err = "tier store: verify read failed"; ok = false; break; }
+            if (!cs[0].ok || cs[0].bytes != bytes) { err = "tier store: verify read failed"; ok = false; break; }
             if (in_v) cudaMemcpy(dev.data(), vram + off, bytes, cudaMemcpyDeviceToHost);
             const uint8_t* got = in_v ? dev.data() : host + (off - vp);
             if (std::memcmp(got, tmp, bytes) != 0) { err = "tier store: slab " + std::to_string(gi) + " differs from the file after the fill (" + (in_v ? "card" : "RAM") + ")"; ok = false; }

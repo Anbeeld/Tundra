@@ -357,6 +357,17 @@ public:
     // Greedy only, no drafts (MTP) in a batch window.  `init_slots` once after `init` (S <= max_t); a layer
     // split's stages each get their own sessions, and run_slots/commit_slots continue into the next stage.
     bool init_slots(const std::vector<SessionState*>& slots, std::string& err);
+    // Bind the next physical window, including repeated slots, on this stage only.
+    template<class Slots>
+    void bind_control_rows(const Slots& slots, const int* rows, int n) {
+        control_count_ = 0;
+        if (!control_rows_ || n < 1 || n > strata::kernels::kWindowMaxT) return;
+        for (int i = 0; i < n; ++i) {
+            if (size_t(rows[i]) >= slots.size()) return;
+            control_mask_[i] = int(slots[size_t(rows[i])].cvec);
+        }
+        control_count_ = n;
+    }
     int n_slots() const { return (int) slots_.size(); }
     /// One batch window over slots [0, S): tokens[s] at positions pos[s]; out[s] = the greedy pick after it.
     bool run_slots(int S, const int32_t* tokens, const int64_t* pos, PoolMultiFn pool, void* user, int32_t* out,
@@ -673,12 +684,20 @@ private:
     bool record_commit_batch_graph(const int* rows, int S, int hbase, cudaGraph_t& graph, std::string& err);
     bool capture_batch_single_slot(const int* rows, int S, int hbase, std::string& err);
     bool capture_commit_batch_single_slot(const int* rows, int S, int hbase, std::string& err);
+    int* control_rows_ = nullptr;  // stable graph input, one allocation per verifier
+    int control_mask_[strata::kernels::kWindowMaxT] = {};
+    int control_count_ = 0;
+    uint64_t control_profile_ = 0;  // immutable for all graphs owned by this verifier
     uint64_t bm_tick_ = 0;
     size_t batch_graph_limit_ = 0;         ///< 0: keep every captured batch graph (0.1.39); N: LRU-evict beyond N layouts
     int last_rows_[strata::kernels::kWindowMaxT] = {};                ///< the slots of the last batch window's rows
     std::vector<int> bkey(const int* rows, int S, int hbase) const {   // #871: the doorbell variant has its own graphs
         std::vector<int> k = batch_key(rows, S, hbase);
         k.push_back(ar_off_ ? 1 : 0);
+        if (control_profile_) {
+            k.push_back(int(control_profile_ >> 32));
+            k.push_back(int(uint32_t(control_profile_)));
+        }
         strata::core::append_layer_ar_bkey(k, layer_ar_);
         return k;
     }
@@ -686,6 +705,10 @@ private:
     std::vector<int> bkey_deferred(const int* rows, int S, int hbase) const {
         std::vector<int> k = batch_key(rows, S, hbase);
         k.push_back(ar_off_ ? 1 : 0);
+        if (control_profile_) {
+            k.push_back(int(control_profile_ >> 32));
+            k.push_back(int(uint32_t(control_profile_)));
+        }
         return k;
     }
     static std::vector<int> batch_key(const int* rows, int S, int hbase) {

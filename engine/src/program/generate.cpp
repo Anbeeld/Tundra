@@ -222,6 +222,7 @@ using DraftReady = DraftControl::Readiness;
 #endif
 #include "strata/program/pipe_probe.hpp"
 #include "strata/kernels/cvec.hpp"
+#include "strata/program/control_bank.hpp"
 #ifdef STRATA_WITH_LOOP
 #include "strata/kernels/loop_adapter.hpp"
 #include "../../../downstream/looped/identity.hpp"
@@ -1534,6 +1535,7 @@ struct Options {
     /// `experimental-speed-projection` profile passes `--control-vector-scaled FILE:1.0 --control-vector-layer-range
     /// 4 44 --cvec-mode project --cvec-dir per-layer`.  None by default; --serve switches a loaded one per request.
     std::vector<std::pair<std::string, float>> cvec_files;
+    std::string control_bank;
     int cvec_first = -1, cvec_last = -1;   ///< llama.cpp's defaults: 1 .. the last layer
     int cvec_mode = 1;                     ///< 0 = project, 1 = add (llama.cpp's default)
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere
@@ -4826,6 +4828,7 @@ int main(int argc, char** argv) {
         }
         else if (a == "--draft-conf") { o.draft_conf = std::clamp(std::atof(next("--draft-conf")), 0.0, 1.0); o.draft_conf_set = true; }
         else if (a == "--draft-cap") o.draft_cap = std::max(0, std::atoi(next("--draft-cap")));
+        else if (a == "--control-bank") o.control_bank=next("--control-bank");
         else if (a == "--control-vector") o.cvec_files.push_back({next("--control-vector"), 1.0f});
         else if (a == "--control-vector-scaled") {
             // FILE:SCALE, comma-separated; the LAST colon splits, so a Windows path (C:\...) keeps its drive
@@ -7412,13 +7415,7 @@ int main(int argc, char** argv) {
     // before session_init: every graph captured from here on has the vector's kernels where it applies
     std::string cvec_summary = "0";
     uint64_t cvec_digest = 0;   // a session file is bound to the loaded vector (0: none)
-    if (!o.cvec_files.empty()) {
-        std::string ce;
-        if (!load_control_vectors(o, g, cvec_summary, cvec_digest, ce)) {
-            std::fprintf(stderr, "strata generate: control vector: %s\n", ce.c_str());
-            return 2;
-        }
-    }
+    if (!strata::program::configure_control(o, g, cvec_summary, cvec_digest, load_control_vectors)) return 2;
     if (o.max_context < (int64_t) o.tokens.size() + o.max_new) {
         std::fprintf(stderr, "strata generate: --max-context %lld cannot hold %zu prompt + %lld new tokens\n",
                      (long long) o.max_context, o.tokens.size(), (long long) o.max_new);
@@ -18902,7 +18899,7 @@ int main(int argc, char** argv) {
         // superseded) is eligible for re-persistence instead of being permanently suppressed.
         std::unordered_map<uint64_t, uint64_t> spill_done;
         std::unordered_set<uint64_t> spill_failed;
-        auto spill_key_of = [](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, bool cvec,
+        auto spill_key_of = [cvec_digest](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, bool cvec,
                                uint64_t loop_key) -> uint64_t {
             uint64_t h = 1469598103934665603ull;
             auto mix = [&](uint64_t v) { h ^= v; h *= 1099511628211ull; };
@@ -18911,6 +18908,7 @@ int main(int argc, char** argv) {
             for (const ImgKey& k : imgs) { mix((uint64_t) k.start); mix(k.hash); }
             mix((uint64_t) imgs.size());
             mix(cvec ? 1ull : 0ull);
+            if (cvec_digest) mix(cvec_digest);
             mix(loop_key);
             return h;
         };
@@ -24701,6 +24699,7 @@ int main(int argc, char** argv) {
                 return false;
             }
             if (adapt_zero_stall && !ajob && !pending.empty()) apply_pending(false);
+            ver.bind_control_rows(bs, rows, S);
             if (!ver.run_slot_rows(rows, S, tok, pos, win_pool_fn, win_pool_user, outb, err) || drive.d.failed) {
                 if (!drive.d.failed && strata::core::shared_kv_is_pool_oom_error(err) &&
                     cudaPeekAtLastError() == cudaSuccess && skv_retries < (int) bs.size() + 4 &&
@@ -26636,6 +26635,7 @@ int main(int argc, char** argv) {
                         return false;
                     }
                 }
+                stage_verifier(k).bind_control_rows(bs, G.rows, G.S);
                 if (!(pmtp ? stage_verifier(k).batch_launch_rows(G.rows, G.S, G.hbase, G.tok, G.pos, err)
                            : G.compact ? stage_verifier(k).batch_launch_selected(G.rows, G.S, G.hbase, G.tok, G.pos, err)
                                        : stage_verifier(k).batch_launch(pick * GS, G.S, G.tok, G.pos, err))) {

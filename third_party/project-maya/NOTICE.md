@@ -14,3 +14,5 @@ The accompanying [LICENSE](LICENSE) is the unmodified root MIT text at
 16fe937b778e9bc738459ed70fff1044a1d58ba7. This notice describes only
 the MIT components. It does not grant rights to other model engines.
 Distribute both files with the corresponding source and binary packages.
+
+Portions of Strata's DeepSeek implementation derive from mw00/project-maya v1.1.17 and later changes. See docs/AMPERE_HARVEST_ATTRIBUTION.md for the file inventory and additional sources.

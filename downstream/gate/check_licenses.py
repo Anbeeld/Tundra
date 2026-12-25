@@ -16,7 +16,7 @@ BASELINE = ROOT / "downstream/gates/upstream-0243-license-baseline.json"
 BASELINE_SHA256 = "11d652660966558c49f97b6eb6bec661c7abbecf459750e8268a17a80a02c640"
 # Immutable object from the prior fork, outside the Strata base.
 ARCHIVED_MARKER = "d5ab53cf4b2fec85f64b3d61137aa788e6e2e9ca"
-NOTICE_SHA256 = "5a6dfd2cd4f49d040c4f3df91ae574775459d9165b6bf7af5ca746afd861f16d"
+NOTICE_SHA256 = "89f47613211d98fb927a267b147ac12bc71712f250dde14eb5f1c8aa34449f01"
 MAYA = "third_party/project-maya/"
 DIGEST = "574cffb7c57769a9271043ac0c2b07c5e7e7621cfb81081b901d8981e791d121"
 SOURCE = {".py", ".cpp", ".cc", ".c", ".cu", ".cuh", ".h", ".hpp", ".hh", ".hip", ".mm", ".metal", ".rs", ".js", ".tsx", ".ts", ".sh", ".cmake", ".inl", ".inc", ".mjs", ".go", ".swift"}

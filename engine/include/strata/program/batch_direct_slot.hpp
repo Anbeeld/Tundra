@@ -342,20 +342,22 @@ struct SingleSlotGraphKey {
     int rows = 0;
     int hbase = 0;
     int ar_off = 0;
+    uint64_t control_profile = 0;
 
     bool operator==(const SingleSlotGraphKey& o) const noexcept {
-        return rows == o.rows && hbase == o.hbase && ar_off == o.ar_off;
+        return rows == o.rows && hbase == o.hbase && ar_off == o.ar_off && control_profile == o.control_profile;
     }
     bool operator!=(const SingleSlotGraphKey& o) const noexcept { return !(*this == o); }
     bool operator<(const SingleSlotGraphKey& o) const noexcept {
         if (rows != o.rows) return rows < o.rows;
         if (hbase != o.hbase) return hbase < o.hbase;
-        return ar_off < o.ar_off;
+        if (ar_off != o.ar_off) return ar_off < o.ar_off;
+        return control_profile < o.control_profile;
     }
 };
 
-inline SingleSlotGraphKey make_single_slot_graph_key(int S, int hbase, bool ar_off) noexcept {
-    return SingleSlotGraphKey{S, hbase, ar_off ? 1 : 0};
+inline SingleSlotGraphKey make_single_slot_graph_key(int S, int hbase, bool ar_off, uint64_t profile = 0) noexcept {
+    return SingleSlotGraphKey{S, hbase, ar_off ? 1 : 0, profile};
 }
 
 enum class SingleSlotGraphAction : int {
