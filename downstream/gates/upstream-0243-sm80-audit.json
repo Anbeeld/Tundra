@@ -1,0 +1,2630 @@
+{
+  "files": {
+    "engine/src/dsv41/ds4_gguf.cu": {
+      "deps_sha256": "6152cedf402c2fd51b134504f48cbf08e47a6f4a8534486a633228263e6b1259",
+      "entries": {
+        "void strata::ds4::gguf::(anonymous namespace)::mx_down_kernel<16, true>(strata::ds4::gguf::(anonymous namespace)::MxArgs)": [
+          8,
+          8
+        ],
+        "void strata::ds4::gguf::(anonymous namespace)::mx_down_kernel<8, false>(strata::ds4::gguf::(anonymous namespace)::MxArgs)": [
+          8,
+          8
+        ],
+        "void strata::ds4::gguf::(anonymous namespace)::mx_set_kernel<true>(strata::ds4::gguf::(anonymous namespace)::SetK)": [
+          4,
+          4
+        ]
+      }
+    },
+    "engine/src/dsv41/ds4_iq.cu": {
+      "deps_sha256": "e30cf96066146ea5c3e49e219c20d0742367dbddf1592272d5993da26f6d3e87",
+      "entries": {
+        "void strata::ds4::gguf::iq::(anonymous namespace)::down_kernel<10, 16, 2>(strata::ds4::gguf::iq::Args, int)": [
+          12,
+          12
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::down_kernel<11, 16, 2>(strata::ds4::gguf::iq::Args, int)": [
+          8,
+          8
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::down_kernel<12, 8, 2>(strata::ds4::gguf::iq::Args, int)": [
+          12,
+          12
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::down_kernel<17, 16, 2>(strata::ds4::gguf::iq::Args, int)": [
+          8,
+          8
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::down_kernel<21, 8, 2>(strata::ds4::gguf::iq::Args, int)": [
+          4,
+          4
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::down_kernel<22, 16, 2>(strata::ds4::gguf::iq::Args, int)": [
+          6,
+          4
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::down_kernel<23, 16, 2>(strata::ds4::gguf::iq::Args, int)": [
+          12,
+          12
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::down_kernel<29, 16, 2>(strata::ds4::gguf::iq::Args, int)": [
+          14,
+          12
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::gate_up_kernel<16, 8, 1>(strata::ds4::gguf::iq::Args, int)": [
+          8,
+          8
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::gate_up_kernel<41, 16, 1>(strata::ds4::gguf::iq::Args, int)": [
+          16,
+          24
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::gate_up_kernel<41, 8, 1>(strata::ds4::gguf::iq::Args, int)": [
+          8,
+          8
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::mv_q5k_kernel<1>(strata::ds4::gguf::iq::(anonymous namespace)::Jobs)": [
+          8,
+          4
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::mv_q5k_kernel<4>(strata::ds4::gguf::iq::(anonymous namespace)::Jobs)": [
+          4,
+          2
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::set_kernel<11, true, 16>(strata::ds4::gguf::iq::SetArgs)": [
+          4,
+          4
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::set_kernel<16, true, 16>(strata::ds4::gguf::iq::SetArgs)": [
+          4,
+          4
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::set_kernel<18, true, 16>(strata::ds4::gguf::iq::SetArgs)": [
+          4,
+          4
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::set_kernel<19, true, 64>(strata::ds4::gguf::iq::SetArgs)": [
+          8,
+          8
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::set_kernel<21, true, 16>(strata::ds4::gguf::iq::SetArgs)": [
+          4,
+          4
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::set_kernel<22, true, 16>(strata::ds4::gguf::iq::SetArgs)": [
+          4,
+          4
+        ],
+        "void strata::ds4::gguf::iq::(anonymous namespace)::set_kernel<29, true, 64>(strata::ds4::gguf::iq::SetArgs)": [
+          8,
+          8
+        ]
+      }
+    },
+    "engine/src/dsv41/ds4_kernels.cu": {
+      "deps_sha256": "96f8951bd8e34c2631a3ef2fba06203959259335fcc034221e66ff790713e259",
+      "entries": {
+        "strata::ds4::(anonymous namespace)::ar_rs16_kernel(float*, int, float*, float*, unsigned long, unsigned int*, int, int, int, int, unsigned int)": [
+          4,
+          12
+        ],
+        "void strata::ds4::(anonymous namespace)::sparse_attn_packed_kernel<8>(float const*, unsigned short const*, unsigned char const*, int const*, int, strata::ds4::AttnRows, float const*, int, float, float*)": [
+          12,
+          12
+        ]
+      }
+    },
+    "engine/src/dsv41/vendor/exl3.cu": {
+      "deps_sha256": "b45419857d94b1429d0a97db1daecff0cdd8ad751666167e763915ff5e9ddffe",
+      "entries": {
+        "void strata::dsv41k::exl3::(anonymous namespace)::tc::gemm_kernel<7, 0>(strata::dsv41k::exl3::(anonymous namespace)::tc::GArgs)": [
+          4,
+          4
+        ],
+        "void strata::dsv41k::exl3::(anonymous namespace)::tc::gemm_kernel<7, 1>(strata::dsv41k::exl3::(anonymous namespace)::tc::GArgs)": [
+          4,
+          4
+        ],
+        "void strata::dsv41k::exl3::(anonymous namespace)::tc::gemm_kernel<7, 2>(strata::dsv41k::exl3::(anonymous namespace)::tc::GArgs)": [
+          4,
+          4
+        ]
+      }
+    },
+    "engine/src/dsv41/vendor/exl3_legacy.cu": {
+      "deps_sha256": "c7ffbe0490e9d53e1e5b116e387e03b3078e4ea51592998c7fbc047935a8ea6e",
+      "entries": {
+        "void strata::dsv41k::exl3::legacy::(anonymous namespace)::mv_n_kernel<3, 2>(strata::dsv41k::exl3::legacy::(anonymous namespace)::KBatch)": [
+          4,
+          4
+        ]
+      }
+    },
+    "engine/src/dsv41/vendor/sampler.cu": {
+      "deps_sha256": "05cab84ca065db98ff9fa986f5a70486aea6a059cc331cb29ff3281f5e3ef4ad",
+      "entries": {
+        "void strata::dsv41k::(anonymous namespace)::sampler_kernel<2>(float const*, int, int, int const*, int, strata::dsv41k::SamplerParams, int*, strata::dsv41k::SpecList*, int const*)": [
+          44,
+          216
+        ]
+      }
+    },
+    "engine/src/glimmer/glimmer_engine.cu": {
+      "deps_sha256": "a77e642522da84716a1e96167662ed63484c993a761f8c06498a3caa778f7659",
+      "entries": {
+        "void strata::glimmer::dp4a_sm61::detail::k_dp4a_prefill_q4k_bk64_v2<128, 64, 8, 4, 2, true>(unsigned char const*, strata::glimmer::dp4a_sm61::detail::Q81Block const*, float*, int, int, int, int, int)": [
+          4,
+          4
+        ],
+        "void strata::glimmer::dp4a_sm61::detail::k_dp4a_prefill_q4k_bk64_v2<64, 64, 4, 4, 2, false>(unsigned char const*, strata::glimmer::dp4a_sm61::detail::Q81Block const*, float*, int, int, int, int, int)": [
+          4,
+          4
+        ],
+        "void strata::glimmer::kernels::k_gqa_flash_tc_prefill_kvq_q8t_async<false>(float const*, unsigned char const*, unsigned char const*, float*, int const*, int, int, int, int, int, int, float)": [
+          44,
+          40
+        ],
+        "void strata::glimmer::kernels::k_gqa_flash_tc_prefill_kvq_q8t_async<true>(float const*, unsigned char const*, unsigned char const*, float*, int const*, int, int, int, int, int, int, float)": [
+          44,
+          40
+        ],
+        "void strata::glimmer::r4::detail::k_r4_ffn_gu_swiglu_q8_1<0, 2>(unsigned char const*, unsigned char const*, strata::glimmer::tc16::Q81Block const*, strata::glimmer::tc16::Q81Block*, int, int, int)": [
+          4,
+          4
+        ],
+        "void strata::glimmer::r4::detail::k_r4_ffn_gu_swiglu_q8_1<1, 2>(unsigned char const*, unsigned char const*, strata::glimmer::tc16::Q81Block const*, strata::glimmer::tc16::Q81Block*, int, int, int)": [
+          4,
+          4
+        ]
+      }
+    },
+    "engine/src/hy4flash_gguf/attention.cu": {
+      "deps_sha256": "843d55885c1868f97fc11d6854cb9d4ef397e4430ff02c1324c0dbc7f3e835ae",
+      "entries": {
+        "void strata::hy4_flash::(anonymous namespace)::mla_attend_group_k<__half, 64, 2>(float const*, float const*, __half const*, strata::hy4_flash::(anonymous namespace)::kv_pe<__half>::type const*, int, int, int, int, int, int, int const*, int const*, int const*, int, float, float*, float*, unsigned int const*, int)": [
+          32,
+          56
+        ],
+        "void strata::hy4_flash::(anonymous namespace)::mla_attend_k<strata::hy4_flash::(anonymous namespace)::KvQ8, 64>(float const*, float const*, strata::hy4_flash::(anonymous namespace)::KvQ8 const*, strata::hy4_flash::(anonymous namespace)::kv_pe<strata::hy4_flash::(anonymous namespace)::KvQ8>::type const*, float const*, int, int, int, int, int, int const*, int const*, int const*, int, float, float*)": [
+          8,
+          16
+        ],
+        "void strata::hy4_flash::(anonymous namespace)::mla_attend_split_k<__half, 64>(float const*, float const*, __half const*, strata::hy4_flash::(anonymous namespace)::kv_pe<__half>::type const*, int, int, int, int, int, int, int const*, int const*, int const*, int, float, float*, float*, unsigned int const*, int)": [
+          16,
+          16
+        ],
+        "void strata::hy4_flash::(anonymous namespace)::mla_attend_split_k<float, 64>(float const*, float const*, float const*, strata::hy4_flash::(anonymous namespace)::kv_pe<float>::type const*, int, int, int, int, int, int, int const*, int const*, int const*, int, float, float*, float*, unsigned int const*, int)": [
+          16,
+          16
+        ]
+      }
+    },
+    "engine/src/hy4flash_gguf/gpu_sampler.cu": {
+      "deps_sha256": "cd74ab382a096148eb69692ed573bd5f0d6b8c72f0fc43c6d0f57b2a7e49facd",
+      "entries": {
+        "void cub::CUB_200700_800_860_NS::DeviceRadixSortDownsweepKernel<cub::CUB_200700_800_860_NS::DeviceRadixSortPolicy<float, int, unsigned int>::Policy900, false, true, float, int, unsigned int, cub::CUB_200700_800_860_NS::detail::identity_decomposer_t>(float const*, float*, int const*, int*, unsigned int*, unsigned int, int, int, cub::CUB_200700_800_860_NS::GridEvenShare<unsigned int>, cub::CUB_200700_800_860_NS::detail::identity_decomposer_t)": [
+          32,
+          32
+        ]
+      }
+    },
+    "engine/src/hy4flash_gguf/own/decode_mv.cu": {
+      "deps_sha256": "95f68810f13d4509e5e2186abd956a777442ba4110a0eaefdc946d09d8cdc89f",
+      "entries": {
+        "void strata::hy4_flash::own::(anonymous namespace)::mv_kernel<11, 8, true, 0, 1>(strata::hy4_flash::own::(anonymous namespace)::DArgs)": [
+          364,
+          424
+        ],
+        "void strata::hy4_flash::own::(anonymous namespace)::mv_kernel<11, 8, true, 1, 1>(strata::hy4_flash::own::(anonymous namespace)::DArgs)": [
+          248,
+          308
+        ],
+        "void strata::hy4_flash::own::(anonymous namespace)::mv_kernel<16, 8, true, 0, 1>(strata::hy4_flash::own::(anonymous namespace)::DArgs)": [
+          228,
+          272
+        ],
+        "void strata::hy4_flash::own::(anonymous namespace)::mv_kernel<16, 8, true, 1, 1>(strata::hy4_flash::own::(anonymous namespace)::DArgs)": [
+          204,
+          244
+        ],
+        "void strata::hy4_flash::own::(anonymous namespace)::mv_kernel<18, 8, true, 0, 1>(strata::hy4_flash::own::(anonymous namespace)::DArgs)": [
+          204,
+          256
+        ],
+        "void strata::hy4_flash::own::(anonymous namespace)::mv_kernel<18, 8, true, 1, 1>(strata::hy4_flash::own::(anonymous namespace)::DArgs)": [
+          204,
+          256
+        ],
+        "void strata::hy4_flash::own::(anonymous namespace)::mv_kernel<8, 4, true, 0, 1>(strata::hy4_flash::own::(anonymous namespace)::DArgs)": [
+          40,
+          36
+        ],
+        "void strata::hy4_flash::own::(anonymous namespace)::mv_kernel<8, 8, true, 0, 1>(strata::hy4_flash::own::(anonymous namespace)::DArgs)": [
+          284,
+          300
+        ],
+        "void strata::hy4_flash::own::(anonymous namespace)::mv_kernel<8, 8, true, 1, 1>(strata::hy4_flash::own::(anonymous namespace)::DArgs)": [
+          260,
+          284
+        ]
+      }
+    },
+    "engine/src/hy4flash_gguf/pgemm/prompt_gemm.cu": {
+      "deps_sha256": "f5515546b4543f19fbbd7e3b3b362cd7aea265d3179bf1d45b34a9b70d5fa661",
+      "entries": {
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<11, 128, 128, 64, 32, false>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          28,
+          56
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<11, 128, 128, 64, 32, true>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          56,
+          112
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<12, 128, 128, 64, 32, false>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          96,
+          192
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<12, 128, 128, 64, 32, true>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          64,
+          128
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<12, 64, 64, 32, 32, true>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          8,
+          12
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<14, 128, 128, 64, 32, false>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          132,
+          152
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<14, 128, 128, 64, 32, true>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          188,
+          168
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<14, 64, 64, 32, 32, false>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          100,
+          136
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<14, 64, 64, 32, 32, true>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          24,
+          36
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<16, 64, 16, 16, 16, false>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          16,
+          16
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<18, 128, 128, 64, 32, false>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          108,
+          136
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<18, 128, 128, 64, 32, true>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          32,
+          40
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<18, 64, 64, 32, 32, false>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          16,
+          20
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<8, 128, 128, 64, 32, false>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          312,
+          600
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<8, 128, 128, 64, 32, true>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          168,
+          312
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<8, 64, 64, 32, 32, false>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          124,
+          224
+        ],
+        "void strata::hy4_flash::pgemm::(anonymous namespace)::pg_kernel<8, 64, 64, 32, 32, true>(strata::hy4_flash::pgemm::(anonymous namespace)::Params)": [
+          76,
+          124
+        ]
+      }
+    },
+    "engine/src/inkling2/cuda/ink_cuda_backend.cu": {
+      "deps_sha256": "a41c2e7ea6f69baac9cc2ce578886b7cbb452a9851b9cd925a200fa3cb1fa465",
+      "entries": {
+        "strata::ink::k_ink_attn_res_mix(strata::ink::DepthStatePtrs, float const*, float*, int, int, int, float const*, float const*, float const*)": [
+          4,
+          4
+        ],
+        "strata::ink::k_ink_flash_gqa_gqa3(float const*, float const*, float const*, float const*, strata::ink::InkKvVisitDesc, int const*, int, int const*, float*, int)": [
+          4,
+          16
+        ],
+        "strata::ink::k_ink_hs_threshold(int*, float*, int*, int*, int*)": [
+          52,
+          64
+        ],
+        "strata::ink::k_ink_sconv4_seq(float const*, float const*, float const*, float*, float*, int, int, int, bool, bool)": [
+          8,
+          8
+        ],
+        "strata::ink::opt5060::k_attn_res_3x_fused_1cta(strata::ink::DepthStatePtrs, float const*, bool, strata::ink::DepthStatePtrs, float const*, float*, float*, float*, int, int, unsigned char*, int)": [
+          16,
+          16
+        ],
+        "strata::ink::rtx5090::k_ink_flash_gqa_bspec(float const*, float const*, float const*, float const*, strata::ink::InkKvVisitDesc, int const*, int const*, float const*, float const*, float*, int, int)": [
+          4,
+          8
+        ],
+        "void strata::ink::df2::k_df2_gemv_q8<4>(signed char const*, float const*, signed char const*, float const*, float*, int, int, int, int)": [
+          4,
+          8
+        ],
+        "void strata::ink::df2::k_df2_gemv_sf4<4>(unsigned char const*, unsigned char const*, float, signed char const*, float const*, float*, int, int, int, int)": [
+          4,
+          8
+        ],
+        "void strata::ink::k_ink_gemv_multi_bf16<1, false>(strata::ink::InkMultiProj, float const*, int, int)": [
+          4,
+          4
+        ],
+        "void strata::ink::k_ink_gemv_multi_bf16<1, true>(strata::ink::InkMultiProj, float const*, int, int)": [
+          12,
+          12
+        ],
+        "void strata::ink::k_ink_gemv_multi_bf16<8, false>(strata::ink::InkMultiProj, float const*, int, int)": [
+          92,
+          28
+        ],
+        "void strata::ink::k_ink_gemv_multi_q8row_preq<16>(strata::ink::InkMultiProj, strata::ink::InkQ8_1_G64 const*, int, int)": [
+          12,
+          112
+        ],
+        "void strata::ink::k_ink_gemv_multi_q8row_preq<1>(strata::ink::InkMultiProj, strata::ink::InkQ8_1_G64 const*, int, int)": [
+          32,
+          32
+        ],
+        "void strata::ink::k_ink_moe_dn_sk<16>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G64 const*, float const*, float*)": [
+          24,
+          28
+        ],
+        "void strata::ink::k_ink_moe_dn_sk_fmt<1, 16>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G64 const*, float const*, float*)": [
+          48,
+          80
+        ],
+        "void strata::ink::k_ink_moe_fp16tc_v2<false, 16>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, float const*, float const*, float*)": [
+          4,
+          4
+        ],
+        "void strata::ink::k_ink_moe_gu_gguf_dp4a<1, 0>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G32 const*, float const*, float*, int)": [
+          16,
+          16
+        ],
+        "void strata::ink::k_ink_moe_gu_sk<16>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G64 const*, float*)": [
+          52,
+          152
+        ],
+        "void strata::ink::k_ink_moe_gu_sk<4>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G64 const*, float*)": [
+          16,
+          20
+        ],
+        "void strata::ink::k_ink_moe_gu_sk_fmt<1, 16>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G64 const*, float*)": [
+          580,
+          876
+        ],
+        "void strata::ink::k_ink_moe_gu_sk_fmt<1, 4>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G64 const*, float*)": [
+          236,
+          472
+        ],
+        "void strata::ink::k_ink_moe_iq_tc<false, 42, 4>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G32 const*, float const*, float*)": [
+          4,
+          8
+        ],
+        "void strata::ink::k_ink_moe_iq_tc<true, 16, 1>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G32 const*, float const*, float*)": [
+          8,
+          16
+        ],
+        "void strata::ink::k_ink_moe_iq_tc<true, 17, 1>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G32 const*, float const*, float*)": [
+          8,
+          16
+        ],
+        "void strata::ink::k_ink_moe_iq_tc<true, 18, 4>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G32 const*, float const*, float*)": [
+          12,
+          24
+        ],
+        "void strata::ink::k_ink_moe_q80_tc<true, 8>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, strata::ink::InkQ8_1_G32 const*, float const*, float*)": [
+          4,
+          4
+        ],
+        "void strata::ink::k_ink_moe_wmma_f16_bk64<false, true>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, float const*, float const*, float*)": [
+          4,
+          4
+        ],
+        "void strata::ink::k_ink_moe_wmma_f16_bk64<true, true>(unsigned char const*, strata::ink::InkExpertDev const*, strata::ink::InkMoeTables, float const*, float const*, float*)": [
+          4,
+          4
+        ],
+        "void strata::ink::k_ink_q8row_argmax_smallm_p1<1>(signed char const*, float const*, signed char const*, int, int, float*, int*)": [
+          12,
+          8
+        ],
+        "void strata::ink::opt5060::k_ctrl_1x_down_fp8<8>(float const*, unsigned char const*, float const*, float*, int)": [
+          8,
+          16
+        ],
+        "void strata::ink::opt5060::k_ctrl_3x_down_fp8<16>(float const*, unsigned char const*, float const*, unsigned char const*, float const*, unsigned char const*, float const*, float*, int)": [
+          4,
+          4
+        ],
+        "void strata::ink::opt5060::k_gemv_multi_fp8_smallM_l1<8>(strata::ink::opt5060::InkMultiProjFp8, __half2 const*, __half2 const*, __half2 const*, int, int)": [
+          12,
+          4
+        ],
+        "void strata::ink::rtx5090::k_ink_attn_res_3x_fused_1cta<false>(strata::ink::DepthStatePtrs, float const*, bool, strata::ink::DepthStatePtrs, float const*, float*, float*, float*, int, int, unsigned char*, int)": [
+          8,
+          8
+        ],
+        "void strata::ink::rtx5090::k_ink_attn_res_mix_1pass<true>(strata::ink::DepthStatePtrs, float const*, float*, int, int, int, float const*, float const*, float const*, float*)": [
+          8,
+          40
+        ],
+        "void strata::ink::rtx5090::k_ink_ctrl_1x_down_fp8<8>(float const*, unsigned char const*, float const*, float*, int)": [
+          8,
+          16
+        ],
+        "void strata::ink::rtx5090::k_ink_ctrl_3x_down_fp8<16>(float const*, unsigned char const*, float const*, unsigned char const*, float const*, unsigned char const*, float const*, float*, int)": [
+          4,
+          4
+        ],
+        "void strata::ink::rtx5090::k_ink_screen_pass1_multiM_rtx<16>(signed char const*, float const*, float const*, float const*, float const*, float*, int*, int, int)": [
+          4,
+          4
+        ],
+        "void strata::ink::tcattn::k_ink_attn_tc<0, 1, 3>(float const*, float const*, float const*, strata::ink::InkKvVisitDesc, int const*, int, int const*, float const*, float const*, unsigned char const*, unsigned char const*, int, int, int, float*, float*, float*, int, int, int, int)": [
+          8,
+          8
+        ],
+        "void strata::ink::tcattn::k_ink_attn_tc<0, 2, 3>(float const*, float const*, float const*, strata::ink::InkKvVisitDesc, int const*, int, int const*, float const*, float const*, unsigned char const*, unsigned char const*, int, int, int, float*, float*, float*, int, int, int, int)": [
+          8,
+          8
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/dense_i8_tc.cu": {
+      "deps_sha256": "c816bcec318dadaae336eb25f78f8c0557106090eb57edcf65df183fbbe41b9e",
+      "entries": {
+        "void strata::kernels::dense_i8_tc_q6k_exact_k2048_kernel<2, 4, 4, 8>(unsigned char const*, strata::kernels::(anonymous namespace)::Q81Block const*, float*, int, int)": [
+          32,
+          44
+        ],
+        "void strata::kernels::dense_i8_tc_q6k_exact_k2048_kernel<4, 2, 4, 8>(unsigned char const*, strata::kernels::(anonymous namespace)::Q81Block const*, float*, int, int)": [
+          32,
+          44
+        ],
+        "void strata::kernels::dense_i8_tc_q8_exact_swiz_kernel<2, 4, 1>(unsigned char const*, strata::kernels::(anonymous namespace)::Q81Block const*, float*, int, int, int)": [
+          132,
+          108
+        ],
+        "void strata::kernels::dense_i8_tc_q8_exact_swiz_kernel<2, 4, 2>(unsigned char const*, strata::kernels::(anonymous namespace)::Q81Block const*, float*, int, int, int)": [
+          248,
+          248
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/dflash2.cu": {
+      "deps_sha256": "8dcb0b6c37f0c9a397bd8cce416f1771154cfd8fb093cde7d2993a1581c3c7b9",
+      "entries": {
+        "strata::kernels::(anonymous namespace)::df2_head_top16_merge_kernel(float const*, int const*, int, float*, int*)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::gemm4_rows_kernel<4, 2, 4>(strata::kernels::(anonymous namespace)::Df2Segs, signed char const*, float const*, int, int)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::gemm8_kernel<2, true, 4>(strata::kernels::(anonymous namespace)::Df2Segs, signed char const*, float const*, int, int)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::gemm8_kernel<4, true, 4>(strata::kernels::(anonymous namespace)::Df2Segs, signed char const*, float const*, int, int)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::gemm_rows_kernel<4, 2, 4>(strata::kernels::(anonymous namespace)::Df2Segs, signed char const*, float const*, int, int)": [
+          12,
+          16
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/fused_gr.cu": {
+      "deps_sha256": "226426c93b0ec9c533015b2c5066f1f89e6edd71be082ab805d3551dfad4bf17",
+      "entries": {
+        "strata::kernels::(anonymous namespace)::gr_wide_exact_down_kernel(strata::kernels::(anonymous namespace)::GrWideExactArgs, float*, float*)": [
+          760,
+          924
+        ],
+        "strata::kernels::(anonymous namespace)::gr_wide_exact_down_xn_kernel(strata::kernels::(anonymous namespace)::GrWideExactArgs, float const*, float*)": [
+          360,
+          268
+        ],
+        "void strata::kernels::(anonymous namespace)::(anonymous namespace)::gr_down_q8_soa128_kernel<5>(strata::kernels::(anonymous namespace)::GrMulti, float*, float*)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::(anonymous namespace)::gr_down_q8_soa128_kernel<6>(strata::kernels::(anonymous namespace)::GrMulti, float*, float*)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::(anonymous namespace)::gr_down_q8_soa128_kernel<7>(strata::kernels::(anonymous namespace)::GrMulti, float*, float*)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::(anonymous namespace)::gr_down_q8_soa128_kernel<8>(strata::kernels::(anonymous namespace)::GrMulti, float*, float*)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::gr_down_v3_kernel<1, 7, true, 2, 0, true>(strata::kernels::(anonymous namespace)::GrMulti, float*, float*)": [
+          8,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::gr_down_v3_kernel<1, 8, false, 1, 0, false>(strata::kernels::(anonymous namespace)::GrMulti, float*, float*)": [
+          12,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::gr_up_v3_kernel<1, 8, true, 0>(strata::kernels::(anonymous namespace)::GrMulti, float const*, float const*)": [
+          8,
+          36
+        ],
+        "void strata::kernels::(anonymous namespace)::hcp::persist_kernel<3, true>(strata::kernels::(anonymous namespace)::hcp::PArgs)": [
+          24,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::hcp::persist_kernel<5, false>(strata::kernels::(anonymous namespace)::hcp::PArgs)": [
+          12,
+          12
+        ],
+        "void strata::kernels::gr_down_bf16_tc_native_kernel<2>(strata::kernels::(anonymous namespace)::GrMulti, float*, float*)": [
+          4,
+          4
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/iq_kernels.cu": {
+      "deps_sha256": "8baced1af39558326136b31d0d6fb4153b56bf3c17d24dfaa42c67e88eb86725",
+      "entries": {
+        "strata::kernels::(anonymous namespace)::sm86_down_iq4nl_clean_kernel(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          12,
+          12
+        ],
+        "void strata::kernels::(anonymous namespace)::(anonymous namespace)::native_gu_fused_iq_sh9_kernel<18, true>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*, unsigned char const*, unsigned char const*, block_q8_1*, int)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_down_kernel<18, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, int)": [
+          192,
+          220
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_down_kernel<20, 2>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, int)": [
+          96,
+          180
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_down_kernel<20, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, int)": [
+          452,
+          652
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_down_kernel<21, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, int)": [
+          172,
+          196
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_down_kernel<22, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, int)": [
+          72,
+          96
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_down_kernel<42, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, int)": [
+          84,
+          104
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_gu_kernel<16, 1, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*, int)": [
+          24,
+          36
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_gu_kernel<16, 2, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*, int)": [
+          52,
+          72
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_gu_kernel<17, 1, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*, int)": [
+          12,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_gu_kernel<17, 2, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*, int)": [
+          60,
+          80
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_gu_kernel<18, 1, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*, int)": [
+          12,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_gu_kernel<18, 2, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*, int)": [
+          52,
+          72
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_gu_kernel<21, 1, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*, int)": [
+          16,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_gu_kernel<21, 2, 2>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*, int)": [
+          24,
+          36
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_gu_kernel<21, 2, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*, int)": [
+          52,
+          72
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_gu_kernel<22, 1, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*, int)": [
+          16,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::expdec_gu_kernel<22, 2, 4>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*, int)": [
+          52,
+          68
+        ],
+        "void strata::kernels::(anonymous namespace)::i8_kernel<17, false, 4, true, true>(unsigned long long const*, int const*, int const*, int const*, int const*, block_q8_1 const*, block_q8_1*, float*, strata::kernels::NativeExpertLayout, int)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_kernel<40>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_kernel<42>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<12, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<12, true, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          12,
+          12
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<13, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<14, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<144, true, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<146, false, true, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          20
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<146, true, true, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<147, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<148, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<149, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<16, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<17, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<18, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<21, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<21, true, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          28,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<21, true, false, true>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          4,
+          12
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<22, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<22, true, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          28,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<23, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<23, true, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          20,
+          20
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<40, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<42, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_down_multi_kernel<42, true, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*)": [
+          20,
+          20
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_kernel<148>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          20,
+          20
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_kernel<2>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          12,
+          12
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<12, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          32,
+          32
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<13, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          24,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<144, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          28,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<144, true, true, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          12,
+          12
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<145, false, true, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<147, false, true, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          12,
+          12
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<16, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          24,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<16, false, true, true>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          32,
+          40
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<16, true, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          24,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<17, false, true, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          28,
+          32
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<17, false, true, true>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          36,
+          40
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<17, true, true, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          28,
+          32
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<17, true, true, true>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          40,
+          44
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<18, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          24,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<18, false, true, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          40,
+          44
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<18, false, true, true>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          40,
+          48
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<19, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          24,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<19, false, true, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          28,
+          32
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<19, false, true, true>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          44,
+          48
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<19, true, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          24,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<21, false, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          24,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<23, false, true, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          36,
+          48
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<29, false, true, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          28,
+          32
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<29, false, true, true>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          36,
+          40
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_multi_kernel<29, true, false, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, float*)": [
+          24,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_swiglu_kernel<144, false, 80>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_swiglu_kernel<19, true, 64>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_swiglu_kernel<19, true, 80>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_swiglu_kernel<21, false, 64>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*)": [
+          28,
+          40
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_swiglu_kernel<21, false, 80>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*)": [
+          28,
+          40
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_swiglu_kernel<21, true, 64>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_swiglu_kernel<21, true, 80>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::native_gu_swiglu_kernel<40, false, 80>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*)": [
+          32,
+          56
+        ],
+        "void strata::kernels::native_down_lds_kernel<40, 256, false, true, false, 4, false, 99999, false>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, float*, int const*)": [
+          16,
+          20
+        ],
+        "void strata::kernels::native_gu_fused_kernel<12, 256, false, false, false, 4, 99999>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*, int const*)": [
+          12,
+          24
+        ],
+        "void strata::kernels::native_gu_fused_kernel<40, 256, false, false, false, 4, 99999>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*, int const*)": [
+          20,
+          16
+        ],
+        "void strata::kernels::native_gu_fused_kernel<40, 256, false, false, true, 4, 99999>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*, int const*)": [
+          20,
+          16
+        ],
+        "void strata::kernels::native_gu_fused_kernel<40, 256, false, true, false, 4, 99999>(unsigned long long const*, int const*, int const*, int const*, block_q8_1 const*, strata::kernels::NativeExpertLayout, block_q8_1*, int const*)": [
+          20,
+          16
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/kv_stream.cu": {
+      "deps_sha256": "bdc263d90ebad1eba93cbf526fbfa3f1c1af89fdfe128cd9bff553f175ec68c2",
+      "entries": {
+        "strata::kernels::(anonymous namespace)::resolve_fast_kernel(strata::kernels::KvStreamMap, int const*, int const*, int, int, int, int)": [
+          16,
+          32
+        ],
+        "strata::kernels::(anonymous namespace)::resolve_groups_kernel(strata::kernels::(anonymous namespace)::KvResolveMapGroups, int const*, int const*, int, int)": [
+          36,
+          48
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/mla_latent_attn.cu": {
+      "deps_sha256": "41388b9feb3ac0a01d338d7d19ee84102e8381ea9fbd6c8e6d67da9ee2b5e47e",
+      "entries": {
+        "void strata::kernels::(anonymous namespace)::mla_fast_kernel<8, 4, 1>(strata::kernels::(anonymous namespace)::DevArgs)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::mla_tc_kernel<0, false, 1>(strata::kernels::(anonymous namespace)::DevArgs)": [
+          32,
+          32
+        ],
+        "void strata::kernels::(anonymous namespace)::mla_tc_kernel<0, true, 2>(strata::kernels::(anonymous namespace)::DevArgs)": [
+          292,
+          320
+        ],
+        "void strata::kernels::(anonymous namespace)::mla_tc_kernel<1, false, 1>(strata::kernels::(anonymous namespace)::DevArgs)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::mla_tc_kernel<1, true, 2>(strata::kernels::(anonymous namespace)::DevArgs)": [
+          40,
+          32
+        ],
+        "void strata::kernels::(anonymous namespace)::mla_tc_kernel<2, true, 2>(strata::kernels::(anonymous namespace)::DevArgs)": [
+          136,
+          128
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/native_mmvq.cu": {
+      "deps_sha256": "d29384f70d5c492f082a643630facf40c3c7cc9e05fd4384c2917c175c4ad8f2",
+      "entries": {
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 7, 1, 7>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 1, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          164,
+          168
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 1, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          564,
+          580
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 1, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          68,
+          64
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 1, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          68,
+          64
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 1, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          272,
+          300
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 1, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1388,
+          1312
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 1, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1708,
+          1528
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 2, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          28,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 2, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          360,
+          352
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 2, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          688,
+          668
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 2, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          240,
+          308
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 2, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          224,
+          296
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 2, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          556,
+          680
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 2, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1500,
+          1348
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 2, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1756,
+          1468
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 3, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          124,
+          116
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 3, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          8,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 3, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          12,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 3, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          192,
+          244
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 3, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          496,
+          496
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 3, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          908,
+          884
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 3, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          524,
+          652
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 3, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          556,
+          684
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 3, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          912,
+          1036
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 3, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1744,
+          1524
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 3, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          2084,
+          1760
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 4, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          120,
+          108
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 4, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          28,
+          56
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 4, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          36,
+          72
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 4, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          384,
+          456
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 4, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          684,
+          680
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 4, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1028,
+          1004
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 4, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          792,
+          924
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 4, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          804,
+          936
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 4, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1200,
+          1340
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 4, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1928,
+          1684
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 4, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          2352,
+          2036
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 5, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          116,
+          144
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 5, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          152,
+          132
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 5, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          148,
+          224
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 5, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          148,
+          224
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 5, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          540,
+          612
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 5, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          844,
+          836
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 5, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1208,
+          1200
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 6, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          228,
+          216
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 6, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          324,
+          396
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 6, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          300,
+          372
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 6, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          680,
+          756
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 6, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          912,
+          868
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 6, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1248,
+          1240
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 7, 1, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          52,
+          80
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 7, 1, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          160,
+          184
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 7, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          292,
+          312
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 7, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          224,
+          188
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 7, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          548,
+          476
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 7, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          448,
+          528
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 7, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          432,
+          508
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 7, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          776,
+          852
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 7, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1140,
+          1048
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 7, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1428,
+          1436
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 8, 1, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          24,
+          52
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 8, 1, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          92,
+          116
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 8, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          112,
+          140
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 8, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          28,
+          40
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 8, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          356,
+          340
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 8, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          588,
+          660
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 8, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          552,
+          632
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 8, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          964,
+          1044
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 8, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1192,
+          1180
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlIQ4XS, 8, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlIQ4XS::F::Block const*, int const*, float const*, float*, int, int)": [
+          1568,
+          1584
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 1, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          280,
+          292
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 1, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          16,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 1, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          28,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 1, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          320,
+          360
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 1, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          984,
+          1108
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 1, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1444,
+          1564
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 2, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          100,
+          108
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 2, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          332,
+          396
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 2, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          280,
+          396
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 2, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          204,
+          260
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 2, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          588,
+          712
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 2, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1036,
+          1160
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 2, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1436,
+          1480
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          12,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          24,
+          48
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          8,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          164,
+          216
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          188,
+          240
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          568,
+          632
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          636,
+          764
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          456,
+          576
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          880,
+          1004
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1316,
+          1428
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1588,
+          1600
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 4, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          64,
+          120
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 4, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          8,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 4, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          36,
+          72
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 4, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          328,
+          400
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 4, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          340,
+          412
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 4, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          712,
+          744
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 4, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          720,
+          852
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 4, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          768,
+          900
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 4, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1144,
+          1284
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 4, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1556,
+          1640
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 4, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1804,
+          1792
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 5, 1, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          12,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 5, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          16,
+          36
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 5, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          8,
+          20
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 5, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          80,
+          124
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 5, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          128,
+          180
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 5, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          144,
+          204
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 5, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          484,
+          560
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 5, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          524,
+          600
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 5, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          840,
+          864
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 6, 1, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          16,
+          36
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 6, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          36,
+          64
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 6, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          120,
+          172
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 6, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          248,
+          312
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 6, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          280,
+          352
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 6, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          648,
+          720
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 6, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          576,
+          572
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 6, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          904,
+          868
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 7, 1, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          36,
+          64
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 7, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          56,
+          88
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 7, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          24,
+          44
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 7, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          192,
+          224
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 7, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          336,
+          412
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 7, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          452,
+          528
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 7, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          808,
+          880
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 7, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          732,
+          728
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 7, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1048,
+          988
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 8, 1, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          88,
+          136
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 8, 1, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          24,
+          68
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 8, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          44,
+          92
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 8, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          16,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 8, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          240,
+          268
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 8, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          452,
+          532
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 8, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          540,
+          616
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 8, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          916,
+          988
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 8, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          832,
+          828
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 8, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1128,
+          1100
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 1, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          260,
+          256
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 1, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          564,
+          632
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 1, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          192,
+          200
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 1, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          244,
+          260
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 1, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          596,
+          748
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 1, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1872,
+          2020
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 1, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          2220,
+          2232
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 2, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          12,
+          12
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 2, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          84,
+          100
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 2, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          376,
+          452
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 2, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          696,
+          768
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 2, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          544,
+          700
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 2, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          460,
+          616
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 2, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          852,
+          1016
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 2, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1740,
+          1772
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 2, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          2140,
+          2088
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          24,
+          52
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          44,
+          84
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          164,
+          204
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          40,
+          72
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          268,
+          332
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          548,
+          628
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          824,
+          796
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          748,
+          908
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          896,
+          1056
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1316,
+          1492
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1928,
+          1960
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 3, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          2292,
+          2192
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          20,
+          48
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          136,
+          180
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          84,
+          136
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          72,
+          132
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          444,
+          532
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          668,
+          756
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          968,
+          964
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1000,
+          1164
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1004,
+          1168
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1368,
+          1540
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          2108,
+          2092
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 4, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          2552,
+          2440
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 5, 1, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          20,
+          44
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 5, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          12,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 5, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          12,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 5, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          200,
+          240
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 5, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          208,
+          284
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 5, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          220,
+          304
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 5, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          584,
+          676
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 5, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          804,
+          888
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 5, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1056,
+          1028
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 6, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          24,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 6, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          52,
+          72
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 6, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          348,
+          388
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 6, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          300,
+          396
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 6, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          380,
+          476
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 6, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          756,
+          848
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 6, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          964,
+          1008
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 6, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1216,
+          1148
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 7, 1, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          8,
+          20
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 7, 1, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          44,
+          80
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 7, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          136,
+          172
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 7, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          92,
+          120
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 7, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          472,
+          508
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 7, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          420,
+          512
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 7, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          532,
+          632
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 7, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          908,
+          1000
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 7, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1088,
+          1140
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 7, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1328,
+          1276
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 8, 1, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          28,
+          60
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 8, 1, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          44,
+          80
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 8, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          216,
+          248
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 8, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          116,
+          136
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 8, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          348,
+          368
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 8, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          560,
+          656
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 8, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          612,
+          708
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 8, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          968,
+          1056
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 8, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1080,
+          1040
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ5K, 8, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ5K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1324,
+          1208
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 1, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          292,
+          312
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 1, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          24,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 1, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          32,
+          32
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 1, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          312,
+          388
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 1, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          984,
+          884
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 1, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1444,
+          1276
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 2, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          112,
+          108
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 2, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          448,
+          424
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 2, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          148,
+          228
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 2, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          148,
+          224
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 2, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          540,
+          724
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 2, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1292,
+          1220
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 2, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1624,
+          1444
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 3, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          36,
+          40
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 3, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          28,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 3, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          280,
+          300
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 3, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          668,
+          652
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 3, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          388,
+          548
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 3, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          396,
+          548
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 3, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          792,
+          1000
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 3, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1716,
+          1620
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 3, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          2304,
+          2324
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 4, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          8,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 4, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          16,
+          12
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 4, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          20,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 4, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          112,
+          184
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 4, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          400,
+          388
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 4, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          796,
+          780
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 4, 4, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          640,
+          808
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 4, 4, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          632,
+          796
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 4, 4, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1000,
+          1240
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 4, 4, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1964,
+          1852
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 4, 4, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          2700,
+          2728
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 5, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          8,
+          20
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 5, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 5, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          16,
+          36
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 5, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          24,
+          44
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 5, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          376,
+          468
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 5, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          364,
+          340
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 5, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          716,
+          676
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 6, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          12,
+          24
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 6, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          28,
+          44
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 6, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          24,
+          20
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 6, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          460,
+          548
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 6, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          416,
+          388
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 6, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          832,
+          804
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 7, 1, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          36,
+          76
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 7, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          24,
+          40
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 7, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          64,
+          60
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 7, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          96,
+          116
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 7, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          236,
+          328
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 7, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          220,
+          296
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 7, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          588,
+          680
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 7, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          560,
+          524
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 7, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          968,
+          924
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 8, 1, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          12,
+          44
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 8, 1, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          24,
+          68
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 8, 1, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          8,
+          8
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 8, 1, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          108,
+          108
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 8, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          316,
+          412
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 8, 2, 0, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          340,
+          428
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 8, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          724,
+          820
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 8, 2, 2, 4, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          680,
+          640
+        ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ6K, 8, 2, 2, 5, true>(strata::kernels::(anonymous namespace)::IlQ6K::F::Block const*, int const*, float const*, float*, int, int)": [
+          1100,
+          1056
+        ],
+        "void strata::kernels::(anonymous namespace)::q8sm60::kernel<5, 16>(signed char const*, __half const*, strata::kernels::(anonymous namespace)::Q81Block const*, float*, int, int)": [
+          4,
+          4
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/qsa_decode_attn.cu": {
+      "deps_sha256": "54b2de52337997f6060a2851541a2b506dfa3f0092da007e18488474a2967784",
+      "entries": {
+        "void strata::kernels::(anonymous namespace)::attn_cascade_suffix_chunk_kernel<2>(float const*, strata::kernels::(anonymous namespace)::QsaAttnLegacySlots, int const*, int const*, strata::kernels::QsaCascadeDesc const*, int, int, float, float*, float*, float*, int, int, int, long long)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::attn_chunk_kernel_pre75<0, 2, false, false, 4>(float const*, strata::kernels::QsaAttnPools, int const*, int const*, int, int, float, float*, float*, float*, int, int, long long)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::attn_chunk_kernel_pre75<1, 2, false, false, 4>(float const*, strata::kernels::QsaAttnPools, int const*, int const*, int, int, float, float*, float*, float*, int, int, long long)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::attn_chunk_kernel_pre75<2, 2, false, false, 4>(float const*, strata::kernels::QsaAttnPools, int const*, int const*, int, int, float, float*, float*, float*, int, int, long long)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::attn_chunk_kernel_pre75<3, 2, false, false, 4>(float const*, strata::kernels::QsaAttnPools, int const*, int const*, int, int, float, float*, float*, float*, int, int, long long)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::attn_chunk_kernel_pre75<5, 2, false, false, 4>(float const*, strata::kernels::QsaAttnPools, int const*, int const*, int, int, float, float*, float*, float*, int, int, long long)": [
+          4,
+          4
+        ],
+        "void strata::kernels::(anonymous namespace)::attn_chunk_slots64_pre75_pipe_kernel<1, 2, false, false>(float const*, strata::kernels::(anonymous namespace)::QsaAttnSlotPtrs64, int const*, int const*, int, int, float, float*, float*, float*, int, int, long long, int)": [
+          16,
+          28
+        ],
+        "void strata::kernels::(anonymous namespace)::attn_chunk_slots_indirect_kernel<2, true>(float const*, strata::kernels::QsaAttnPools const*, int const*, int const*, int, int, float, float*, float*, float*, int, int, long long)": [
+          8,
+          16
+        ],
+        "void strata::kernels::(anonymous namespace)::attn_verify_shared_chunk_kernel<0>(float const*, strata::kernels::QsaAttnPools, int const*, int const*, int const*, int, int, float, float*, float*, float*, int, int, long long)": [
+          4,
+          4
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/qsa_select.cu": {
+      "deps_sha256": "2844db4b2d361b6ae4991dea356bd2c9d33d985eb017a6baf81a7a08f90e0ce7",
+      "entries": {
+        "void strata::kernels::(anonymous namespace)::block_topk_reg_kernel<33>(float const*, int const*, long, long, int*)": [
+          92,
+          288
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/verify_kernels.cu": {
+      "deps_sha256": "b9d4581f3a37d8922e09bcbe550e8a1d7ddb8280873e516725e786743180a88e",
+      "entries": {
+        "strata::kernels::(anonymous namespace)::gdn_ab_tiled8_kernel(float const*, unsigned short const*, unsigned short const*, float const*, float const*, float*, float*, int, int, int, int)": [
+          8,
+          8
+        ]
+      }
+    },
+    "engine/src/nemochonk/nc_kernels.cu": {
+      "deps_sha256": "f5e012b7c99b73427dc0bb57cb73e5b3b726cabf0ab139c8504d52bdf2146727",
+      "entries": {
+        "void strata::nemochonk::k_gdp_wy_seq<8, 8>(float*, __nv_bfloat16*, strata::nemochonk::GdpWyBlock const*, int, int, int)": [
+          12,
+          12
+        ]
+      }
+    },
+    "engine/src/prefill/kernels.cu": {
+      "deps_sha256": "c9612b6589f9d956ca7083231991783e9155843e193617bfa86bdd2d40ffbcfa",
+      "entries": {
+        "void strata::prefill::(anonymous namespace)::gdn_tc_prep_kernel<1>(float const*, float const*, float const*, unsigned short*, float*, float4*, unsigned short*, unsigned short*, long, long)": [
+          8,
+          4
+        ],
+        "void strata::prefill::(anonymous namespace)::gdn_tc_scan_kernel<false, false, 3, 1>(float*, float const*, unsigned short const*, float const*, float4 const*, unsigned short const*, unsigned short const*, float*, long, int, long, float const*, float const*, float, unsigned short*, long)": [
+          104,
+          104
+        ],
+        "void strata::prefill::(anonymous namespace)::gdn_tc_scan_kernel<false, true, 3, 1>(float*, float const*, unsigned short const*, float const*, float4 const*, unsigned short const*, unsigned short const*, float*, long, int, long, float const*, float const*, float, unsigned short*, long)": [
+          136,
+          128
+        ],
+        "void strata::prefill::(anonymous namespace)::gdn_tc_scan_kernel<false, true, 3, 2>(float*, float const*, unsigned short const*, float const*, float4 const*, unsigned short const*, unsigned short const*, float*, long, int, long, float const*, float const*, float, unsigned short*, long)": [
+          128,
+          128
+        ]
+      }
+    },
+    "engine/src/prefill/moe_fused_iq.cu": {
+      "deps_sha256": "b48508ff4db555b23686bfbdbb469bc099ec79116a6821b862534ccc4256961a",
+      "entries": {
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<10, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<10, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          4,
+          4
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<12, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          92,
+          104
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<12, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          60,
+          60
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<12, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          68,
+          80
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<12, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          68,
+          72
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<13, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          76,
+          72
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<13, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          80,
+          88
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<13, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          64,
+          72
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<13, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          76,
+          84
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<14, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          88,
+          84
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<14, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          68,
+          72
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<14, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          136,
+          152
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<14, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          52,
+          88
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<144, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          12,
+          12
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<144, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          12,
+          12
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<16, true, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<16, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<16, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<17, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          36,
+          36
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<17, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          36,
+          36
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<17, true, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          36,
+          32
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<17, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          44,
+          40
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<17, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          44,
+          40
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<18, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          12,
+          12
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<20, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          4,
+          4
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<21, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<21, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<21, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          4,
+          4
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<21, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          16,
+          16
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<22, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          36,
+          36
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<22, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          36,
+          36
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<22, true, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          40,
+          36
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<22, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          56,
+          96
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<22, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          44,
+          40
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<23, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<23, true, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          4,
+          4
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<40, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          28,
+          28
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<40, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          28,
+          28
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<40, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          44,
+          36
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<40, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          44,
+          36
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<42, false, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          4,
+          4
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<42, true, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<42, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<42, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<6, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          4,
+          4
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<7, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          64,
+          68
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel<7, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused::Batch, strata::prefill::fused::WideBatch>::type, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          64,
+          68
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel_dm16<12, 2>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          92,
+          104
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel_dm16<12, 4>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          60,
+          60
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel_dm16<13, 2>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          76,
+          72
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel_dm16<13, 4>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          80,
+          88
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel_dm16<14, 2>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          88,
+          84
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::native_kernel_dm16<14, 4>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          68,
+          72
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::queued_kernel<13, false>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          40,
+          40
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::queued_kernel<13, true>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          16,
+          24
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::queued_kernel<14, false>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          104,
+          88
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::whole_stage_kernel<13, false, 2, 2, 512, false>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          44,
+          44
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::whole_stage_kernel<13, true, 2, 2, 512, false>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          28,
+          36
+        ],
+        "void strata::prefill::fused::(anonymous namespace)::whole_stage_kernel<14, false, 2, 2, 512, false>(strata::prefill::fused::Batch, strata::prefill::fused::NativeGeom, strata::prefill::fused::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          52,
+          64
+        ]
+      }
+    },
+    "engine/src/prefill/moe_fused_iq_q36.cu": {
+      "deps_sha256": "6a1a4af6ac43139e592e81c9736a1092e1ec70bd5c80a93199521a389a38858b",
+      "entries": {
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<10, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<11, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          32,
+          32
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<12, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          92,
+          104
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<12, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          60,
+          60
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<12, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          68,
+          80
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<12, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          68,
+          72
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<13, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          76,
+          72
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<13, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          80,
+          88
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<13, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          64,
+          72
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<13, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          76,
+          84
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<14, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          88,
+          84
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<14, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          68,
+          72
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<14, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          44,
+          60
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<14, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          64,
+          64
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<144, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<144, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<16, true, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          32,
+          32
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<17, true, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          44,
+          48
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<17, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          36,
+          52
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<17, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          36,
+          52
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<20, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          4,
+          4
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<21, true, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          4,
+          4
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<21, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<22, true, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          44,
+          48
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<22, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          60,
+          84
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<22, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          36,
+          52
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<23, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          8,
+          8
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<23, true, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          4,
+          4
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<40, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          28,
+          28
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<40, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          28,
+          28
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<40, true, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          44,
+          60
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<40, true, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          44,
+          60
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<42, false, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          4,
+          4
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<42, true, 2, 256, false>(std::conditional<(256)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          16,
+          16
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<6, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          4,
+          4
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<7, false, 2, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          64,
+          68
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel<7, false, 4, 512, false>(std::conditional<(512)==(512), strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::WideBatch>::type, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          64,
+          68
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel_dm16<12, 2>(strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          92,
+          104
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel_dm16<12, 4>(strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          60,
+          60
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel_dm16<13, 2>(strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          76,
+          72
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel_dm16<13, 4>(strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          80,
+          88
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel_dm16<14, 2>(strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          88,
+          84
+        ],
+        "void strata::prefill::fused_q36::(anonymous namespace)::native_kernel_dm16<14, 4>(strata::prefill::fused_q36::Batch, strata::prefill::fused_q36::NativeGeom, strata::prefill::fused_q36::(anonymous namespace)::Tables, unsigned char const*, int const*, unsigned char*, float*)": [
+          68,
+          72
+        ]
+      }
+    }
+  },
+  "geometry": "q4_lite",
+  "sm": "sm_80",
+  "toolkit": "12.8.93",
+  "upstream": "5a390ff9c9b4091b4dfa290328e0588fcdf18537"
+}

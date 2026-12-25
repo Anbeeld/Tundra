@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BASELINE_SHA256 = "381f7939c66f355bfbde9d7e63ee44a4bc5315b570a59b5ad77fda3004e29800"
 UPSTREAM = "5a390ff9c9b4091b4dfa290328e0588fcdf18537"
 BASELINE = ROOT / "downstream/gates/upstream-0243-sm86.json"
+SM80 = ROOT / "downstream/gates/upstream-0243-sm80-audit.json"
+SM80_SHA256 = "58fbc7467899863568e32c824224aa07a710e5cddc885023481ef0b38f0f7723"
 
 
 def dependency_hash(obj, tu):
@@ -60,8 +62,8 @@ def costs(row):
     return [row["spill_stores_bytes"], row["spill_loads_bytes"]]
 
 
-def decide(rows, lock):
-    if lock["upstream"] != UPSTREAM or lock["sm"] != "sm_86":
+def decide(rows, lock, sm="sm_86"):
+    if lock["upstream"] != UPSTREAM or lock["sm"] != sm:
         raise ValueError("baseline revision or SM mismatch")
     seen = set()
     for r in rows:
@@ -115,6 +117,12 @@ def apply(rows, products, active):
     reference = BASELINE.read_bytes()
     if sha256(reference).hexdigest() != BASELINE_SHA256:
         raise ValueError("unreviewed change to frozen baseline")
-    decide(bad, json.loads(reference))
+    decide([r for r in bad if r["sm"] != "sm_80"], json.loads(reference))
+    ampere80 = [r for r in bad if r["sm"] == "sm_80"]
+    if ampere80:
+        reference = SM80.read_bytes()
+        if sha256(reference).hexdigest() != SM80_SHA256:
+            raise ValueError("unreviewed change to frozen sm_80 baseline")
+        decide(ampere80, json.loads(reference), "sm_80")
     for path in active:
         check_trace(rows, json.loads(Path(path).read_text()), products)
