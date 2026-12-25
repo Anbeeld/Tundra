@@ -63,6 +63,19 @@ class Units(unittest.TestCase):
                     text = text[:cut]
                     plain = tuple((a, b) for a, b in plain if b <= cut)
 
+    def test_memo_edits_and_literal_boundaries(self):
+        tok = ThinkTokenizer()
+        enc = PromptEncoder(tok)
+        # An edited history can add or remove plain spans in unchanged text.
+        prefix = "<|im_start|>user\n" + "中🙂<think>abc</think>" * 80
+        for marker in ThinkTokenizer.SPECIALS:
+            for i in range(len(marker) + 1):
+                text = prefix + marker
+                for value in (text[:len(prefix)+i], text, text + "a", text[:-1], "", text):
+                    for spans in ((), ((0, len(value)),) if value else (), ()):
+                        for store in (False, True):
+                            self.assertEqual(enc.encode(value, spans, store=store), tok.encode(value, True, spans))
+
     def test_a_turn_reuses_the_previous_one(self):
         tok = ThinkTokenizer()
         enc = PromptEncoder(tok)
