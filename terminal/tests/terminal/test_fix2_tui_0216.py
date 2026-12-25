@@ -17,6 +17,7 @@ from strata_cli.launch import cmd, runner, screens, settings as S
 from strata_cli.launch.app import Ctx, LaunchApp
 from strata_cli.launch.runner import Runner
 from strata_control import drafting, drafting_fetch
+from strata_control.brand_names import CLI_PROG
 from tests.terminal.launch_support import HW_12, Home, catalog, run_cli, text_of
 from tests.terminal.test_fix_tui_0216 import MAC
 from tests.terminal.test_launch_tui import Base, flat, make_ctx, press, typed
@@ -554,7 +555,7 @@ class S10SubcommandHelp(unittest.TestCase):
     def test_components_without_a_subcommand_lists_them(self):
         code, out, err = run_cli(["components"])
         self.assertEqual(code, 2)
-        self.assertIn("strata components needs one of these:", out)
+        self.assertIn(f"{CLI_PROG} components needs one of these:", out)
         self.assertIn("verify", out)
         self.assertNotIn("components_command", out + err)
         self.assertNotIn("usage:", err)
@@ -562,7 +563,7 @@ class S10SubcommandHelp(unittest.TestCase):
     def test_drafting_without_a_subcommand_lists_them(self):
         code, out, err = run_cli(["drafting"])
         self.assertEqual(code, 2)
-        self.assertIn("strata drafting needs one of these:", out)
+        self.assertIn(f"{CLI_PROG} drafting needs one of these:", out)
         self.assertIn("plan", out)
         self.assertIn("fetch", out)
         self.assertNotIn("drafting_command", out + err)
