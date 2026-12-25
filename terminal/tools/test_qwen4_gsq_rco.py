@@ -618,11 +618,12 @@ class RunEnv(unittest.TestCase):
         setup.carry_over({"env": {"STRATA_SPEC_COST": "0"}}, new)                                              # a person's own entry in an Unsloth config is theirs, as any other
         self.assertEqual(new["env"], {"STRATA_SPEC_COST": "0"})
 
-    def test_serve_puts_the_config_env_over_the_process_environment_and_takes_an_existing_section(self):
+    def test_serve_keeps_explicit_process_values_and_fills_remaining_profile_keys(self):
         import os
         from serve import server
         with mock.patch.dict(os.environ, {"STRATA_SPEC_COST": "0"}):
-            self.assertEqual(server.child_env({"env": {"STRATA_SPEC_COST": "1", "STRATA_OTHER": "2"}})["STRATA_SPEC_COST"], "1")     # the config's env is applied with `env[k] = v`: it overrides
+            merged = server.child_env({"env": {"STRATA_SPEC_COST": "1", "STRATA_OTHER": "2"}})
+            self.assertEqual((merged["STRATA_SPEC_COST"], merged["STRATA_OTHER"]), ("0", "2"))
             self.assertEqual(server.child_env({})["STRATA_SPEC_COST"], "0")                                                          # no section: the process environment stays
             self.assertEqual(server.child_env({"env": None})["STRATA_SPEC_COST"], "0")                                               # an empty / null section does not break the start
 
