@@ -71,6 +71,8 @@ struct LoopAdapter {
     int coda_lora_layers = 8;      ///< layers [core_end, core_end + coda_lora_layers)
     int t_max = 3;                 ///< checkpoint trained T_max (for slot clamping)
     float lora_alpha = 32.0f;
+    bool s_hat_rms = false;        ///< alesha-v3: s_hat = ns * rms(anchor) / rms(ns) (s_hat_mode = rms_match)
+    bool delta_rms = false;        ///< alesha-v3: scale entry/mixer deltas to the anchor/h RMS; tanh-fold gamma/dkappa/g_mix
     float cd_omega = 0.0f;
     bool cd_thinking = false;      ///< --loop-cd-thinking: gate LoopCD-Hidden to active <think>...</think> spans
     int32_t think_start_id = 248068; ///< <think> special token ID (default: Qwen3.8-Flash-Next)
@@ -195,7 +197,7 @@ inline bool loop_cd_fill_omega(const Token* tokens, int64_t n, float omega, bool
 /// Returns 0 when no loop adapter is loaded, 1 for stock T=1 single-pass bypass (invariant to LoopCD settings),
 /// and a non-zero hash >= 2 encoding `(active_passes, cd_omega, cd_thinking, think_ids)` for looped T >= 2 requests.
 inline uint64_t loop_cache_key_for(bool loaded, int active_passes, float cd_omega, bool cd_thinking,
-                                   int32_t think_start_id, int32_t think_end_id) {
+                                   int32_t think_start_id, int32_t think_end_id, unsigned rms_mode = 0) {
     if (!loaded) return 0;
     if (active_passes <= 1) return 1;
     uint32_t obits = 0;
@@ -208,6 +210,7 @@ inline uint64_t loop_cache_key_for(bool loaded, int active_passes, float cd_omeg
             h *= 1099511628211ull;
         }
     };
+    if (rms_mode) mix(0x76330000u | rms_mode);
     mix((uint64_t) active_passes);
     mix((uint64_t) obits);
     mix(th ? 1ull : 0ull);
@@ -220,7 +223,8 @@ inline uint64_t loop_cache_key_for(bool loaded, int active_passes, float cd_omeg
 
 inline uint64_t loop_cache_key(int active_passes, float cd_omega, bool cd_thinking) {
     const LoopAdapter& la = loop_adapter();
-    return loop_cache_key_for(la.loaded(), active_passes, cd_omega, cd_thinking, la.think_start_id, la.think_end_id);
+    return loop_cache_key_for(la.loaded(), active_passes, cd_omega, cd_thinking, la.think_start_id, la.think_end_id,
+                              unsigned(la.s_hat_rms) | (unsigned(la.delta_rms) << 1));
 }
 
 /// Number of extra GDN / QSA state slots needed for `[layer_lo, layer_hi)` when loop adapter is loaded.

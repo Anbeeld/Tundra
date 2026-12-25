@@ -172,6 +172,7 @@
 #include "strata/program/checkpoint_budget.hpp"
 #include "strata/program/split_rules.hpp"
 #include "strata/program/stage_reserve.hpp"
+#include "../../../downstream/pr_harvest/cache_floor.hpp"
 #include "strata/program/split_walk.hpp"
 #include "strata/program/gpu_report.hpp"
 #include "strata/program/kv_stream_telemetry.hpp"
@@ -12883,6 +12884,8 @@ int main(int argc, char** argv) {
             if (free_b < ((size_t) 16 << 20))
                 give = std::max<int64_t>(give, ++zero_reads <= 2 ? 1ll << 30 : xcache.bytes() / 4);
             const int64_t keep_bytes = xcache.bytes() - give;
+            if (o.serve && strata::program::cache_floor::hold_for_serve(
+                    xcache, keep_bytes, free_b, pipe_first + post_cache_extra_b, g.n_layers, per_layer_bytes)) break;
             std::fprintf(stderr, "strata generate: only %lld MiB free once the slots are written (need %lld MiB: reserve %d MiB + %lld MiB post-cache); "
                                  "shrinking the expert cache\n", (long long) (free_b >> 20), (long long) (want >> 20),
                          o.vram_reserve_mib, (long long) ((pipe_first + post_cache_extra_b) >> 20));

@@ -6,6 +6,7 @@
 #include "strata/core/weights.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/kernels/fused_gr.hpp"
+#include "../../../downstream/pr_harvest/hc_q8_bigblk.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/native_mmvq.hpp"
 #include "strata/platform/memory.hpp"
@@ -782,6 +783,7 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     err = "native dense (STRATA_HC_SOA128): failed to repack " + name;
                     return false;
                 }
+                strata::kernels::bigblk::note_repack();
                 hc_soa_keys_.push_back(ref.hc_q8);
                 ++soa_repacked;
             }
