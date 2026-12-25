@@ -46,6 +46,7 @@ class BundleImports(unittest.TestCase):
         (cls.root / "tools").mkdir(exist_ok=True)
         for item in pt.TOOLS_SUBSET:
             shutil.copy2(ROOT / "tools" / item, cls.root / "tools" / item)
+        pt.brand.stage_package(cls.root, ())
         cls.installer = pt.add_installer(cls.root, ROOT)
 
     @classmethod

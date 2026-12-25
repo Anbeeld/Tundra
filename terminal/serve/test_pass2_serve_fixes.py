@@ -1,5 +1,5 @@
 """Regression tests for Pass 2 serve fixes:
-- #6686: /v1/models and /v1/models/<id> include OpenAI-required `created` (int) and `owned_by` ("strata")
+- #6686: /v1/models and /v1/models/<id> include OpenAI-required `created` (int) and `owned_by` (configured owner)
 - #6680: Hy4-Flash `xhigh` -> `max` in shared settings & built-in /ui effort selector (Hy4 Off/High/Max, Inkling hidden)
 - #6621 / test_hy4_serve_e2e: family base alias matching in Service.check_model
 """
@@ -56,6 +56,7 @@ class TestModelsOpenAISchema6686(unittest.TestCase):
             return json.loads(r.read().decode("utf-8"))
 
     def test_models_list_and_retrieve_include_created_and_owned_by(self):
+        from strata_control.brand_names import API_OWNED_BY
         for path in ("/v1/models", "/models"):
             body = self._get(path)
             self.assertEqual(body["object"], "list")
@@ -63,7 +64,7 @@ class TestModelsOpenAISchema6686(unittest.TestCase):
             for item in body["data"]:
                 self.assertIsInstance(item["created"], int)
                 self.assertGreater(item["created"], 1_700_000_000)
-                self.assertEqual(item["owned_by"], "strata")
+                self.assertEqual(item["owned_by"], API_OWNED_BY)
                 self.assertEqual(item["object"], "model")
                 self.assertEqual(item["status"]["value"], "loaded")
                 self.assertEqual(item["max_model_len"], 8192)
@@ -72,7 +73,7 @@ class TestModelsOpenAISchema6686(unittest.TestCase):
         for path in ("/v1/models/qwen3.8-flash-next-iq3_xxs", "/v1/models/qwen", "/models/qwen"):
             item = self._get(path)
             self.assertIsInstance(item["created"], int)
-            self.assertEqual(item["owned_by"], "strata")
+            self.assertEqual(item["owned_by"], API_OWNED_BY)
 
 
 class TestCheckModelFamilyAlias(unittest.TestCase):

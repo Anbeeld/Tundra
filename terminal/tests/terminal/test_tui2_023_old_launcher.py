@@ -10,6 +10,7 @@ from pathlib import Path
 
 import strata_cli
 from strata_cli import handover
+from strata_control import brand_names as brand
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,6 +25,7 @@ class OldLauncherIsToldTheTruth(unittest.TestCase):
         shutil.copy2(ROOT / "strata.py", base / "strata.py")
         for package in ("strata_cli", "strata_control"):
             shutil.copytree(ROOT / package, base / package, ignore=shutil.ignore_patterns("__pycache__"))
+        brand.stage_package(base, ())
         return base
 
     def run_version(self, tree, **env):
@@ -43,7 +45,7 @@ class OldLauncherIsToldTheTruth(unittest.TestCase):
         for env in ({"STRATA_NO_ACQUIRE": "1", "STRATA_HANDOVER": "1"}, {}):
             done = self.run_version(tree, **env)
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertTrue(done.stdout.startswith("strata %s (build " % strata_cli.PRODUCT_VERSION), done.stdout)   # (0.2.13.1 after the Control-only hotfix)
+            self.assertTrue(done.stdout.startswith(f"{brand.CLI_PROG} {strata_cli.PRODUCT_VERSION} (build "), done.stdout)   # (0.2.13.1 after the Control-only hotfix)
         elsewhere = self.staged_tree(parent="terminal")                       # not the updater's staging folder
         self.assertEqual(self.run_version(elsewhere, STRATA_NO_ACQUIRE="1").returncode, 0)
 

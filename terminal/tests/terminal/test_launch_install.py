@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT.parent / "tools" / "packaging"))
 sys.path.insert(0, str(ROOT))
 import make_local_feed as mlf  # noqa: E402
+from strata_control import brand_names as brand  # noqa: E402
 
 # the fixture Terminal is built for the machine the test runs on: install.sh picks its archive by uname
 PLAT = "linux-aarch64" if sys.platform.startswith("linux") and platform.machine().lower() in ("aarch64", "arm64") else "linux-x86_64"
@@ -52,9 +53,10 @@ class Scripts(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_the_built_in_address_is_the_default_feed(self):
-        """install.sh / install.ps1 and `strata update` use the same GitHub Releases folder; STRATA_FEED stays an override."""
+        """The public CLI uses only its own default feed. Legacy installers retain explicit overrides."""
         from strata_cli import update_cmd
-        self.assertEqual(update_cmd.DEFAULT_FEED, mlf.RELEASE_FEED + "/strata-feed.json")
+        self.assertEqual(update_cmd.DEFAULT_FEED, brand.UPDATE_FEED_URL)
+        self.assertNotEqual(update_cmd.DEFAULT_FEED, mlf.RELEASE_FEED + "/strata-feed.json")
         self.assertIn(":-" + mlf.RELEASE_FEED + "}", (ROOT.parent / "tools" / "packaging" / "install.sh").read_text(encoding="utf-8"))
         self.assertIn("$env:STRATA_FEED", (ROOT.parent / "tools" / "packaging" / "install.ps1").read_text(encoding="utf-8"))
 
@@ -70,6 +72,7 @@ class Feed(unittest.TestCase):
         (top / "bin").mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "bin" / "strata", top / "bin" / "strata")
         (top / "bin" / "strata").chmod(0o755)
+        brand.stage_package(top, ("strata",))
         (top / "VERSION").write_text("9.9.9\n", encoding="utf-8")
         archive = work / ("strata-terminal-9.9.9-" + PLAT + ".tar.gz")
         with tarfile.open(archive, "w:gz") as tf:
