@@ -7,7 +7,7 @@
 #include <thread>
 #include "nc_cpu_mxfp4.hpp"
 #include "nc_kernels.cuh"
-#include "nc_tekken.hpp"
+#include "../nc_tekken.hpp"
 #include "nc_split_policy.hpp"
 
 #include <algorithm>

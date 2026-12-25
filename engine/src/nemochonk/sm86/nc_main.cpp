@@ -2,7 +2,8 @@
 #include "nc_config.hpp"
 #include "nc_engine.hpp"
 #include "nc_gguf.hpp"
-#include "nc_tekken.hpp"
+#define NC_SM86_HTTP
+#include "../nc_http_server.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -183,6 +184,7 @@ void print_usage() {
         "  --pp CSV               Prefill lengths for --bench (default: 512,2048)\n"
         "  --tg N                 Decode tokens for --bench (default: 128)\n"
         "  --repeats N            Benchmark repeats (default: 1)\n"
+        "  --port N               Serve the OpenAI API on loopback (optional --mmproj PATH)\n"
         "  --serve                Run Strata engine line protocol (stdin/stdout)\n"
         "  --version              Print version\n",
         NEMOCHONK_VERSION);
@@ -346,6 +348,7 @@ int main(int argc, char** argv) {
     float temp = 0.0f, top_p = 1.0f, min_p = 0.005f;
     int top_k = 0;
     uint64_t seed = 42;
+    NcHttpServerConfig http; http.port = 0;
     bool do_info = false, do_bench = false, do_serve = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -400,6 +403,11 @@ int main(int argc, char** argv) {
         else if (a == "--tp-stripes") opts.tp_stripes = std::stoi(nx());
         else if (a == "--graphs") opts.graphs = opts.stable = true;
         else if (a == "--bench") do_bench = true;
+        else if (a == "--port") {
+            http.port=std::atoi(nx().c_str());
+            if(http.port<1 || http.port>65535) return 2;
+        }
+        else if (a == "--mmproj") opts.mmproj_path=nx();
         else if (a == "--serve") do_serve = true;
         else if (a == "--model") opts.model_dir = nx();
         else if (a == "--chat") chat_msg = nx();
@@ -471,19 +479,11 @@ int main(int argc, char** argv) {
     // Load tokenizer when needed
     TekkenTokenizer tok;
     std::string err;
-    if (!do_serve && (do_bench || !chat_msg.empty() || !prompt_txt.empty() || gen_n > 0)) {
+    if (http.port || (!do_serve && (do_bench || !chat_msg.empty() || !prompt_txt.empty() || gen_n > 0))) {
         auto tt0 = std::chrono::steady_clock::now();
-        if (GgufDir::is_gguf_path(opts.model_dir)) {
-            GgufDir gd;
-            if (!gd.open(opts.model_dir, err) || !tok.load_from_gguf(gd.tok_tokens, gd.tok_types, err)) {
-                std::fprintf(stderr, "ERROR loading GGUF tokenizer: %s\n", err.c_str());
-                return 1;
-            }
-        } else {
-            if (!tok.load(opts.model_dir + "/tekken.json", err)) {
-                std::fprintf(stderr, "ERROR loading tekken.json: %s\n", err.c_str());
-                return 1;
-            }
+        if (!tok.load_auto(opts.model_dir, err)) {
+            std::fprintf(stderr, "Tokenizer error: %s\n",err.c_str());
+            return 1;
         }
         double ts = std::chrono::duration<double>(std::chrono::steady_clock::now() - tt0).count();
         std::fprintf(stderr, "[nc] Tekken v15 tokenizer loaded (%d vocab) in %.2fs\n", tok.vocab_size, ts);
@@ -495,6 +495,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (http.port) return run_openai_http_server(eng,tok,opts,http,sample_logits);
     if (do_serve) return run_serve(eng, opts);
 
     if (do_bench) {

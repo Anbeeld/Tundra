@@ -2,7 +2,11 @@
 // Connects directly to Strata Web UI (app/host openai-chat provider), strata bench, and any OpenAI client with zero third-party deps.
 #pragma once
 
+#ifdef NC_SM86_HTTP
+#include "sm86/nc_engine.hpp"
+#else
 #include "nc_engine.hpp"
+#endif
 #include "nc_tekken.hpp"
 #include "nc_sampling.hpp"
 
@@ -914,6 +918,13 @@ inline int run_openai_http_server(NcEngine& eng,
         std::string comp_id = "chatcmpl-nc-" + std::to_string(created_ts) + "-" + std::to_string(req_counter);
 
         std::string err;
+#ifdef NC_SM86_HTTP
+        if (!image_urls.empty() && !eng.has_mmproj()) {
+            send_json_response(cli, 400, "Bad Request", R"({"error":{"message":"Missing --mmproj"}})", cors_hdrs);
+            nc_close_sock(cli);
+            continue;
+        }
+#endif
         const bool has_images = !image_urls.empty() && eng.has_mmproj();
         // Pictures are not in prompt_ids, so a reused text prefix would skip them (the image path needs cache_n == 0): start a picture request fresh (#11017).
         const int cache_n = nc_http_should_reuse_prefix(has_images)

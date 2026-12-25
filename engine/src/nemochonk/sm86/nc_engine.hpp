@@ -27,6 +27,9 @@ struct NcExpertHint {
 using NcHintSink = void (*)(void*, const NcExpertHint&);
 
 struct NcEngineOpts {
+    std::string mmproj_path;
+    static constexpr int lookup_min_match = 0;
+    static constexpr bool mtp_sample = false;
     std::string model_dir;
     std::string dense_quant = "bf16";
     std::string placement = "auto";
@@ -133,6 +136,18 @@ struct NcPlacementSummary {
     bool mtp_loaded = false;
 };
 
+// Find the deepest turn boundary (EOS or [/INST]) strictly between `reused` and `prompt_len - 1`
+// so multi-turn chats reuse the KV+GDP prefix when trailing tokens follow [/INST] (e.g. [THINK][/THINK]
+// for reasoning_effort=none) or when history omits previous [THINK]...[/THINK] blocks.
+inline int nc_prefix_split_pos(const int* ids, int prompt_len, int reused, int id_eos, int id_inst_end) {
+    if (!ids || prompt_len < 3) return 0;
+    for (int i = prompt_len - 2; i > reused; --i) {
+        const int tok = ids[i];
+        if (tok == id_inst_end || tok == id_eos) return i + 1;
+    }
+    return 0;
+}
+
 class NcEngine {
 public:
     NcEngine();
@@ -146,6 +161,17 @@ public:
 
     // Reset sequence state (KV caches, indexer K caches, GDP conv+ssm states, pos=0)
     void reset_state();
+    int reuse_prefix(const int*, int, std::string&);
+    bool save_prefix_checkpoint();
+    bool has_mmproj() const;
+    bool encode_image_url(const std::string&,std::vector<uint16_t>&,int&,std::string&) const;
+    bool forward_embeddings_bf16(const uint16_t*,int,bool,std::vector<float>*,int*,std::string&);
+    bool forward_and_sample(const int*,int,float,float,float,int,uint64_t,int*,std::string&);
+    template<class Params, class RNG>
+    bool step_mtp_sample(int,int,const Params&,RNG&,std::vector<int>&,std::string& err) {
+        err = "SM86 supports speculative decoding only for greedy generation";
+        return false;
+    }
 
     // Process a batch of tokens (prefill chunk or single decode token).
     // Returns host pointer to FP32 logits for the LAST token in the batch (size vocab_size) if need_logits=true,

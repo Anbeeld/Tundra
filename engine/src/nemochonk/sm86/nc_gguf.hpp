@@ -26,7 +26,7 @@ enum class GgmlType : uint32_t {
     MXFP4 = 39,
 };
 
-struct GgufTensorInfo {
+struct LegacyTensorInfo {
     std::string name;
     GgmlType type = GgmlType::F32;
     std::vector<int64_t> dims; // GGML order: ne[0] (innermost), ne[1], ...
@@ -44,7 +44,7 @@ struct GgufTensorInfo {
 class GgufDir {
 public:
     std::vector<std::string> shard_paths;
-    std::unordered_map<std::string, GgufTensorInfo> tensors;
+    std::unordered_map<std::string, LegacyTensorInfo> tensors;
 
     // Extracted config & tokenizer metadata
     NcConfig cfg;
@@ -316,7 +316,7 @@ public:
                 }
             }
 
-            std::vector<GgufTensorInfo> shard_tensors((size_t)n_tensors);
+            std::vector<LegacyTensorInfo> shard_tensors((size_t)n_tensors);
             std::vector<uint64_t> rel_offsets((size_t)n_tensors);
             for (uint64_t ti = 0; ti < n_tensors; ++ti) {
                 auto& t = shard_tensors[(size_t)ti];
@@ -392,7 +392,7 @@ public:
         return tensors.find(name) != tensors.end();
     }
 
-    bool read_raw_slice(const GgufTensorInfo& t, uint64_t byte_off, size_t nbytes, void* dst, std::string& err) const {
+    bool read_raw_slice(const LegacyTensorInfo& t, uint64_t byte_off, size_t nbytes, void* dst, std::string& err) const {
         std::ifstream f(shard_paths[(size_t)t.shard_idx], std::ios::binary);
         if (!f) { err = "Cannot open shard for " + t.name; return false; }
         f.seekg((std::streamoff)(t.file_offset + byte_off));
