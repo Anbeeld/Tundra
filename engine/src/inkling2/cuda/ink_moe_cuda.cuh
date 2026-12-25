@@ -4182,6 +4182,7 @@ struct InkLayerMoeInfo {
     bool has_mx8  = false;
     bool has_sk   = false;
     bool has_gguf = false;
+    bool verify_iq = false;     // decided once, after validating every expert in this layer
     uint32_t gguf_gu_t = 0;     // the ggml type of the gate/up (down) matrices of every GGUF_RAW expert of the layer, 0 when they differ or are unknown
     uint32_t gguf_dn_t = 0;
     uint32_t sk_gu_mask = 0;
@@ -4555,11 +4556,7 @@ inline void launch_ink_moe_dispatch_only(
     // 2D. Dispatch native GGUF_RAW experts via vectorized DP4A + Q8_1_G32 multi-token activation reuse!
     // Covers Q4_K(12), Q5_K(13), Q6_K(14), Q8_0(8), IQ4_XS(23), IQ3_XXS(18), Q3_K(11), Q2_K(10), Q4_0(2), Q5_0(6), IQ4_NL(20), MXFP4(39), BF16, F16, F32!
     if (info.has_gguf) {
-        static const bool verify_iq_on = [] {
-            const char* v = std::getenv("STRATA_INK_VERIFY_IQ");
-            return v && v[0] == '1' && v[1] == 0;
-        }();
-        if (verify_iq_on && M <= 8 && ink_has_int8_tc() &&
+        if (info.verify_iq && M <= 8 && ink_has_int8_tc() &&
             verify_iq::launch(st, M, max_act, sec4_base, experts, info, x_f32, ws)) {
             ink_moe_mark(5);
             return;
