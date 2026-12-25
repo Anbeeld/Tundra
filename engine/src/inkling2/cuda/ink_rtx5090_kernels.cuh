@@ -636,7 +636,7 @@ __device__ __forceinline__ uint16_t rtx_f32x2_to_fp8x2(float a, float b) {
 //     When BF16_ST=true (prefill M>=1024): reads bst[*] & stp[0..S-2] as BF16, writes mixed/msgs as BF16 (2x less BW!)
 // ============================================================================
 template <bool BF16_ST = false>
-__global__ void __launch_bounds__(256) k_ink_attn_res_3x_fused_1cta(
+__global__ void INK_AMPERE_BOUNDS(256) k_ink_attn_res_3x_fused_1cta(
     DepthStatePtrs stp,
     const float* __restrict__ q_res, // [1 or 3, D]
     bool is_swa,
@@ -1881,7 +1881,7 @@ __global__ void __launch_bounds__(128) k_ink_flash_swa_tree_shared(
 
 // Single-Pass Exact Cauchy-Schwarz Screener for M <= 24 (reads 460 MB unembed plane ONCE -> 0.30 ms!)
 template <int MAX_M>
-__global__ void __launch_bounds__(256) k_ink_screen_pass1_multiM_rtx(
+__global__ void INK_AMPERE_BOUNDS(256) k_ink_screen_pass1_multiM_rtx(
     const int8_t* __restrict__ q8,
     const float* __restrict__ sc,
     const float* __restrict__ eps,

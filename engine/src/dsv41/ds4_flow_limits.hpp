@@ -3,10 +3,13 @@
 #include <cstdint>
 #include <cstdlib>
 namespace strata::ds4 {
+inline bool explicitly_enabled(const char* value) {
+    return value && value[0] == '1' && value[1] == 0;
+}
 inline bool size_index_by_run() {
     static const bool enabled=[] {
         auto v=std::getenv("DS4_AI_RUN");
-        return v && std::atoi(v)==1;
+        return explicitly_enabled(v);
     }();
     return enabled;
 }

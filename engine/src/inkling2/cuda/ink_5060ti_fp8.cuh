@@ -347,7 +347,7 @@ __global__ void __launch_bounds__(256) k_ctrl_cat_rms_to_fp8(
     }
 }
 
-__global__ void __launch_bounds__(256) k_attn_res_3x_fused_1cta(
+__global__ void INK_AMPERE_BOUNDS(256) k_attn_res_3x_fused_1cta(
     DepthStatePtrs stp, const float* __restrict__ q_res, bool is_swa,
     DepthStatePtrs bst, const float* __restrict__ q_msg,
     float* __restrict__ mixed_out, float* __restrict__ msgs_out,
@@ -1018,7 +1018,7 @@ __global__ void __launch_bounds__(256) k_split_rescale_qkv_from_bf16(
 }
 
 template <int MAX_M>
-__global__ void __launch_bounds__(256) k_ctrl_3x_down_fp8(
+__global__ void INK_AMPERE_BOUNDS(256) k_ctrl_3x_down_fp8(
     const float* __restrict__ cat3,
     const uint8_t* __restrict__ wd0, const float* __restrict__ sd0,
     const uint8_t* __restrict__ wd1, const float* __restrict__ sd1,
@@ -1118,7 +1118,7 @@ __global__ void __launch_bounds__(256) k_ctrl_3x_apply_fp8(
 }
 
 template <int MAX_M>
-__global__ void __launch_bounds__(256) k_ctrl_1x_down_fp8(
+__global__ void INK_AMPERE_BOUNDS(256) k_ctrl_1x_down_fp8(
     const float* __restrict__ cat, const uint8_t* __restrict__ wd, const float* __restrict__ sd,
     float* __restrict__ gate, int M) {
     const int r = blockIdx.x;

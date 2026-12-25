@@ -7,6 +7,14 @@
 // on both Linux (x86_64 + aarch64) and Windows (MSVC/NVCC).
 #pragma once
 
+// On sm_86, declare the occupancy floor explicitly so ptxas can use
+// spare registers without spilling at a block-residency boundary.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 860
+#define INK_AMPERE_BOUNDS(threads, ...) __launch_bounds__(threads, 1)
+#else
+#define INK_AMPERE_BOUNDS(...) __launch_bounds__(__VA_ARGS__)
+#endif
+
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>

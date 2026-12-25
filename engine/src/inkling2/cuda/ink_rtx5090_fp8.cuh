@@ -1008,7 +1008,7 @@ __global__ void __launch_bounds__(64) k_ink_gemv_multi_fp8(
 // Vectorized __half2 __hfma2 down-proj + single-barrier warp reduction across all M!
 // ============================================================================
 template <int MAX_M>
-__global__ void __launch_bounds__(256) k_ink_ctrl_3x_down_fp8(
+__global__ void INK_AMPERE_BOUNDS(256) k_ink_ctrl_3x_down_fp8(
     const float* __restrict__ cat3,     // [3, M, 4608]
     const uint8_t* __restrict__ wd0, const float* __restrict__ sd0,
     const uint8_t* __restrict__ wd1, const float* __restrict__ sd1,
@@ -1135,7 +1135,7 @@ __global__ void __launch_bounds__(256) k_ink_ctrl_3x_apply_fp8(
 }
 
 template <int MAX_M>
-__global__ void __launch_bounds__(256) k_ink_ctrl_1x_down_fp8(
+__global__ void INK_AMPERE_BOUNDS(256) k_ink_ctrl_1x_down_fp8(
     const float* __restrict__ cat,      // [M, 4608]
     const uint8_t* __restrict__ wd, const float* __restrict__ sd,
     float* __restrict__ gate,           // [M, 64]

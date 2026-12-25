@@ -1767,7 +1767,7 @@ __global__ void __launch_bounds__(256) k_ink_ctrl_apply_q8_smallM(
 
 /// 3x Fused Q8_ROW Loop Controller Down Projection (attn, k, v in 1 launch!)
 template <int MAX_M>
-__global__ void __launch_bounds__(256) k_ink_ctrl_3x_down_q8_smallM(
+__global__ void INK_AMPERE_BOUNDS(256) k_ink_ctrl_3x_down_q8_smallM(
     const float* __restrict__ cat3,  // [3, M, D2]
     const uint8_t* __restrict__ wd0, const uint8_t* __restrict__ wd1, const uint8_t* __restrict__ wd2,
     float* __restrict__ gate3,       // [3, M, 64]
@@ -1870,7 +1870,7 @@ __global__ void __launch_bounds__(256) k_ink_ctrl_3x_apply_q8_smallM(
 /// Ultra-fast 1-pass Q8_ROW unembed exact argmax for small M <= 8 (~1.0 ms @ 448 GB/s GDDR7 peak, ZERO 32x cuBLAS overhead!).
 /// Grid = 256 CTAs (each scans V/256 vocab rows), Block = 256 (8 warps). Writes [M, 256] partial maxes -> P2 final reduce!
 template <int MAX_M>
-__global__ void __launch_bounds__(256) k_ink_q8row_argmax_smallm_p1(
+__global__ void INK_AMPERE_BOUNDS(256) k_ink_q8row_argmax_smallm_p1(
     const int8_t* __restrict__ w_q,    // [V_pad, 2304]
     const float*  __restrict__ w_sc,   // [V_pad]
     const int8_t* __restrict__ x_q,    // [M, 2304]

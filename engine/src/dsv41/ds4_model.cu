@@ -4994,7 +4994,7 @@ struct Model::Impl {
                 }
             }
         }
-        static const bool copy_dma = env_tri("DS4_FLOW_COPY_DMA") == 1;
+        static const bool copy_dma = explicitly_enabled(std::getenv("DS4_FLOW_COPY_DMA"));
         // Partial registration (PCIe lane) is usable only for a whole contiguous host slot.
         const bool slot_dma = copy_dma && in_ram && !store_blob && copy_mode && ln_zc &&
                               size_t(l.ram[e]) < zc_slot.size() && zc_slot[l.ram[e]];

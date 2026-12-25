@@ -60,10 +60,20 @@ __device__ __constant__ int8_t kS15TritLut[256][5] = {
 #define _T5_8(x) _T5(x), _T5((x)+1), _T5((x)+2), _T5((x)+3), _T5((x)+4), _T5((x)+5), _T5((x)+6), _T5((x)+7)
 #define _T5_32(x) _T5_8(x), _T5_8((x)+8), _T5_8((x)+16), _T5_8((x)+24)
     _T5_32(0), _T5_32(32), _T5_32(64), _T5_32(96), _T5_32(128), _T5_32(160), _T5_32(192), _T5_32(224)
+};
+#undef _T5
+// Pack five signed trits into a single load for the four-lane dot path.
+// The last lane can end on the final byte of a block, so read ahead only
+// when the four-byte window actually crosses a five-trit boundary.
+#define INK_TRIT(b, n) uint64_t(uint8_t((int)(((b) / (n)) % 3) - 1))
+#define _T5(b) (INK_TRIT(b, 1) | (INK_TRIT(b, 3) << 8) | (INK_TRIT(b, 9) << 16) | (INK_TRIT(b, 27) << 24) | (INK_TRIT(b, 81) << 32))
+__device__ __constant__ uint64_t kS15Packed[256] = {
+    _T5_32(0), _T5_32(32), _T5_32(64), _T5_32(96), _T5_32(128), _T5_32(160), _T5_32(192), _T5_32(224)
+};
+#undef INK_TRIT
 #undef _T5_32
 #undef _T5_8
 #undef _T5
-};
 
 // ---- Workspace sizing for Inkling-2-Mini MoE (M tokens, P = M * 8 pairs) ----
 inline size_t ink_moe_align(size_t x) { return (x + 255) & ~(size_t)255; }
@@ -1184,7 +1194,7 @@ __device__ __forceinline__ bool ink_rco_tc_skips(int skip, uint32_t t) {
 
 // Grouped GGUF_RAW Gate+Up+SITU DP4A kernel with multi-token activation reuse (MAX_M = 1, 4, 16)!
 template <int MAX_M, int GT = 0>
-__global__ void __launch_bounds__(128) k_ink_moe_gu_gguf_dp4a(
+__global__ void INK_AMPERE_BOUNDS(128) k_ink_moe_gu_gguf_dp4a(
     const uint8_t* __restrict__ sec4_base,
     const InkExpertDev* __restrict__ experts,
     InkMoeTables tb,
@@ -1241,7 +1251,7 @@ __global__ void __launch_bounds__(128) k_ink_moe_gu_gguf_dp4a(
 
 // Grouped GGUF_RAW Down DP4A kernel with multi-token activation reuse (MAX_M = 1, 4, 16)!
 template <int MAX_M, int GT = 0>
-__global__ void __launch_bounds__(128) k_ink_moe_dn_gguf_dp4a(
+__global__ void INK_AMPERE_BOUNDS(128) k_ink_moe_dn_gguf_dp4a(
     const uint8_t* __restrict__ sec4_base,
     const InkExpertDev* __restrict__ experts,
     InkMoeTables tb,
@@ -1530,7 +1540,7 @@ __device__ __forceinline__ void ink_iq_wfrag(const uint8_t* row, int b, int tig,
 // TG token groups (8 tokens each) share every decoded weight fragment: a warp decodes the A fragments of a 32-value block once and runs TG mmas against TG sets of
 // activation fragments (the first version decoded the block again for every group of 8 tokens: 16 times for the 128 tokens an expert gets from a 2048-token chunk).
 template <bool GU, int WT, int TG>
-__global__ void __launch_bounds__(128) k_ink_moe_iq_tc(
+__global__ void INK_AMPERE_BOUNDS(128) k_ink_moe_iq_tc(
     const uint8_t* __restrict__ sec4_base,
     const InkExpertDev* __restrict__ experts,
     InkMoeTables tb,
@@ -2389,11 +2399,18 @@ __device__ __forceinline__ void sk_unpack64_g_to_u32(const uint8_t* pl, int g, u
 #pragma unroll
         for (int i = 0; i < 16; ++i) {
             const int b0 = g * 64 + i * 4;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 860
+            const int byte = b0 / 5, offset = b0 % 5;
+            uint32_t word = uint32_t(kS15Packed[pl[byte]] >> (8 * offset));
+            if (offset > 1) word |= uint32_t(kS15Packed[pl[byte + 1]]) << (8 * (5 - offset));
+            w[i] = word;
+#else
             uint32_t t0 = (uint8_t)kS15TritLut[pl[(b0 + 0) / 5]][(b0 + 0) % 5];
             uint32_t t1 = (uint8_t)kS15TritLut[pl[(b0 + 1) / 5]][(b0 + 1) % 5];
             uint32_t t2 = (uint8_t)kS15TritLut[pl[(b0 + 2) / 5]][(b0 + 2) % 5];
             uint32_t t3 = (uint8_t)kS15TritLut[pl[(b0 + 3) / 5]][(b0 + 3) % 5];
             w[i] = t0 | (t1 << 8) | (t2 << 16) | (t3 << 24);
+#endif
         }
     }
 }
@@ -2549,7 +2566,7 @@ __device__ __forceinline__ void sk_dn_paired2_4lane(
 
 // Grid: (1152 / 32 = 36, max_act), Block: 128 (32 features/CTA, 4 lanes/feature -> 100% coalesced, 0 inner shuffles!)
 template <int MAX_M>
-__global__ void __launch_bounds__(128) k_ink_moe_gu_sk(
+__global__ void INK_AMPERE_BOUNDS(128) k_ink_moe_gu_sk(
     const uint8_t* __restrict__ sec4_base,
     const InkExpertDev* __restrict__ experts,
     InkMoeTables tb,
@@ -2621,7 +2638,7 @@ __global__ void __launch_bounds__(128) k_ink_moe_gu_sk(
 }
 
 template <int MAX_M>
-__global__ void __launch_bounds__(128) k_ink_moe_dn_sk(
+__global__ void INK_AMPERE_BOUNDS(128) k_ink_moe_dn_sk(
     const uint8_t* __restrict__ sec4_base,
     const InkExpertDev* __restrict__ experts,
     InkMoeTables tb,
@@ -3467,7 +3484,7 @@ __device__ __forceinline__ uint32_t mx8_u16_to_h2bits(uint32_t u) {
 }
 
 template <bool GU, int FMTV>   // FMTV: FMT_SF4 or FMT_MX8
-__global__ void __launch_bounds__(256) k_ink_moe_fp16tc_v2(
+__global__ void INK_AMPERE_BOUNDS(256) k_ink_moe_fp16tc_v2(
     const uint8_t* __restrict__ sec4_base,
     const InkExpertDev* __restrict__ experts,
     InkMoeTables tb,
@@ -3987,7 +4004,7 @@ __device__ __forceinline__ void wmma_unpack_sk_64x64_f16(
 }
 
 template <bool GU, bool IS_SK>
-__global__ void __launch_bounds__(256, 4) k_ink_moe_wmma_f16_bk64(
+__global__ void INK_AMPERE_BOUNDS(256, 4) k_ink_moe_wmma_f16_bk64(
     const uint8_t* __restrict__ sec4_base,
     const InkExpertDev* __restrict__ experts,
     InkMoeTables tb,

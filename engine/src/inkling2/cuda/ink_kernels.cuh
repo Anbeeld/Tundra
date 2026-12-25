@@ -121,7 +121,7 @@ struct DepthStatePtrs {
     int count;  // total states = n_blocks + 1 (last is cur)
 };
 
-__global__ void __launch_bounds__(256) k_ink_attn_res_mix(
+__global__ void INK_AMPERE_BOUNDS(256) k_ink_attn_res_mix(
     DepthStatePtrs states,
     const float* __restrict__ queries,  // [n_q, D] F32
     float* __restrict__ out,            // [n_q, M, D] F32 (contiguous per query q: out[q * M * D + m * D])
@@ -1415,7 +1415,7 @@ __device__ __forceinline__ bool ink_resolve_multi_proj(
 // 256B-Coalesced 16-Lane Multi-Projection BF16 GEMV (8 output rows/CTA, 16 lanes x 16B uint4 = 256B!)
 // 2x wave occupancy on wo_ud (288 CTAs > 170 SMs!) + zero tiling at M=1 -> saturates 1,500+ GB/s GDDR7!
 template <int MAX_M, bool IS_FP16 = false>
-__global__ void __launch_bounds__(128) k_ink_gemv_multi_bf16(
+__global__ void INK_AMPERE_BOUNDS(128) k_ink_gemv_multi_bf16(
     InkMultiProj mp,
     const float* __restrict__ X,     // [M, K] F32
     int M, int K) {
@@ -1631,7 +1631,7 @@ __global__ void __launch_bounds__(128) k_ink_gemv_multi_q8row_m1(
 
 // 256B-Coalesced 16-Lane Pre-Quantized Q8_ROW Multi-Projection GEMV (8 rows/CTA, pure dp4a_i8, ZERO per-CTA quantization!)
 template <int MAX_M>
-__global__ void __launch_bounds__(128) k_ink_gemv_multi_q8row_preq(
+__global__ void INK_AMPERE_BOUNDS(128) k_ink_gemv_multi_q8row_preq(
     InkMultiProj mp,
     const InkQ8_1_G64* __restrict__ Xq,  // [M, K/64]
     int M, int K) {
@@ -1696,7 +1696,7 @@ __global__ void __launch_bounds__(128) k_ink_gemv_multi_q8row_preq(
 }
 
 template <int MAX_M>
-__global__ void __launch_bounds__(128) k_ink_gemv_multi_q8row(
+__global__ void INK_AMPERE_BOUNDS(128) k_ink_gemv_multi_q8row(
     InkMultiProj mp,
     const float* __restrict__ X,
     int M, int K) {

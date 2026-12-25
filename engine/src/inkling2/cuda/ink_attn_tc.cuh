@@ -422,10 +422,16 @@ __global__ void __launch_bounds__(128, 2) k_ink_attn_tc(
     for (int n = 0; n < 16; ++n) { acc[n][0] = acc[n][1] = acc[n][2] = acc[n][3] = 0.0f; }
 
     int buf = 0;
+    // Delay the deepest FP16 refill to keep the score tile in registers.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 860
+    constexpr bool late_load = FMT == 0 && D == 3 && NBUF == 2;
+#else
+    constexpr bool late_load = false;
+#endif
     // one tile: convert the raw registers into shared memory, barrier, scores / softmax / PV on the slab's warp, then refill the registers D tiles ahead
     auto step = [&](RawTile<FMT>& raw, const int tile) {
         store_tile<FMT>(raw, sm.k[buf], sm.v[buf], sm.ks[buf], sm.vs[buf], tid);
-        load_tile<FMT>(raw, kv, sl, kh, tile + D * kTile, hi, tid);
+        if constexpr (!late_load) load_tile<FMT>(raw, kv, sl, kh, tile + D * kTile, hi, tid);
         __syncthreads();
         if (compute) {
             // scores: S[16 rows, 32 keys] = Q K^T (FP32 accumulate)
@@ -520,6 +526,7 @@ __global__ void __launch_bounds__(128, 2) k_ink_attn_tc(
                 }
             }
         }
+        if constexpr (late_load) load_tile<FMT>(raw, kv, sl, kh, tile + D * kTile, hi, tid);
         if constexpr (NBUF == 1) __syncthreads();
         if constexpr (NBUF == 2) buf ^= 1;
     };
