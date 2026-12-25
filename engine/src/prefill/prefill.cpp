@@ -5398,7 +5398,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         const char* v = strata::program::RuntimeConfig::value("STRATA_LOOP_PREFILL_SINGLE");
         return v && std::atoi(v) == 1;
     }();
-    const bool prompt_bypass = loop_bypass_ || (single && la_pf.loaded() && !cyc_ && !cyc_vis_ && !next_ && LB == 0 && LE == g.n_layers);
+    const bool prompt_bypass = loop_bypass_ || (single && la_pf.loaded() && !cyc_ && !cyc_vis_ && !next_ && LB == 0 && (LE < 0 || LE == g.n_layers));
     const bool loop_on = la_pf.loaded() && !prompt_bypass;
     const float eff_cd_omega = loop_on ? (loop_req_set_ ? loop_cd_omega_ : la_pf.cd_omega) : 0.0f;
     const bool eff_cd_thinking = loop_req_set_ ? loop_cd_thinking_ : la_pf.cd_thinking;
