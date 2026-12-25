@@ -2464,7 +2464,11 @@ struct InkCudaModel {
                     if (first) { gt = gh.gu_type; dt = gh.dn_type; first = false; }
                     else if (gh.gu_type != gt || gh.dn_type != dt) { uni = false; break; }
                 }
-                if (uni && !first) { moe_info[il].gguf_gu_t = gt; moe_info[il].gguf_dn_t = dt; }
+                if (uni && !first) {
+                    moe_info[il].gguf_gu_t = gt;
+                    moe_info[il].gguf_dn_t = dt;
+                    moe_info[il].verify_iq = verify_iq::requested(std::getenv("STRATA_INK_VERIFY_IQ"), gt, dt);
+                }
             }
         }
         INK_CK(cudaSetDevice(primary_gpu));

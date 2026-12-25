@@ -571,11 +571,17 @@ experts_block_down_q2_kernel(const uint8_t* base, const InkExpertDev* experts, I
     }
 }
 
+// Resolve opt-in at model load. Never inspect the environment or query the
+// device on the stock dispatch path, including non-IQ layers in a mixed file.
+inline bool requested(const char* flag, unsigned gu, unsigned down) {
+    if (!flag || flag[0]!='1' || flag[1]!=0 || (down!=20 && down!=42)) return false;
+    return gu==16 || gu==17 || gu==18 || gu==19 || gu==21 || gu==22 || gu==29;
+}
+
 inline bool launch(cudaStream_t st, int T, int groups, const uint8_t* base, const InkExpertDev* ex,
                    const InkLayerMoeInfo& info, const float* x, InkMoeWorkspace& ws) {
-    if (T<1 || T>8 || (info.gguf_dn_t!=20 && info.gguf_dn_t!=42)) return false;
+    if (T<1 || T>8 || !info.verify_iq) return false;
     const unsigned ty=info.gguf_gu_t;
-    if (!(ty==16 || ty==17 || ty==18 || ty==19 || ty==21 || ty==22 || ty==29)) return false;
     // The ordinary G32 and float intermediate buffers are idle on this path.
     static_assert(kInkTopK * (kInkInter/32) * sizeof(InkQ8_1_G32) >= 4*kInkHidden);
     auto* limbs=reinterpret_cast<uint16_t*>(ws.hq_g32);

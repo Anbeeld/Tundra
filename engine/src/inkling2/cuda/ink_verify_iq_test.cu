@@ -6,7 +6,60 @@ template<class T> T* managed(size_t n) {
     INK_CK(cudaMallocManaged(&p,n*sizeof(T)));
     return p;
 }
+// Build with -DINK_VERIFY_IQ_CPU_REFERENCE and link libstrata_quant.a for
+// an independent layout and scaling check. Tensor-core rounding is not FP64.
+#ifdef INK_VERIFY_IQ_CPU_REFERENCE
+#include "strata/quant/dequant.hpp"
+static void check_reference(unsigned gt, unsigned dt, const uint8_t* body, size_t off,
+                            const float* x, const uint16_t* mid, const float* y) {
+    constexpr int C=kInkHidden, F=kInkInter;
+    std::vector<float> row(C);
+    std::vector<double> gate(8*F), act(8*F);
+    auto read=[&](unsigned type, const uint8_t* ptr, int n) {
+        if (!strata::quant::dequant_row(strata::quant::Type(type),ptr,row.data(),n)) exit(7);
+    };
+    auto half_value=[](uint16_t h) {
+        __half v;
+        std::memcpy(&v,&h,sizeof(v));
+        return double(__half2float(v));
+    };
+    double ah=0, eh=0, ay=0, ey=0;
+    for (int j=0;j<2*F;++j) {
+        read(gt, body+32+size_t(j)*ink_gguf_row_bytes(gt,C), C);
+        for (int t=0;t<8;++t) {
+            double dot=0;
+            for (int i=0;i<C;++i) dot+=double(row[i])*x[t*C+i];
+            if (j<F) gate[t*F+j]=dot*0.7f;
+            else {
+                const int h=t*F+j-F;
+                double g=gate[h];
+                double a=kInkSituBeta*std::tanh(g/kInkSituBeta)/(1+std::exp(-g));
+                a*=kInkSituLb*std::tanh(dot*1.1f/kInkSituLb);
+                double e=half_value(mid[h])-a;
+                ah+=a*a; eh+=e*e;
+                act[h]=a;
+            }
+        }
+    }
+    for (int j=0;j<C;++j) {
+        read(dt,body+off+size_t(j)*ink_gguf_row_bytes(dt,F),F);
+        for (int t=0;t<8;++t) {
+            double dot=0;
+            for (int i=0;i<F;++i) dot+=double(row[i])*act[t*F+i];
+            double a=dot*0.9f*0.43f, e=y[t*C+j]-a;
+            ay+=a*a; ey+=e*e;
+        }
+    }
+    double rh=std::sqrt(eh/ah), ry=std::sqrt(ey/ay);
+    printf("CPU %u/%u relative L2 hidden=%.8g output=%.8g\n",gt,dt,rh,ry);
+    if (!(rh<0.001 && ry<0.001)) exit(8);
+}
+#endif
 int main() {
+    for (const char* flag : {"", "0", "01", "1x", " 1", "2"})
+        if (verify_iq::requested(flag,19,42)) return 9;
+    if (verify_iq::requested(nullptr,19,42) || verify_iq::requested("1",13,20) ||
+        verify_iq::requested("1",19,8)) return 9;
     constexpr int C=kInkHidden,F=kInkInter;
     std::mt19937 rnd(87);
     InkMoeWorkspace ws;
@@ -31,6 +84,7 @@ int main() {
     for(unsigned gt:{16,17,18,19,21,22,29}) for(unsigned dt:{20,42}) {
         InkLayerMoeInfo info{};
         info.has_gguf=true; info.gguf_gu_t=gt; info.gguf_dn_t=dt;
+        info.verify_iq=verify_iq::requested("1",gt,dt);
         ex[0]={}; ex->gu_code=ex->dn_code=FMT_GGUF_RAW;
         size_t off=32+2*F*ink_gguf_row_bytes(gt,C);
         ex->dn_off=off;
@@ -55,6 +109,9 @@ int main() {
             run(1,x+i*C);
             memcpy(ref.data()+i*C,y,C*4); memcpy(mid.data()+i*F,h,F*2);
         }
+#ifdef INK_VERIFY_IQ_CPU_REFERENCE
+        check_reference(gt,dt,body,off,x,mid.data(),ref.data());
+#endif
         // Independent scaling oracle: each routed row uses a different power of two.
         // This catches a missing route weight even when T=1 and T>1 share the bug.
         for(int i=0;i<8;i++) weights[i]=std::ldexp(0.43f,-i);
