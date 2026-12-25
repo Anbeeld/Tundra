@@ -1265,6 +1265,7 @@ int main(int argc, char** argv) {
                    "  --kld-eval REF.bin --native PATH\n"
                    "  --kv auto (the default): NVIDIA fp8 (half the bytes of fp16); AMD fp16, fp8 from 16 slots on a card of 36 GiB or less; Mac fp16; Intel fp16, fp8 from 16 slots. fp8 is --kv fp8 anywhere; k8v8 (int8 K and V, the bytes of fp8) and k8v4 (4-bit V) only when asked for (NVIDIA / CPU). An explicit --kv always wins. The start-up line [kv] says what was chosen and why.\n"
                    "  --kv-prealloc   (NVIDIA, one slot) map the K/V of the whole context the card holds (at most --max-context) at start-up so nothing grows while a request runs; the start refuses, with a message, if the mapping fails (STRATA_INK_KV_PREALLOC=1). Without it the K/V grows through virtual memory with no copy, and the context is set to what the card holds once the drafter is loaded.\n"
+                   "  --control-bank FILE  GGUF directions, one CUDA GPU with resident experts\n"
                    "  --serve --native PATH [--vision VISION] [--vision-reader auto|gpu|cpu] [--vision-idle-s N] [--dspark PATH] [--max-context N] [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--kv-prealloc] [--draft auto|dspark|off]\n",
                    INKLING_VERSION);
             return 0;
@@ -1352,9 +1353,10 @@ int main(int argc, char** argv) {
         const char* q8e = std::getenv("STRATA_INK_Q8_0_DENSE");
         ink2::gguf_detail::keep_q8_0_dense() = !(q8e && q8e[0] == '0');
     }
-    // One CUDA GPU (sm_61 or newer: the Q8_ROW kernels): a GSQ-RCO file may compact its trunk (the loader decides per file; STRATA_INK_GGUF_COMPACT=0 / 1 overrides)
+    // Compacting a non-Q8 trunk changes arithmetic. CUDA only does this on explicit request.
     if (!cfg.force_cpu && cfg.bopts.gpus == 1 && cfg.bopts.layer_split.empty() && ink2::ink_cuda_compact_trunk_supported(cfg.bopts.gpu_index)) {
-        ink2::gguf_detail::compact_trunk_allowed() = true;
+        const char* compact = std::getenv("STRATA_INK_GGUF_COMPACT");
+        ink2::gguf_detail::compact_trunk_allowed() = compact && std::strcmp(compact, "1") == 0;
     }
 #endif
 #if defined(INKLING_ENABLE_HIP) && !defined(INKLING_ENABLE_CUDA)
