@@ -4215,6 +4215,9 @@ template <int MM>
 inline void launch_gu_gguf_spec(dim3 g, cudaStream_t st, uint32_t gt, const uint8_t* s4, const InkExpertDev* ex, const InkMoeTables& tb,
                                 const InkQ8_1_G32* xq, const float* xf, float* h, int skip) {
     switch (gt) {
+        case 12: k_ink_moe_gu_gguf_dp4a<MM, 12><<<g, 128, 0, st>>>(s4, ex, tb, xq, xf, h, skip); break;
+        case 13: k_ink_moe_gu_gguf_dp4a<MM, 13><<<g, 128, 0, st>>>(s4, ex, tb, xq, xf, h, skip); break;
+        case 14: k_ink_moe_gu_gguf_dp4a<MM, 14><<<g, 128, 0, st>>>(s4, ex, tb, xq, xf, h, skip); break;
         case 16: k_ink_moe_gu_gguf_dp4a<MM, 16><<<g, 128, 0, st>>>(s4, ex, tb, xq, xf, h, skip); break;
         case 17: k_ink_moe_gu_gguf_dp4a<MM, 17><<<g, 128, 0, st>>>(s4, ex, tb, xq, xf, h, skip); break;
         case 18: k_ink_moe_gu_gguf_dp4a<MM, 18><<<g, 128, 0, st>>>(s4, ex, tb, xq, xf, h, skip); break;
@@ -4228,6 +4231,10 @@ template <int MM>
 inline void launch_dn_gguf_spec(dim3 g, cudaStream_t st, uint32_t dt, const uint8_t* s4, const InkExpertDev* ex, const InkMoeTables& tb,
                                 const InkQ8_1_G32* hq, const float* hf, const float* tw, float* y, int skip) {
     switch (dt) {
+        case 8:  k_ink_moe_dn_gguf_dp4a<MM, 8><<<g, 128, 0, st>>>(s4, ex, tb, hq, hf, tw, y, skip); break;
+        case 12: k_ink_moe_dn_gguf_dp4a<MM, 12><<<g, 128, 0, st>>>(s4, ex, tb, hq, hf, tw, y, skip); break;
+        case 13: k_ink_moe_dn_gguf_dp4a<MM, 13><<<g, 128, 0, st>>>(s4, ex, tb, hq, hf, tw, y, skip); break;
+        case 14: k_ink_moe_dn_gguf_dp4a<MM, 14><<<g, 128, 0, st>>>(s4, ex, tb, hq, hf, tw, y, skip); break;
         case 20: k_ink_moe_dn_gguf_dp4a<MM, 20><<<g, 128, 0, st>>>(s4, ex, tb, hq, hf, tw, y, skip); break;
         case 42: k_ink_moe_dn_gguf_dp4a<MM, 42><<<g, 128, 0, st>>>(s4, ex, tb, hq, hf, tw, y, skip); break;
         default: k_ink_moe_dn_gguf_dp4a<MM><<<g, 128, 0, st>>>(s4, ex, tb, hq, hf, tw, y, skip); break;
