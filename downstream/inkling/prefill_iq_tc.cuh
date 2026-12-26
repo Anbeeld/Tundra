@@ -118,13 +118,29 @@ __device__ __forceinline__ void pf_mma16816(float* c, const uint32_t* a, uint32_
 }
 
 // Fast uint4 FP16 store helpers (no stack arrays)
-__device__ __forceinline__ uint4 pf_u8x8_sg_f16(uint32_t g0, uint32_t g1, uint32_t sg, float db) {
-    auto f = [&](uint32_t v, uint32_t b) { return __int_as_float(__float_as_int(db * (float)v) ^ (b << 31)); };
-    return make_uint4(
-        pf_f2_u32(f(g0 & 0xFFu, sg & 1u),        f((g0 >> 8) & 0xFFu,  (sg >> 1) & 1u)),
-        pf_f2_u32(f((g0 >> 16) & 0xFFu, (sg >> 2) & 1u), f(g0 >> 24,   (sg >> 3) & 1u)),
-        pf_f2_u32(f(g1 & 0xFFu, (sg >> 4) & 1u), f((g1 >> 8) & 0xFFu,  (sg >> 5) & 1u)),
-        pf_f2_u32(f((g1 >> 16) & 0xFFu, (sg >> 6) & 1u), f(g1 >> 24,   (sg >> 7) & 1u)));
+// Apply the original half scale last. All IQ2/IQ3 grid magnitudes are
+// <=62 and the odd multiplier is <=31. Their product (<=1922) and the
+// binary divisor are exact in half, unlike a prematurely rounded scale.
+__device__ __forceinline__ uint4 pf_u8x8_sg_f16(uint32_t g0, uint32_t g1, uint32_t sg,
+                                                 float d, float factor) {
+    uint4 v;
+    pf_u8x8_sg_h2(g0, g1, sg, v.x, v.y, v.z, v.w);
+    const uint32_t scale = pf_f2_u32(d, d);
+    const uint32_t f = pf_f2_u32(factor, factor);
+    auto apply = [&](uint32_t a) { return pf_h2_mul(pf_h2_mul(a, f), scale); };
+    return make_uint4(apply(v.x), apply(v.y), apply(v.z), apply(v.w));
+}
+__device__ __forceinline__ uint4 pf_bytes_f16(uint32_t a, uint32_t b, uint32_t d) {
+    const uint32_t s = d | (d << 16);
+    return make_uint4(pf_h2_mul(pf_i8_pair_lo(a),s), pf_h2_mul(pf_i8_pair_hi(a),s),
+                      pf_h2_mul(pf_i8_pair_lo(b),s), pf_h2_mul(pf_i8_pair_hi(b),s));
+}
+__device__ __forceinline__ uint4 pf_iq1_f16(uint64_t g, float d, float factor, float delta) {
+    const uint32_t a=uint32_t(g), b=uint32_t(g>>32);
+    const uint32_t bias=pf_f2_u32(delta,delta), f=pf_f2_u32(factor,factor), s=pf_f2_u32(d,d);
+    auto scale=[&](uint32_t v){ return pf_h2_mul(pf_h2_mul(pf_h2_add(v,bias),f),s); };
+    return make_uint4(scale(pf_i8_pair_lo(a)),scale(pf_i8_pair_hi(a)),
+                      scale(pf_i8_pair_lo(b)),scale(pf_i8_pair_hi(b)));
 }
 __device__ __forceinline__ uint4 pf_i8x8_f16(uint32_t w0, uint32_t w1, float dl, float bias = 0.0f) {
     const float b = dl * bias;
@@ -160,59 +176,59 @@ __global__ void __launch_bounds__(256) k_pf_decode_f16_q256(
         const uint8_t* b = base + blk_idx * 66u;
         const float d = f16_to_f32((uint16_t)pf_ld2_a2(b));
         const uint32_t aux = pf_ld4_a2(b + 6 + 8 * sub);
-        const float db = d * (0.5f + (float)(aux >> 28)) * 0.25f;
+        const float db = (0.5f + (float)(aux >> 28)) * 0.25f;
         const uint64_t g = __ldg(kInkIq2XxsGrid + __ldg(b + 2 + 8 * sub + l4));
         const uint32_t sg = pf_iq_signs8((aux >> (7 * l4)) & 127u);
-        res = pf_u8x8_sg_f16((uint32_t)g, (uint32_t)(g >> 32), sg, db);
+        res = pf_u8x8_sg_f16((uint32_t)g, (uint32_t)(g >> 32), sg, d, db);
     } else if constexpr (GT == 17) {
         const uint8_t* b = base + blk_idx * 74u;
         const float d = f16_to_f32((uint16_t)pf_ld2_a2(b));
         const uint32_t sc = __ldg(b + 66 + sub);
-        const float db = d * (0.5f + (float)((sc >> (l4 < 2 ? 0 : 4)) & 0xFu)) * 0.25f;
+        const float db = (0.5f + (float)((sc >> (l4 < 2 ? 0 : 4)) & 0xFu)) * 0.25f;
         const uint32_t q16 = pf_ld2_a2(b + 2 + 8 * sub + 2 * l4);
         const uint64_t g = __ldg(kInkIq2XsGrid + (q16 & 511u));
         const uint32_t sg = pf_iq_signs8(q16 >> 9);
-        res = pf_u8x8_sg_f16((uint32_t)g, (uint32_t)(g >> 32), sg, db);
+        res = pf_u8x8_sg_f16((uint32_t)g, (uint32_t)(g >> 32), sg, d, db);
     } else if constexpr (GT == 18) {
         const uint8_t* b = base + blk_idx * 98u;
         const float d = f16_to_f32((uint16_t)pf_ld2_a2(b));
         const uint32_t aux = pf_ld4_a2(b + 66 + 4 * sub);
-        const float db = d * (0.5f + (float)(aux >> 28)) * 0.5f;
+        const float db = (0.5f + (float)(aux >> 28)) * 0.5f;
         const uint32_t q16 = pf_ld2_a2(b + 2 + 8 * sub + 2 * l4);
         const uint32_t g0 = __ldg(kInkIq3XxsGrid + (q16 & 0xFFu));
         const uint32_t g1 = __ldg(kInkIq3XxsGrid + (q16 >> 8));
         const uint32_t sg = pf_iq_signs8((aux >> (7 * l4)) & 127u);
-        res = pf_u8x8_sg_f16(g0, g1, sg, db);
+        res = pf_u8x8_sg_f16(g0, g1, sg, d, db);
     } else if constexpr (GT == 19) {
         const uint8_t* b = base + blk_idx * 50u;
         const float d = f16_to_f32((uint16_t)pf_ld2_a2(b));
         const uint32_t h = pf_ld2_a2(b + 34 + 2 * sub);
-        const float dl = d * (float)(2 * (int)((h >> 12) & 7u) + 1);
+        const float dl = (float)(2 * (int)((h >> 12) & 7u) + 1);
         const float delta = (h & 0x8000u) ? -0.125f : 0.125f;
         const uint32_t q = __ldg(b + 2 + 4 * sub + l4);
         const uint64_t g = __ldg(kInkIq1SGrid + (q | (((h >> (3 * l4)) & 7u) << 8)));
-        res = pf_i8x8_f16((uint32_t)g, (uint32_t)(g >> 32), dl, delta);
+        res = pf_iq1_f16(g,d,dl,delta);
     } else if constexpr (GT == 21) {
         const uint8_t* b = base + blk_idx * 110u;
         const float d = f16_to_f32((uint16_t)pf_ld2_a2(b));
         const uint32_t sc = (__ldg(b + 106 + (sub >> 1)) >> (4 * (sub & 1))) & 0xFu;
-        const float dl = d * (float)(1 + 2 * (int)sc);
+        const float dl = (float)(1 + 2 * (int)sc);
         const uint32_t qh = __ldg(b + 66 + sub);
         const uint32_t q16 = pf_ld2_a2(b + 2 + 8 * sub + 2 * l4);
         const uint32_t sg = __ldg(b + 74 + 4 * sub + l4);
         const uint32_t g0 = __ldg(kInkIq3SGrid + ((q16 & 0xFFu) | ((qh << (8 - 2 * l4)) & 256u)));
         const uint32_t g1 = __ldg(kInkIq3SGrid + ((q16 >> 8)    | ((qh << (7 - 2 * l4)) & 256u)));
-        res = pf_u8x8_sg_f16(g0, g1, sg, dl);
+        res = pf_u8x8_sg_f16(g0, g1, sg, d, dl);
     } else if constexpr (GT == 22) {
         const uint8_t* b = base + blk_idx * 82u;
         const float d = f16_to_f32((uint16_t)pf_ld2_a2(b));
         const uint32_t sc = __ldg(b + 74 + sub);
-        const float db = d * (0.5f + (float)((sc >> (l4 < 2 ? 0 : 4)) & 0xFu)) * 0.25f;
+        const float db = (0.5f + (float)((sc >> (l4 < 2 ? 0 : 4)) & 0xFu)) * 0.25f;
         const uint32_t qh = __ldg(b + 66 + sub);
         const uint32_t q  = __ldg(b + 2 + 4 * sub + l4);
         const uint32_t sg = __ldg(b + 34 + 4 * sub + l4);
         const uint64_t g  = __ldg(kInkIq2SGrid + (q | ((qh << (8 - 2 * l4)) & 0x300u)));
-        res = pf_u8x8_sg_f16((uint32_t)g, (uint32_t)(g >> 32), sg, db);
+        res = pf_u8x8_sg_f16((uint32_t)g, (uint32_t)(g >> 32), sg, d, db);
     } else if constexpr (GT == 23) {
         const uint8_t* b = base + blk_idx * 136u;
         const uint32_t h = pf_ld4_a2(b), sl = pf_ld4_a2(b + 4);
@@ -229,12 +245,12 @@ __global__ void __launch_bounds__(256) k_pf_decode_f16_q256(
         const uint32_t sc01 = pf_ld4_a2(b + 48), sc23 = pf_ld4_a2(b + 52);
         const float d = pf_iq1m_d_u2(sc01, sc23);
         const int sh = 16 * ((sub >> 1) & 1) + 6 * (sub & 1) + (l4 < 2 ? 0 : 3);
-        const float dl = d * (float)(2 * (int)((((sub & 4) ? sc23 : sc01) >> sh) & 7u) + 1);
+        const float dl = (float)(2 * (int)((((sub & 4) ? sc23 : sc01) >> sh) & 7u) + 1);
         const uint32_t hn = (pf_ld2_a2(b + 32 + 2 * sub) >> (4 * l4)) & 0xFu;
         const float delta = (hn & 8u) ? -0.125f : 0.125f;
         const uint32_t q = __ldg(b + 4 * sub + l4);
         const uint64_t g = __ldg(kInkIq1SGrid + (q | ((hn & 7u) << 8)));
-        res = pf_i8x8_f16((uint32_t)g, (uint32_t)(g >> 32), dl, delta);
+        res = pf_iq1_f16(g,d,dl,delta);
     }
     reinterpret_cast<uint4*>(out)[tid] = res;
 }
@@ -255,12 +271,12 @@ __global__ void __launch_bounds__(256) k_pf_decode_f16_iq4nl(
     const uint8_t* base = sec4_base + ex.body_off + (IS_DOWN ? (size_t)ex.dn_off : sizeof(InkGgufExpertHeader));
     const int l4 = (int)(tid & 3u);
     const uint8_t* b = base + blk_idx * 18u;
-    const float d = f16_to_f32((uint16_t)pf_ld2_a2(b));
+    const uint32_t d = pf_ld2_a2(b);
     const bool hi = (l4 >= 2);
     const int qoff = 2 + 8 * (l4 & 1);
     const uint32_t v0 = pf_iq4nl_lut4(pf_ld4_a2(b + qoff), hi);
     const uint32_t v1 = pf_iq4nl_lut4(pf_ld4_a2(b + qoff + 4), hi);
-    reinterpret_cast<uint4*>(out)[tid] = pf_i8x8_f16(v0, v1, d);
+    reinterpret_cast<uint4*>(out)[tid] = pf_bytes_f16(v0, v1, d);
 }
 
 template <bool IS_DOWN>
@@ -279,12 +295,12 @@ __global__ void __launch_bounds__(256) k_pf_decode_f16_q2_0(
     const uint8_t* base = sec4_base + ex.body_off + (IS_DOWN ? (size_t)ex.dn_off : sizeof(InkGgufExpertHeader));
     const int sub8 = (int)(tid & 7u);
     const uint8_t* b = base + blk_idx * 18u;
-    const float d = f16_to_f32((uint16_t)pf_ld2_a2(b));
+    const uint32_t d = pf_ld2_a2(b);
     const uint32_t qv = pf_ld2_a2(b + 2 + sub8 * 2);
-    const uint32_t lo = qv & 0xFFu, hi = qv >> 8;
-    const uint32_t c0 = (lo & 0x03u) | ((lo & 0x0Cu) << 6) | ((lo & 0x30u) << 12) | ((lo & 0xC0u) << 18);
-    const uint32_t c1 = (hi & 0x03u) | ((hi & 0x0Cu) << 6) | ((hi & 0x30u) << 12) | ((hi & 0xC0u) << 18);
-    reinterpret_cast<uint4*>(out)[tid] = pf_i8x8_f16(__vsub4(c0, 0x01010101u), __vsub4(c1, 0x01010101u), d);
+    const uint32_t s = d | (d << 16);
+    reinterpret_cast<uint4*>(out)[tid] = make_uint4(
+        pf_h2_mul(pf_q2_pair_h2(qv), s), pf_h2_mul(pf_q2_pair_h2(qv >> 4), s),
+        pf_h2_mul(pf_q2_pair_h2(qv >> 8), s), pf_h2_mul(pf_q2_pair_h2(qv >> 12), s));
 }
 
 template <bool IS_DOWN>
@@ -303,9 +319,9 @@ __global__ void __launch_bounds__(256) k_pf_decode_f16_q8_0(
     const uint8_t* base = sec4_base + ex.body_off + (IS_DOWN ? (size_t)ex.dn_off : sizeof(InkGgufExpertHeader));
     const int l4 = (int)(tid & 3u);
     const uint8_t* b = base + blk_idx * 34u;
-    const float d = f16_to_f32((uint16_t)pf_ld2_a2(b));
+    const uint32_t d = pf_ld2_a2(b);
     const uint8_t* qp = b + 2 + l4 * 8;
-    reinterpret_cast<uint4*>(out)[tid] = pf_i8x8_f16(pf_ld4_a2(qp), pf_ld4_a2(qp + 4), d);
+    reinterpret_cast<uint4*>(out)[tid] = pf_bytes_f16(pf_ld4_a2(qp), pf_ld4_a2(qp + 4), d);
 }
 
 // ============================================================================
@@ -763,9 +779,8 @@ __global__ void __launch_bounds__(SPLIT * 32) k_m1_dn_iq4nl_mma(
     float2 tot = part[0][gr];
 #pragma unroll
     for (int i = 1; i < SPLIT; ++i) { tot.x += part[i][gr].x; tot.y += part[i][gr].y; }
-    const float sc = hdr->dn_scale * topk_w[slot];
-    y_pair[(size_t)slot * kInkHidden + r]     = tot.x * sc;
-    y_pair[(size_t)slot * kInkHidden + r + 8] = tot.y * sc;
+    y_pair[(size_t)slot * kInkHidden + r]     = tot.x * hdr->dn_scale * topk_w[slot];
+    y_pair[(size_t)slot * kInkHidden + r + 8] = tot.y * hdr->dn_scale * topk_w[slot];
 }
 
 template <int SPLIT>
@@ -817,9 +832,8 @@ __global__ void __launch_bounds__(SPLIT * 32) k_m1_dn_q2_0_mma(
     float2 tot = part[0][gr];
 #pragma unroll
     for (int i = 1; i < SPLIT; ++i) { tot.x += part[i][gr].x; tot.y += part[i][gr].y; }
-    const float sc = hdr->dn_scale * topk_w[slot];
-    y_pair[(size_t)slot * kInkHidden + r]     = tot.x * sc;
-    y_pair[(size_t)slot * kInkHidden + r + 8] = tot.y * sc;
+    y_pair[(size_t)slot * kInkHidden + r]     = tot.x * hdr->dn_scale * topk_w[slot];
+    y_pair[(size_t)slot * kInkHidden + r + 8] = tot.y * hdr->dn_scale * topk_w[slot];
 }
 
 inline bool pf_m1_gu_supported(uint32_t t) {
@@ -842,7 +856,7 @@ inline bool gsq_m1_iq_tc(
         const char* pd = std::getenv("SHUNTMOD_INK_PLANAR_DENSE");
         return (pd && *pd && pd[0] != '0') ? 1 : 0;
     }();
-    if (!m1_on) return false;
+    if (!m1_on && !info.tc_iq) return false;
     if (info.has_sf4 || info.has_mx8 || info.has_sk || info.mixed_gu_dn) return false;
     if (!pf_m1_gu_supported(info.gguf_gu_t) || !pf_m1_dn_supported(info.gguf_dn_t)) return false;
 

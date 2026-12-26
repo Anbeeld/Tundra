@@ -80,6 +80,7 @@ struct CandRows {
     std::vector<float> val;
     std::vector<int32_t> idx;
     std::vector<uint8_t> finite;
+    bool allow_top1 = false; // greedy caller permits k=1; row stride stays kInkCandidates
 };
 
 class InkBackend {

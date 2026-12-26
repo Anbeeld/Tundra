@@ -15,11 +15,32 @@
 
 inline constexpr int kFmtQ8_0P_Load = 106;
 
-// 0 = off (default unless SHUNTMOD_INK_PLANAR_DENSE=1), 1 = attn + unembed, 2 = attn only, 3 = unembed only.
+// The front end has already checked single-device support. Only opt in
+// automatically for an SM86 GSQ trunk; never compact unrelated GGUF files.
+inline bool ampere_compact = false;
+inline bool ampere_planar = false;
+inline bool& keep_q8_0_dense();
+template<class Config, class Supported>
+inline bool compact_policy(const Config& cfg, Supported supported) {
+    const bool explicit_dspark = cfg.draft_mode != "off" && !cfg.bopts.dspark_path.empty();
+    const char* e = std::getenv("STRATA_INK_GGUF_COMPACT");
+    ampere_compact = allow_prefold && keep_q8_0_dense();
+    if (ampere_compact && explicit_dspark && !std::getenv("STRATA_INK_DRAFTER")) {
+#ifdef _WIN32
+        _putenv_s("STRATA_INK_DRAFTER", "dspark");
+#else
+        setenv("STRATA_INK_DRAFTER", "dspark", 0);
+#endif
+    }
+    if (e && *e) return allow_prefold && !std::strcmp(e, "1") && supported(cfg.bopts.gpu_index);
+    return ampere_compact;
+}
+
+// 0 = off, 1 = attn + unembed, 2 = attn only, 3 = unembed only.
 inline int ink_planar_dense_mode() {
     if (!allow_prefold) return 0;
     const char* e = std::getenv("SHUNTMOD_INK_PLANAR_DENSE");
-    if (!e || !*e) return 0;
+    if (!e || !*e) return ampere_planar ? 2 : 0;
     if (std::strcmp(e, "0") == 0 || std::strcmp(e, "off") == 0) return 0;
     if (std::strcmp(e, "2") == 0 || std::strcmp(e, "attn") == 0) return 2;
     if (std::strcmp(e, "3") == 0 || std::strcmp(e, "unembed") == 0) return 3;

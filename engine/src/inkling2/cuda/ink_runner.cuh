@@ -2468,9 +2468,7 @@ struct InkCudaModel {
                     else if (gh.gu_type != gt || gh.dn_type != dt) { uni = false; break; }
                 }
                 if (uni && !first) {
-                    moe_info[il].gguf_gu_t = gt;
-                    moe_info[il].gguf_dn_t = dt;
-                    moe_info[il].verify_iq = verify_iq::requested(std::getenv("STRATA_INK_VERIFY_IQ"), gt, dt);
+                    verify_iq::configure(moe_info[il], gt, dt, sm_cc == 86 && mf.m.embed_host_tail && !ls_active && !ep2_active && !layer_has_host[il]);
                 }
             }
         }
@@ -5810,6 +5808,7 @@ struct InkCudaRunner : InkControlState {
         prof_mark_end(2); prof_mark_start();
         bool has_attn_amax = false;
         bool wo_h2_ready = false;
+        bool wo_sconv_done = false, wo_packed = false;
         {
             const int cur_cc = m.ls_active ? m.stage_cc[cur_stage] : m.sm_cc;
             dim3 gr(kInkHeads, M);
@@ -5981,7 +5980,7 @@ struct InkCudaRunner : InkControlState {
                         reinterpret_cast<__half2*>(d_x_bf16), M, n_sp);
                     wo_h2_ready = true;
                 } else {
-                    k_ink_flash_gqa_merge<<<gr, 128, 0, st>>>(d_attn_pm, d_attn_pl, d_attn_po, d_gate_attn, d_attn_out, M, n_sp);
+                    wo_packed = ink_q8p_merge(*this, cur_cc, ti_wq.fmt, mode, M, n_sp, gr);
                 }
               }
             } else if (use_rtx_pf_attn) {
@@ -5999,6 +5998,7 @@ struct InkCudaRunner : InkControlState {
                     if (is_swa) rtx5090::k_ink_flash_gqa_pf_sm120<32, false><<<gpf, 128, 0, st>>>(d_q, d_r, d_rtx_rel_proj_T[ip], d_sinks, d_gate_attn, kv_desc[visit], slot0, p0_val, M, d_attn_out, am_ptr);
                     else        rtx5090::k_ink_flash_gqa_pf_sm120<64, false><<<gpf, 128, 0, st>>>(d_q, d_r, d_rtx_rel_proj_T[ip], d_sinks, d_gate_attn, kv_desc[visit], slot0, p0_val, M, d_attn_out, am_ptr);
                 }
+            } else if (mode == 0 && !t2_attn && ink_q8p_prefill(*this, cur_cc, ti_wq.fmt, kv_desc[visit], slot0, M, p0_val)) {
             } else if (mode == 0 && M >= 64 && cur_cc >= 80 && m.all_sf4_vram && ink_rtx5060ti_cfg(m.primary_gpu).prefill_lm && !t2_attn) {
                 // 5060 Ti family: fused hardware-FP8->FP16x2 register-Q Flash-Attention-2 (64x32 tile, no d_pf_s/d_pf_p DRAM traffic, no pack_kv)
                 k_ink_flash_pf_mma<<<dim3((M + 63) / 64, kInkHeads), 128, 0, st>>>(
@@ -6174,9 +6174,8 @@ struct InkCudaRunner : InkControlState {
                 }
             }
         }
-        bool wo_sconv_done = false;
         if (!wo_fp8_done && mode == 0 && M == 1 && !dbg_hash_on && !pf_bf16_res && slot_bank_key(slot0) == 0 && m.tinfo(p + ".attn.wo_ud.weight").fmt == kFmtQ8_0P) {
-            wo_sconv_done = wo_fp8_done = ink_q8p_wo_sconv_m1(st, m.trunk_ptr_stage(cur_stage, p + ".attn.wo_ud.weight"), kInkHidden, kInkQDim, d_attn_out, d_cur, m.d_sconv_attn[ip], d_sconv_pool[visit] + (size_t)(2 * kInkKVDim) * 3 * max_slots + (size_t)slot0 * 3 * kInkHidden, (ip % m.man.c.block_size == 0) ? d_blocks[n_blocks] : nullptr);
+            wo_sconv_done = wo_fp8_done = ink_q8p_wo_sconv_m1(st, m.trunk_ptr_stage(cur_stage, p + ".attn.wo_ud.weight"), kInkHidden, kInkQDim, d_attn_out, d_cur, m.d_sconv_attn[ip], d_sconv_pool[visit] + (size_t)(2 * kInkKVDim) * 3 * max_slots + (size_t)slot0 * 3 * kInkHidden, (ip % m.man.c.block_size == 0) ? d_blocks[n_blocks] : nullptr, wo_packed ? d_w_scratch : nullptr);
         }
         if (!wo_fp8_done) linear(p + ".attn.wo_ud.weight", d_attn_out, d_wo_raw, M, 0, false, (mode == 2));
         prof_mark_end(4); prof_mark_start();

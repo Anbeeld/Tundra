@@ -120,6 +120,7 @@ struct DepthStatePtrs {
     const float* p[8];
     int count;  // total states = n_blocks + 1 (last is cur)
 };
+#include "../../../../downstream/inkling/residual.cuh"
 
 __global__ void INK_AMPERE_BOUNDS(256) k_ink_attn_res_mix(
     DepthStatePtrs states,
@@ -176,7 +177,7 @@ __global__ void INK_AMPERE_BOUNDS(256) k_ink_attn_res_mix(
         }
     }
     __syncthreads();
-    if (tid == 0) {
+    if (!ink_mix_weights(s_wred, s_prob, n_q, S, D, inv_sqrt_d) && tid == 0) {
         for (int s = 0; s < S; ++s) {
             float ss = 0.0f;
 #pragma unroll
@@ -595,7 +596,7 @@ __global__ void __launch_bounds__(256) k_ink_attn_res_3x_cat_rms(
             if (lane == 0) { s_wred[s][0][warp] = ss; s_wred[s][1][warp] = dot; }
         }
         __syncthreads();
-        if (tid == 0) {
+        if (!ink_mix_weights(s_wred, &s_prob, 1, S, D, inv_sqrt_d) && tid == 0) {
             float mx = -1e30f;
             for (int s = 0; s < S; ++s) {
                 float ss = 0.0f, ds_v = 0.0f;
@@ -709,7 +710,7 @@ __global__ void __launch_bounds__(256) k_ink_mlp_res_cat_rms(
         if (lane == 0) { s_wred[s][0][warp] = ss; s_wred[s][1][warp] = dot; }
     }
     __syncthreads();
-    if (tid == 0) {
+    if (!ink_mix_weights(s_wred, &s_prob, 1, S, D, inv_sqrt_d) && tid == 0) {
         float mx = -1e30f;
         for (int s = 0; s < S; ++s) {
             float ss = 0.0f, ds_v = 0.0f;
@@ -789,15 +790,6 @@ __global__ void __launch_bounds__(256) k_ink_moe_reduce8_sconv_m1(
     history[0 * kInkHidden + c] = h1;
     history[1 * kInkHidden + c] = h2;
     history[2 * kInkHidden + c] = cur;
-}
-
-// Disabled rows already received their fused residual. Never read their scratch.
-__global__ void __launch_bounds__(256) k_ink_add_pending(
-    float* dst, const float* pending, const int32_t* slots, const int* enabled) {
-    const int b=blockIdx.y, c=blockIdx.x*256+threadIdx.x;
-    if (c>=kInkHidden || !enabled[slots[b]]) return;
-    const size_t i=size_t(b)*kInkHidden+c;
-    dst[i]+=pending[i];
 }
 
 __global__ void __launch_bounds__(256) k_ink_moe_reduce8_sconv_batched(

@@ -4,10 +4,10 @@ Use a public IQ3_XXS or IQ2_S target and the matching projector and drafter from
 [ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF).
 
 ```sh
-SHUNTMOD_INK_DRAFTER=dspark ./shuntmod-inkling \
+./shuntmod-inkling \
   --model "$DIR/Inkling-2-Mini-GSQ-RCO-IQ3_XXS.gguf" \
   --vision "$DIR/mmproj-Inkling-2-Mini-BF16.gguf" \
-  --draft on --dspark "$DIR/dspark-Inkling-2-Mini-Q8_0.gguf" \
+  --draft dspark --dspark "$DIR/dspark-Inkling-2-Mini-Q8_0.gguf" \
   --kv fp8 --ctx 131072 --serve
 ```
 
@@ -22,30 +22,41 @@ interleaved RGB input. The original weight files stay unchanged.
 ## Reproducing comparisons
 
 - Plain decoding uses `--draft off` with no drafter path.
-- `SHUNTMOD_INK_GGUF_COMPACT=1` selects the compact trunk used by stock for
-  these files. It changes dense and output projection arithmetic.
+- A single SM86 CUDA card selects the compact GSQ-RCO trunk with planar
+  Q8_0 attention, BF16 sink and Q8_ROW controllers and output projection.
+  An explicit DSpark path selects DSpark when drafting is enabled. Keep
+  `SHUNTMOD_INK_DRAFTER=dspark` explicit on other targets. The compact
+  trunk changes dense and output arithmetic relative to BF16.
 - `SHUNTMOD_INK_STOCK_IQ1_M=1` additionally reproduces the v0.2.43 SF4
   conversion of IQ1_M layers for comparisons. Leave it unset to run native
   IQ1_M. A conversion can change generated tokens.
-- `SHUNTMOD_INK_VERIFY_IQ=1` keeps both G32 activation roundings. For
-  homogeneous GSQ layers at widths 1 to 8 it uses a split INT8 tensor-core
-  down projection for IQ4_NL. Q2_0 and gate/up keep their lane-wise sums.
-  FP16 experts are retained as a numerical test reference only.
-- `SHUNTMOD_INK_LOOKUP=1` lets single-slot DSpark on sm_86 propose a repeated
+- For supported resident IQ layers, single-token and grouped verification
+  use matching two-limb FP16 gate/up and FP16 down reductions at widths
+  1 through 8. To compare with G32 use `SHUNTMOD_INK_VERIFY_IQ=1` and
+  `SHUNTMOD_INK_M1_IQ_TC=0` together. To disable grouped dispatch set
+  both switches to 0.
+- Prefix lookup lets single-slot DSpark on sm_86 propose a repeated
   suffix before running the drafter. It looks back up to 8192 tokens, matches
   3 to 32 IDs, and offers up to 7 tokens. The target still verifies every
-  proposal. No match falls through to the existing beam search.
+  proposal. No match falls through to the existing beam search. Defaults
+  for this path are beam 1, cost 18 and plain 1. Explicit spec options
+  take priority. Set `SHUNTMOD_INK_LOOKUP=0` to disable lookup.
 - For greedy comparisons keep the same prompt, KV type, compact setting and
   control vector. Check the actual ID stream, not only the decoded string.
   The global FP8 path uses the same per-row attention reduction when the
   allocated cache reaches the tensor-core rule threshold.
 
-Keep `SHUNTMOD_INK_PLANAR_DENSE` and `SHUNTMOD_INK_M1_IQ_TC` off for
-exact greedy comparisons. Planar Q8_0 changes dense projection arithmetic.
-It also enables single-token FP16 expert tiles unless overridden with
-`SHUNTMOD_INK_M1_IQ_TC=0`. Neither setting guarantees token parity with
-grouped verification. Prefix lookup and grouped verification are separate
-opt-ins.
+The planar window uses two signed base-128 digits per activation with one
+scale per 32 channels. `SHUNTMOD_INK_PLANAR_DIGITS=2` selects integer MMA,
+1 (default) uses DP4A, and 0 selects the FP16 tile. `SHUNTMOD_INK_PLANAR_SCALAR=1`
+overrides these for the scalar reference. The modes have different sum
+orders. Use the same mode for plain and DSpark, and start a new process
+after changing options. `SHUNTMOD_INK_PLANAR_FLASH=2` applies fused FP8
+attention to eligible prefill chunks; 1 excludes the first chunk, 0 leaves
+the original planner in charge. For a noncompact baseline set
+`SHUNTMOD_INK_GGUF_COMPACT=0`, `SHUNTMOD_INK_Q8_0_DENSE=0`,
+`SHUNTMOD_INK_PLANAR_DENSE=0` and `SHUNTMOD_INK_M1_IQ_TC=0`. Parity
+between two greedy runs is not a guarantee of parity with a BF16 run.
 
 ## Numerical checks
 
@@ -62,8 +73,14 @@ nvcc -O3 -arch=sm_86 -std=c++20 --expt-relaxed-constexpr $inc \
   "$B/libstrata_quant.a" -lcublas -lgomp -o "$TMPDIR/g32test"
 nvcc -O3 -arch=sm_86 -std=c++20 --expt-relaxed-constexpr $inc \
   downstream/inkling/test_tc_verify.cu -lcublas -o "$TMPDIR/tctest"
+nvcc -O3 -arch=sm_86 -std=c++20 --expt-relaxed-constexpr $inc \
+  downstream/inkling/test_window.cu -lcublas -o "$TMPDIR/windowtest"
+nvcc -O3 -arch=sm_86 -std=c++20 --expt-relaxed-constexpr $inc \
+  downstream/inkling/test_greedy.cu -lcublas -o "$TMPDIR/greedytest"
 "$TMPDIR/g32test"
 "$TMPDIR/tctest"
+"$TMPDIR/windowtest"
+"$TMPDIR/greedytest"
 ```
 
 ## Origin

@@ -1591,6 +1591,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         for (int wi = 0; wi < n_want; ++wi) if (!reqs[logit_slots[wi]].s.greedy()) { batch.sampled_rows = true; break; }
         std::string ferr;
         CandRows cand;
+        cand.allow_top1 = use_cand && !batch.sampled_rows;
         bool fwd_ok = true;
         if (use_cand) {
             fwd_ok = backend.forward_batch_cand(batch, cand, ferr);

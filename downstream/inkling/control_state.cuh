@@ -18,6 +18,17 @@ struct InkControlState {
         INK_CK(cudaMemcpyAsync(bank_on+slot, flags+int(enabled), sizeof(int), cudaMemcpyHostToDevice, st));
         bank_enabled[slot]=enabled;
     }
+    template<class Model>
+    bool load_resident_bank(const std::string& path, const Model& model, int slots, std::string& err) {
+        if (path.empty()) return true;
+        if (model.ls_active || model.ep2_active || model.n_host_experts) {
+            err="control bank requires one GPU and resident experts";
+            return false;
+        }
+        try { load_bank(path, slots); }
+        catch(const std::exception& e) { err=e.what(); return false; }
+        return true;
+    }
     void load_bank(const std::string& path, int max_slots) {
         bank_enabled.assign(max_slots,1);
         control=strata::kernels::ControlBank::load(path,kInkHidden,kInkPhysLayers,kInkVisits);

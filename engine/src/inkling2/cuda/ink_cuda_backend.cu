@@ -14,6 +14,7 @@
 #include "ink_spec.cuh"
 #include "../../../../downstream/inkling/lookup.hpp"
 #include "ink_topk.cuh"
+#include "../../../../downstream/inkling/greedy.cuh"
 #include "ink_vision_cuda.cuh"
 #include "ink_vision_policy.h"
 #include "strata/core/arch_probe.hpp"
@@ -818,14 +819,7 @@ public:
             }
             try {
                 runner_->init(max_slots_, std::max(256, opts.max_ctx), chunk_try, cuda_kvd, kv_offload_mode);
-                if (!opts.control_bank.empty()) {
-                    if (model_.ls_active || model_.ep2_active || model_.n_host_experts) {
-                        err="control bank requires one GPU and resident experts";
-                        return false;
-                    }
-                    try { runner_->load_bank(opts.control_bank, runner_->max_slots); }
-                    catch(const std::exception& e) { err=e.what(); return false; }
-                }
+                if (!runner_->load_resident_bank(opts.control_bank, model_, runner_->max_slots, err)) return false;
                 break;
             } catch (const strata::ink::InkAllocFailure& ex) {
                 runner_->free_all();
@@ -890,7 +884,7 @@ public:
         }
         strata::ink::ink_alloc_throws() = false;
         if (dspark_ && dspark_->ready) runner_->tc_rule_block = dev_cc_ != 86 || !model_.moe_info[0].has_gguf;
-        lookup_ = dev_cc_ == 86 && max_slots_ == 1 && dspark_ && dspark_->ready && !dspark_->df2 && strata::ink::lookup::enabled();
+        lookup_ = dev_cc_ == 86 && max_slots_ == 1 && dspark_ && dspark_->ready && !dspark_->df2 && strata::ink::lookup::configure(spec_cfg_, opts, gguf_detail::ampere_planar);
         // #6770: the K/V of one slot grows through virtual memory (no copy), so with --kv-offload off it can use every free byte; what it can still hold after the drafter took its share
         // is what the context may be. The plan at the start (before the drafter's fused weights, the DFlash 2 codebooks and rings) cannot know that: the context the server announces is
         // set here, to what the card really reaches (never above what was asked), instead of a number that fails at run time with a gigabyte free.
@@ -1625,6 +1619,10 @@ public:
             if (hp) INK_CK(cudaStreamSynchronize(runner_->st));
             auto hq1 = hnow();
             if (cand_out && topk_.ensure(nw)) {
+                if (!hs_chk && nw == 1 && cand_out->rows == 1 && cand_out->allow_top1 && dev_cc_ == 86) {
+                    strata::ink::greedy_row(topk_, runner_->d_logits, V, runner_->st, *cand_out);
+                    return;
+                }
                 // candidate rows: the 128 best (id, logit) of each wanted row and its finite flag; no full row leaves the card
                 INK_CK(topk_.run(runner_->d_logits, nw, V, runner_->st));
                 if (steptime_e1 && nw == 1 && StepTimeGuard::on()) cudaEventRecord(steptime_e1, runner_->st);

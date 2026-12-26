@@ -400,6 +400,7 @@ struct GgufAdapter {
 
         // Compact trunk (CUDA, one GPU): only for a file with GSQ-RCO expert types, unless STRATA_INK_GGUF_COMPACT says otherwise.
         bool compact_trunk = false;
+        gguf_detail::ampere_planar = false;
         if (gguf_detail::compact_trunk_allowed() && is_rewrite_layout) {
             bool rco = false;
             for (int il = 0; il < 64; ++il) {
@@ -410,6 +411,7 @@ struct GgufAdapter {
             }
             const char* ce = std::getenv("STRATA_INK_GGUF_COMPACT");
             compact_trunk = (ce && ce[0] == '0') ? false : ((ce && ce[0] == '1') ? true : rco);
+            gguf_detail::ampere_planar = gguf_detail::ampere_compact && compact_trunk && rco;
         }
 
         // 1. Parse InkCfg from GGUF metadata (supports BOTH llama.cpp master & PR #32187 keys)

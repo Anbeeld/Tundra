@@ -1,6 +1,17 @@
 // MIT License, Copyright (c) 2026 alesha-pro
 #pragma once
 #include "iq4_split.cuh"
+inline void configure(InkLayerMoeInfo& info, uint32_t gu, uint32_t down, bool ampere) {
+    info.gguf_gu_t = gu;
+    info.gguf_dn_t = down;
+    const char* verify = std::getenv("STRATA_INK_VERIFY_IQ");
+    const char* m1 = std::getenv("SHUNTMOD_INK_M1_IQ_TC");
+    const char* dense = std::getenv("SHUNTMOD_INK_PLANAR_DENSE");
+    const bool automatic = ampere && !(dense && (!std::strcmp(dense,"0") || !std::strcmp(dense,"off")));
+    const bool tc = m1 && *m1 ? m1[0] == '1' : automatic;
+    info.verify_iq = requested(verify ? verify : (tc ? "1" : nullptr), info.gguf_gu_t, info.gguf_dn_t);
+    info.tc_iq = info.verify_iq && tc;
+}
 // The FP16 oracle above is not interchangeable with a G32 target. In
 // particular, quantize again *after* the nonlinearity, from the FP32 result.
 // The IQ4_NL down matrix has one scale per 32 weights. Its integer MMA
@@ -38,6 +49,8 @@ inline void exact_rows(cudaStream_t st, int T, int groups, const uint8_t* base,
 inline bool launch(cudaStream_t st, int T, int groups, const uint8_t* base, const InkExpertDev* ex,
                    const InkLayerMoeInfo& info, const float* x, InkMoeWorkspace& ws, bool packed = false) {
     if (T < 1 || T > 8 || !info.verify_iq) return false;
+    // Both paths must use the same limbs, split reductions and down scaling.
+    if (info.tc_iq) return launch_fp16(st, T, groups, base, ex, info, x, ws);
     if (!packed)
         k_ink_quant_q8_1_g32<<<T * (kInkHidden / 256), 256, 0, st>>>(x, ws.xq_g32, T, kInkHidden);
     if (T == 1) exact_rows<1>(st, T, groups, base, ex, info, x, ws);

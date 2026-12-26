@@ -252,6 +252,7 @@ __global__ void __launch_bounds__(32) k_ink_router_select_topk8(
     int best_id[kInkTopK];
     float best_p[kInkTopK];
     float psum = 0.0f;
+#include "../../../../downstream/inkling/router_sm86.inl"
 #pragma unroll
     for (int k = 0; k < kInkTopK; ++k) {
         float mv = -1e30f;
@@ -4171,7 +4172,7 @@ struct InkLayerMoeInfo {
     bool has_mx8  = false;
     bool has_sk   = false;
     bool has_gguf = false;
-    bool verify_iq = false;     // decided once, after validating every expert in this layer
+    bool verify_iq = false, tc_iq = false;  // validated once for the entire layer
     uint32_t gguf_gu_t = 0;     // the ggml type of the gate/up (down) matrices of every GGUF_RAW expert of the layer, 0 when they differ or are unknown
     uint32_t gguf_dn_t = 0;
     uint32_t sk_gu_mask = 0;
@@ -4407,6 +4408,7 @@ inline void launch_ink_moe_dispatch_only(
     InkMoeWorkspace& ws,
     bool force_exact_dec,
     bool quant_x_done = false) {
+    if (M == 1 && info.tc_iq && !ink_tail_cfg().on && gsq_m1_iq_tc(st, info, sec4_base, experts, ws, x_f32)) return;
     // For 128-expert Top-8 MoE, M<=16 (all spec verify trees) averages ~1..1.5 tok/active-expert (fast decode kernel);
     // M>=24 (c=32, c=64, prefill) gets 2x-3x speedup from Blackwell sm_120a / INT8 / FP16 Tensor Cores!
     const bool use_sm120_tc = ((!force_exact_dec && M >= 24) || (ws.sm120_tc_smallm && M >= 4)) && sm120::available();

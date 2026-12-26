@@ -13,6 +13,16 @@ namespace strata::ink {
 
 inline constexpr int kFmtQ8_0P = 106;
 
+#include "grouped_prefill.cuh"
+
+inline bool ink_q8p_scalar() {
+    static const bool scalar = [] {
+        const char* e = std::getenv("SHUNTMOD_INK_PLANAR_SCALAR");
+        return e && e[0] == '1';
+    }();
+    return scalar;
+}
+
 __device__ __forceinline__ uint32_t q8p_h2_sub(uint32_t a, uint32_t b) {
     const __half2 ha = *reinterpret_cast<const __half2*>(&a);
     const __half2 hb = *reinterpret_cast<const __half2*>(&b);
@@ -99,21 +109,10 @@ __global__ void __launch_bounds__(256) k_q8p_decode_f16_vec8(
     const size_t i8 = (size_t)blockIdx.x * 256u + (size_t)threadIdx.x;
     if (i8 >= n8) return;
     const uint2 w = __ldg(reinterpret_cast<const uint2*>(q) + i8);
-    const float dv = f16_to_f32(__ldg(d + (i8 >> 2)));
-    const __half2 h0 = __floats2half2_rn(dv * (float)(int8_t)(w.x & 0xFFu),
-                                         dv * (float)(int8_t)((w.x >> 8) & 0xFFu));
-    const __half2 h1 = __floats2half2_rn(dv * (float)(int8_t)((w.x >> 16) & 0xFFu),
-                                         dv * (float)(int8_t)(w.x >> 24));
-    const __half2 h2 = __floats2half2_rn(dv * (float)(int8_t)(w.y & 0xFFu),
-                                         dv * (float)(int8_t)((w.y >> 8) & 0xFFu));
-    const __half2 h3 = __floats2half2_rn(dv * (float)(int8_t)((w.y >> 16) & 0xFFu),
-                                         dv * (float)(int8_t)(w.y >> 24));
-    uint4 u;
-    u.x = *reinterpret_cast<const uint32_t*>(&h0);
-    u.y = *reinterpret_cast<const uint32_t*>(&h1);
-    u.z = *reinterpret_cast<const uint32_t*>(&h2);
-    u.w = *reinterpret_cast<const uint32_t*>(&h3);
-    reinterpret_cast<uint4*>(out)[i8] = u;
+    const uint32_t dv = __ldg(d + (i8 >> 2));
+    const uint32_t s = dv | (dv << 16);
+    reinterpret_cast<uint4*>(out)[i8] = make_uint4(
+        q8p_h2(w.x,s), q8p_h2(w.x >> 16,s), q8p_h2(w.y,s), q8p_h2(w.y >> 16,s));
 }
 
 template <int WARPS>
@@ -131,6 +130,8 @@ __global__ void __launch_bounds__(WARPS * 32) k_q8p_mv_m1(
     const int row1 = row0 + 1;
     const int lane = threadIdx.x & 31;
     if (row0 >= N) return;
+    x += blockIdx.y * K;
+    y += blockIdx.y * N;
     const bool has1 = (row1 < N);
     const int nblk = K >> 5;
     const uint16_t* dr0 = d + (size_t)row0 * nblk;
@@ -193,6 +194,9 @@ __global__ void __launch_bounds__(WARPS * 32) k_q8p_mv_m1(
     }
 }
 
+#include "dense_window.cuh"
+#include "merge_window.cuh"
+
 template <int WARPS>
 __global__ void __launch_bounds__(WARPS * 32) k_q8p_qkv_m1(
     const int8_t* __restrict__ q,
@@ -213,10 +217,29 @@ __global__ void __launch_bounds__(WARPS * 32) k_q8p_qkv_m1(
     const uint16_t* __restrict__ w_kd_bf16,
     const uint16_t* __restrict__ w_vd_bf16,
     float* __restrict__ out_kd,
-    float* __restrict__ out_vd) {
-    const int row0 = (blockIdx.x * WARPS + (threadIdx.x >> 5)) * 2;
+    float* __restrict__ out_vd, Q8pWindow digits = {}, int pack_ctas = 0) {
+    if (blockIdx.x < pack_ctas) {
+        const int ix = blockIdx.x * (WARPS * 32) + threadIdx.x;
+        const int part = ix / 2304;
+        const int i = blockIdx.y * 2304 + ix % 2304;
+        const float* src = part == 0 ? in_q : part == 1 ? in_k : in_v;
+        q8p_pack(digits, (part * gridDim.y * 2304 + i) / 32, src[i]);
+        return;
+    }
+    const int row0 = ((blockIdx.x-pack_ctas) * WARPS + (threadIdx.x >> 5)) * 2;
     const int lane = threadIdx.x & 31;
     if (row0 >= n_total) return;
+    in_q += blockIdx.y * K;
+    in_k += blockIdx.y * K;
+    in_v += blockIdx.y * K;
+    out_q += blockIdx.y * 3072;
+    out_r += blockIdx.y * 384;
+    out_gate += blockIdx.y * 3072;
+    out_k += blockIdx.y * 1024;
+    out_v += blockIdx.y * 1024;
+    out_sink += blockIdx.y * 24;
+    if (out_kd) out_kd += blockIdx.y * 32;
+    if (out_vd) out_vd += blockIdx.y * 32;
 
     if (row0 >= n_q8_valid) {
         const int tail = row0 - n_q8_valid;
@@ -661,14 +684,16 @@ inline void ink_q8p_linear(
     __half* w_scr, size_t w_scr_elems, __half* x_scr) {
     const int8_t* q = reinterpret_cast<const int8_t*>(W);
     const uint16_t* d = reinterpret_cast<const uint16_t*>(W + (size_t)N_pad * K);
-    if (M == 1) {
-        k_q8p_mv_m1<4><<<(N_out + 7) / 8, 128, 0, st>>>(q, d, N_out, K, X, Y, nullptr, nullptr, nullptr, 0.0f);
+    if (M <= 8 && ink_q8p_scalar()) {
+        k_q8p_mv_m1<4><<<dim3((N_out + 7) / 8, M), 128, 0, st>>>(q, d, N_out, K, X, Y, nullptr, nullptr, nullptr, 0.0f);
         return;
     }
+    if (K == 3072 && N_out == 2304 && q8p_window<3072>(st, q, d, N_out, M, w_scr, w_scr_elems,
+            X, nullptr, nullptr, true, {Y, nullptr, nullptr, nullptr, nullptr, nullptr})) return;
     const size_t x4 = ((size_t)M * K) >> 2;
     k_q8p_f32_to_f16_vec4<<<(unsigned)((x4 + 255u) / 256u), 256, 0, st>>>(X, x_scr, x4);
     if (M <= 16) {
-        k_q8p_mma_tile<4><<<dim3((N_out + 15) / 16, (M + 7) / 8), 128, 0, st>>>(
+        k_q8p_mma_tile<8><<<dim3((N_out + 15) / 16, (M + 7) / 8), 256, 0, st>>>(
             q, d, N_out, K, x_scr, M, Y, N_out);
         return;
     }
@@ -699,13 +724,37 @@ inline void ink_q8p_unembed_m1(
     k_q8p_mv_m1<4><<<(V + 7) / 8, 128, 0, st>>>(q, d, V, K, X, d_logits, nullptr, nullptr, nullptr, softcap);
 }
 
+struct Q8pSconv {
+    const float* w;
+    float* h;
+    float* save;
+    __device__ __forceinline__ void operator()(float* y, int r, float acc) const {
+        const float4 sw = reinterpret_cast<const float4*>(w)[r];
+        const float a = h[r], b = h[2304+r], c = h[4608+r];
+        const float old = y[r];
+        if (save) save[r] = old;
+        y[r] = ink_sconv_step(a,b,c,acc,sw,false,make_float4(0,0,0,0),
+                              0.44721359549995793f,save ? 0.f : old,!save);
+        h[r]=b; h[2304+r]=c; h[4608+r]=acc;
+    }
+};
 inline bool ink_q8p_wo_sconv_m1(
     cudaStream_t st,
     const uint8_t* W, int N, int K,
     const float* X, float* d_cur,
-    const float* sconv_w, float* hslot, float* blk_save = nullptr) {
+    const float* sconv_w, float* hslot, float* blk_save, void* packed) {
     const int8_t* q = reinterpret_cast<const int8_t*>(W);
     const uint16_t* d = reinterpret_cast<const uint16_t*>(W + (size_t)N * K);
+    if (packed && N==2304 && K==3072) {
+        const Q8pWindow x = q8p_wo_input(packed);
+        const Q8pSconv op{sconv_w,hslot,blk_save};
+        if (q8p_digits_mode()==2)
+            k_q8p_digit_tile<3072,Q8pSconv><<<N/16,256,0,st>>>(q,d,x,{d_cur},1,true,N,op);
+        else
+            k_q8p_window<3072,1,Q8pSconv><<<N/4,128,0,st>>>(q,d,x,{d_cur},1,true,N,op);
+        return true;
+    }
+    if (!ink_q8p_scalar()) return false;
     k_q8p_mv_m1<4><<<(N + 7) / 8, 128, 0, st>>>(q, d, N, K, X, d_cur, sconv_w, hslot, blk_save, 0.0f);
     return true;
 }
@@ -728,15 +777,36 @@ inline int ink_q8p_qkv(
     const int8_t* q = reinterpret_cast<const int8_t*>(W);
     const uint16_t* d = reinterpret_cast<const uint16_t*>(W + (size_t)N_pad * K);
 
-    if (M == 1) {
+    if (M <= 8 && ink_q8p_scalar()) {
         const uint16_t* sb = has_q8_sink ? nullptr : w_sink_bf16;
         const bool do_dyn = (w_kd_bf16 != nullptr && w_vd_bf16 != nullptr);
         const int n_total = n_q8_valid + (sb ? 24 : 0) + (do_dyn ? 64 : 0);
-        k_q8p_qkv_m1<4><<<(n_total + 7) / 8, 128, 0, st>>>(
+        k_q8p_qkv_m1<4><<<dim3((n_total + 7) / 8, M), 128, 0, st>>>(
             q, d, n_q8_valid, n_total, K, in_q, in_k, in_v,
             out_q, out_r, out_gate, out_k, out_v, out_sink,
             sb, do_dyn ? w_kd_bf16 : nullptr, do_dyn ? w_vd_bf16 : nullptr, out_kd, out_vd);
         return ((has_q8_sink || sb != nullptr) ? 1 : 0) | (do_dyn ? 2 : 0);
+    }
+
+    // The default BF16 GEMV switches to a reduced-precision GEMM at
+    // width eight. Keep sink and dynamic taps on a single row reduction.
+    int done = has_q8_sink ? 1 : 0;
+    if (M <= 8) {
+        const int tail = (w_sink_bf16 ? 24 : 0) + (w_kd_bf16 ? 64 : 0);
+        const int plane_rows = (share_qkv ? 1 : 3) * M;
+        const bool pack = K == 2304 && w_scr && q8p_digits_mode() &&
+                          w_scr_elems >= size_t(plane_rows)*72*34;
+        const int extra = pack ? (share_qkv ? 18 : 54) : 0;
+        Q8pWindow x{};
+        if (pack) x = {reinterpret_cast<uint4*>(w_scr),reinterpret_cast<float*>(w_scr+plane_rows*K)};
+        if (tail || pack) k_q8p_qkv_m1<4><<<dim3(tail / 8 + extra, M), 128, 0, st>>>(
+            q, d, 0, tail, K, in_q, in_k, in_v,
+            out_q, out_r, out_gate, out_k, out_v, out_sink,
+            w_sink_bf16, w_kd_bf16, w_vd_bf16, out_kd, out_vd, x, extra);
+        done = 1 | (w_kd_bf16 ? 2 : 0);
+        if (K == 2304 && q8p_window<2304>(st, q, d, n_q8_valid, M, w_scr, w_scr_elems,
+                in_q, in_k, in_v, share_qkv, {out_q, out_r, out_gate, out_k, out_v, out_sink}, pack))
+            return done;
     }
 
     const size_t x_rows = (size_t)M * (size_t)K;
@@ -750,10 +820,10 @@ inline int ink_q8p_qkv(
             k_q8p_f32_to_f16_vec4<<<x_gr, 256, 0, st>>>(in_k, x16_k, x_rows >> 2);
             k_q8p_f32_to_f16_vec4<<<x_gr, 256, 0, st>>>(in_v, x16_v, x_rows >> 2);
         }
-        k_q8p_qkv_mma_tile<4><<<dim3(N_pad / 16, (M + 7) / 8), 128, 0, st>>>(
+        k_q8p_qkv_mma_tile<8><<<dim3(N_pad / 16, (M + 7) / 8), 256, 0, st>>>(
             q, d, N_pad, K, x16_q, x16_k, x16_v, M,
             out_q, out_r, out_gate, out_k, out_v, out_sink);
-        return has_q8_sink ? 1 : 0;
+        return done;
     }
 
     const float alpha = 1.0f, beta = 0.0f;

@@ -7,9 +7,15 @@
 #include <vector>
 
 namespace strata::ink::lookup {
-inline bool enabled() {
+template<class Spec, class Options>
+inline bool configure(Spec& spec, const Options& opts, bool fast) {
+    if (fast) {
+        if (opts.spec_beam <= 0 && !std::getenv("STRATA_INK_SPEC_BEAM")) spec.beam = 1;
+        if (opts.spec_cost <= 0 && !std::getenv("STRATA_INK_SPEC_COST")) spec.cost = 18.f;
+        if (opts.spec_plain < 0 && !std::getenv("STRATA_INK_SPEC_PLAIN")) spec.plain = 1.f;
+    }
     const char* env = std::getenv("SHUNTMOD_INK_LOOKUP");
-    return env && env[0] == '1' && !env[1];
+    return env ? env[0] == '1' && !env[1] : fast;
 }
 
 // Copy only from the committed prefix. The bounded reverse scan gives
