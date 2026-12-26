@@ -41,6 +41,21 @@ A plain SpillGate build checks upstream changes and any traces in configs/ampere
 
 Empty traces, unknown symbols, a binary mismatch or any spill in this set fail. The harness checks trace identity and membership. It cannot prove that an externally collected trace included every launch.
 
+For an SM86 Nano trace that includes cuBLASLt calls, pass both
+`--active TRACE.json` and `--external-lib /path/to/libcublasLt.so.12.8.4.1`
+to `check_ptxas_spills.py` in the original build directory. Supply the
+library loaded during capture. The gate checks its SHA-256, ELF SONAME
+and exact NUL-delimited names at the offsets pinned in
+`downstream/gates/cublaslt-12.8.4.1-sm86.json`. The reviewed names came
+from CUPTI module-load callbacks with the caller identified by dladdr.
+A new library build or entry needs a new review. A linked kernel always
+takes precedence. No name prefix is exempt.
+
+Each `trace_checks` record in `spills.json` separates owned entries and
+launch counts from `external_vendor`. Vendor spills are unknown. For
+aggregated traces set `launches` to the positive count on each record.
+Without that field a record represents one launch.
+
 ## Live qualification
 
 This step runs models. Use only on reserved hardware. Copy release.example.json to a private run directory and replace all placeholders. Use trusted local configs and binaries. Run from the repository root.

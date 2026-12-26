@@ -1,0 +1,70 @@
+{
+  "soname": "libcublasLt.so.12",
+  "sha256": "10b5e6631cf8115c661eb895ed1533826308b58f7956466f53d236a40c9b622c",
+  "binary": "strata-nemochonk-sm86",
+  "sm": "sm_86",
+  "evidence": "CUPTI RESOURCE_MODULE_LOADED, exact cubin names and dladdr",
+  "evidence_sha256": "2a748528ccbf03db1a6db418ae8c5f3eebb31b4271b37c81d5b82d27ac71a4f5",
+  "symbols": {
+    "ampere_bf16_s16816gemm_bf16_128x64_ldg8_f2f_tn": {
+      "offset": 179391456,
+      "module_id": 26,
+      "cubin_bytes": 6601808
+    },
+    "ampere_bf16_s16816gemm_bf16_64x64_sliced1x2_ldg8_f2f_stages_64x6_tn": {
+      "offset": 179406200,
+      "module_id": 24,
+      "cubin_bytes": 5857056
+    },
+    "_ZN7cutlass7Kernel2I66cutlass_80_tensorop_bf16_s16816gemm_relu_bf16_64x64_64x6_tn_align8EEvNT_6ParamsE": {
+      "offset": 171764552,
+      "module_id": 30,
+      "cubin_bytes": 7789728
+    },
+    "_ZN8cublasLt19splitKreduce_kernelILi32ELi16Ei13__nv_bfloat16S1_fS1_Lb0ES1_S1_S1_Lb1ELb0ELb0EEEvNS_18cublasSplitKParamsIT4_EEPKT2_PKT8_PT7_PT3_PKS3_SG_PKT9_S7_PSH_PvlPS3_PiSM_SM_SG_SG_SG_SG_SG_": {
+      "offset": 170229440,
+      "module_id": 31,
+      "cubin_bytes": 4238880
+    },
+    "_ZN7cutlass7Kernel2I57cutlass_80_tensorop_s16816gemm_bf16_128x64_32x6_tn_align8EEvNT_6ParamsE": {
+      "offset": 172320720,
+      "module_id": 32,
+      "cubin_bytes": 7726752
+    },
+    "_ZN8cublasLt19splitKreduce_kernelILi32ELi16Eif13__nv_bfloat16fS1_Lb0ES1_S1_S1_Lb1ELb0ELb0EEEvNS_18cublasSplitKParamsIT4_EEPKT2_PKT8_PT7_PT3_PKS3_SG_PKT9_S7_PSH_PvlPS3_PiSM_SM_SG_SG_SG_SG_SG_": {
+      "offset": 170239424,
+      "module_id": 31,
+      "cubin_bytes": 4238880
+    },
+    "ampere_s16816gemm_bf16_64x128_ldg8_stages_64x4_tn": {
+      "offset": 179381064,
+      "module_id": 29,
+      "cubin_bytes": 6352608
+    },
+    "_ZN8cublasLt19splitKreduce_kernelILi32ELi16EiffffLb0EfffLb1ELb0ELb0EEEvNS_18cublasSplitKParamsIT4_EEPKT2_PKT8_PT7_PT3_PKS2_SF_PKT9_S6_PSG_PvlPS2_PiSL_SL_SF_SF_SF_SF_SF_": {
+      "offset": 170227584,
+      "module_id": 31,
+      "cubin_bytes": 4238880
+    },
+    "ampere_bf16_s16816gemm_bf16_64x64_sliced1x2_ldg8_f2f_stages_64x5_tn": {
+      "offset": 179394632,
+      "module_id": 27,
+      "cubin_bytes": 6422224
+    },
+    "ampere_bf16_s16816gemm_bf16_64x128_ldg8_f2f_stages_64x4_tn": {
+      "offset": 179397840,
+      "module_id": 27,
+      "cubin_bytes": 6422224
+    },
+    "_ZN7cutlass7Kernel2I66cutlass_80_tensorop_bf16_s16816gemm_relu_bf16_64x64_32x6_tn_align8EEvNT_6ParamsE": {
+      "offset": 171763720,
+      "module_id": 30,
+      "cubin_bytes": 7789728
+    },
+    "_ZN7cutlass7Kernel2I61cutlass_80_tensorop_bf16_s16816gemm_bf16_64x64_64x6_tn_align2EEvNT_6ParamsE": {
+      "offset": 171709376,
+      "module_id": 33,
+      "cubin_bytes": 3965472
+    }
+  }
+}

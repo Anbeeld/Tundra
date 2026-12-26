@@ -155,7 +155,7 @@ def spilled(r):
     return r["spill_stores_bytes"] != 0 or r["spill_loads_bytes"] != 0
 
 
-def report(rows, errors, products, count, policy="strict", active=(), geometry="q4_lite"):
+def report(rows, errors, products, count, policy="strict", active=(), geometry="q4_lite", traces=()):
     bad = [r for r in rows if spilled(r)]
     blocked = [r for r in bad if policy == "strict" or r.get("policy") != "upstream"]
     drift = [r for r in bad if any(r.get("spill_delta_bytes", ()))]
@@ -177,6 +177,7 @@ def report(rows, errors, products, count, policy="strict", active=(), geometry="
                 "byte_changes": len(drift) if policy != "strict" else None,
                 "byte_growth": len(growth) if policy != "strict" else None,
                 "active_profiles": list(active),
+                "trace_checks": list(traces),
                 "objects": count,
                 "products": products,
                 "errors": errors,
@@ -188,6 +189,16 @@ def report(rows, errors, products, count, policy="strict", active=(), geometry="
     lines = ["# " + summary, "", *errors, "", "## Product images", ""]
     lines.extend(f"- {path}: {n} entries" for path, n in products.items())
     lines.extend(["", "## Decision", "", f"Profiles supplied: {len(active)}"])
+    for trace in traces:
+        message = (
+            f"{trace['profile']}: {trace['owned_entries']} owned entries with zero spills "
+            f"({trace['owned_launches']} launches), {len(trace['external_vendor'])} external_vendor "
+            f"({trace['external_launches']} launches, spills not measured)"
+        )
+        print(message)
+        lines.extend(["", message])
+        for item in trace["external_vendor"]:
+            lines.append(f"- {item['soname']} ({item['sha256']}), {item['launches']} launches: {item['entry_function']}")
     lines.extend(f"- {r}: {n}" for r, n in Counter(x.get("policy", "strict") for x in bad).most_common())
     if drift:
         lines.extend(
@@ -234,6 +245,7 @@ def main():
     ap.add_argument("--compare-upstream", action="store_true")
     ap.add_argument("--reject-byte-growth", action="store_true")
     ap.add_argument("--active", action="append", default=[])
+    ap.add_argument("--external-lib", type=Path, help="verify the pinned cuBLASLt image for an active trace")
     ap.add_argument("binaries", nargs="+")
     a = ap.parse_args()
     policy = "strict"
@@ -274,12 +286,21 @@ def main():
                 errors.append(f"{path}: {sum((data - inventory).values())} untracked entries")
         except (OSError, ValueError, subprocess.CalledProcessError) as e:
             errors.append(f"{path}: {e}")
-    if a.compare_upstream and not errors:
+    traces = []
+    if not errors:
         try:
-            spill_policy.apply(rows, products, a.active, a.geometry)
+            if a.external_lib and not a.active:
+                raise ValueError("--external-lib requires --active")
+            vendor = spill_policy.verified_vendor(a.external_lib) if a.external_lib else None
+            if a.compare_upstream:
+                spill_policy.apply(rows, products, a.active, a.geometry, vendor=vendor, reports=traces)
+            else:
+                for path in a.active:
+                    spill_policy.check_trace(rows, json.loads(Path(path).read_text()), products,
+                                             vendor=vendor, reports=traces)
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
             errors.append(f"spill policy: {e}")
-    return report(rows, errors, products, len(graph), policy, a.active, a.geometry)
+    return report(rows, errors, products, len(graph), policy, a.active, a.geometry, traces)
 
 
 if __name__ == "__main__":

@@ -214,3 +214,116 @@ def test_transitive_dependency_hash(tmp_path, monkeypatch):
     first = p.dependency_hash("x.o", tu)
     header.write_text("new")
     assert p.dependency_hash("x.o", tu) != first
+
+
+@pytest.fixture
+def vendor_image(tmp_path, monkeypatch):
+    policy = gate.spill_policy
+    manifest = json.loads(policy.VENDOR.read_bytes())
+    name = next(iter(manifest["symbols"]))
+    manifest["symbols"] = {name: dict(manifest["symbols"][name], offset=4)}
+    library = tmp_path / manifest["soname"]
+    library.write_bytes(b"ELF\0" + name.encode() + b"\0")
+    manifest["sha256"] = hashlib.sha256(library.read_bytes()).hexdigest()
+    lock = tmp_path / "library.json"
+    lock.write_text(json.dumps(manifest))
+    monkeypatch.setattr(policy, "VENDOR", lock)
+    monkeypatch.setattr(policy, "VENDOR_SHA256", hashlib.sha256(lock.read_bytes()).hexdigest())
+
+    def output(argv, **kwargs):
+        if argv[0] == "readelf":
+            return "0x0000000e (SONAME) Library soname: [libcublasLt.so.12]"
+        assert argv == ["ninja", "-t", "commands", "ampere-products"]
+        return "python /x/capture.py /x/nvcc -c a.cu -o a.o"
+
+    monkeypatch.setattr(policy.subprocess, "check_output", output)
+    return library, name, manifest["binary"]
+
+
+@pytest.mark.parametrize("symbol", [None, "cutlass_fake_kernel", "new_local_entry", "ampere_bf16_s16816gemm"])
+def test_vendor_trace_cli(tmp_path, monkeypatch, vendor_image, symbol):
+    library, external, binary = vendor_image
+    monkeypatch.chdir(tmp_path)
+    exe = tmp_path / binary
+    exe.write_bytes(b"image")
+    trace = {
+        "profile": "nano", "binary_sha256": {binary: hashlib.sha256(exe.read_bytes()).hexdigest()},
+        "entries": [
+            {"binary": binary, "sm": "sm_86", "entry_function": "test", "launches": 4},
+            {"binary": binary, "sm": "sm_86", "entry_function": symbol or external, "launches": 32},
+        ],
+    }
+    Path("active.json").write_text(json.dumps(trace))
+    row = dict(gate.parse_ptxas(LOG, "a.cu")[0], products=[])
+    row.update(sass_stack_bytes=8, sass_local_bytes=0)
+    data = gate.resources(DUMP)
+    monkeypatch.setattr(gate, "verify", lambda *args: ([row], data))
+    monkeypatch.setattr(gate, "dump", lambda *args: data)
+    monkeypatch.setattr(gate.sys, "argv", [
+        "gate", "--arch", "86-real", "--cuobjdump", "cuobjdump", "--active", "active.json",
+        "--compare-upstream", "--external-lib", str(library), str(exe),
+    ])
+    assert gate.main() == int(symbol is not None)
+    report = json.loads(Path("spills.json").read_text())
+    if symbol:
+        assert "unknown active entry" in report["errors"][0]
+        return
+    result, = report["trace_checks"]
+    assert result["owned_entries"] == 1 and result["owned_launches"] == 4
+    item, = result["external_vendor"]
+    assert item["entry_function"] == external and item["launches"] == 32
+    assert item["soname"] == "libcublasLt.so.12" and "spill_stores_bytes" not in item
+    assert "external_vendor" in Path("spills.md").read_text()
+
+
+def test_vendor_cannot_override_local_spills(tmp_path, vendor_image):
+    library, symbol, binary = vendor_image
+    vendor = gate.spill_policy.verified_vendor(library)
+    row = dict(baseline_row(), products=[binary], entry_function=symbol)
+    exe = tmp_path / binary
+    exe.write_bytes(b"exe")
+    trace = {"profile": "nano", "binary_sha256": {binary: hashlib.sha256(b"exe").hexdigest()},
+             "entries": [{"binary": binary, "sm": "sm_86", "entry_function": symbol}]}
+    with pytest.raises(ValueError, match="active kernel spills"):
+        gate.spill_policy.check_trace([row], trace, {str(exe): 1}, vendor=vendor)
+    with pytest.raises(ValueError, match="unknown active entry"):
+        gate.spill_policy.check_trace([], trace, {str(exe): 1})
+    trace["entries"][0]["sm"] = "sm_80"
+    with pytest.raises(ValueError, match="unknown active entry"):
+        gate.spill_policy.check_trace([], trace, {str(exe): 1}, vendor=vendor)
+
+
+def test_vendor_library_identity(vendor_image, monkeypatch):
+    library, _, _ = vendor_image
+    policy = gate.spill_policy
+    monkeypatch.setattr(policy.subprocess, "check_output", lambda *a, **kw: "(SONAME) [other.so]")
+    with pytest.raises(ValueError, match="SONAME"):
+        policy.verified_vendor(library)
+    library.write_bytes(b"different")
+    with pytest.raises(ValueError, match="SHA-256"):
+        policy.verified_vendor(library)
+    policy.VENDOR.write_text("{}")
+    with pytest.raises(ValueError, match="unreviewed"):
+        policy.verified_vendor(library)
+
+
+def test_vendor_exact_name_at_reviewed_offset(vendor_image, monkeypatch):
+    library, name, _ = vendor_image
+    policy = gate.spill_policy
+    data = json.loads(policy.VENDOR.read_text())
+    data["symbols"][name]["offset"] += 1
+    policy.VENDOR.write_text(json.dumps(data))
+    monkeypatch.setattr(policy, "VENDOR_SHA256", hashlib.sha256(policy.VENDOR.read_bytes()).hexdigest())
+    with pytest.raises(ValueError, match="reviewed offset"):
+        policy.verified_vendor(library)
+
+
+def test_replay_source_root(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    policy = gate.spill_policy
+    monkeypatch.setattr(policy, "ROOT", tmp_path / "current")
+    previous = tmp_path / "capture"
+    Path("CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={previous}/engine\n")
+    assert policy.source_root(previous / "engine/src/entry.cu") == previous
+    with pytest.raises(ValueError, match="cannot locate"):
+        policy.source_root(tmp_path / "other/src/entry.cu")
