@@ -455,7 +455,12 @@ __global__ void __launch_bounds__(kThreads) mla_fast_kernel(const DevArgs a) {
             for (int i = 0; i < NV; ++i) v[i] = 0.0f;
             const float* qp = Qs + rgi * SR * kW;
             const float* cp = Cs + kgi * 4 * kW;
+#ifdef _MSC_VER
+            // Limit live score vectors in the Windows SM86 build.
+#pragma unroll 1
+#else
 #pragma unroll
+#endif
             for (int i = 0; i < 4; ++i) {
                 const int k = 4 * lane + 128 * i;
                 float4 qv[SR], cv[4];

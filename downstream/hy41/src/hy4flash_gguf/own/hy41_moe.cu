@@ -14,6 +14,11 @@
 #define GGML_COMMON_IMPL_CUDA
 #include "strata/quant/strata-quant-common.h"
 
+// The Windows RPC headers define small as a type macro.
+#ifdef small
+#undef small
+#endif
+
 namespace strata::hy41_flash::sm86 {
 namespace {
 using U = unsigned char;

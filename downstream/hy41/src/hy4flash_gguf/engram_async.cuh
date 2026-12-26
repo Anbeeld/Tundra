@@ -171,7 +171,7 @@ class EngramAsync {
             return true;
         }
     };
-    Bank large[2], small;
+    Bank large[2], verify_bank;
     unsigned next = 0;
     Bank* active = nullptr;
     int width = 0, columns = 0;
@@ -274,7 +274,7 @@ public:
         width = g.engram_head_dim;
         columns = g.engram_heads;
         const bool verify = layer < 0 && n <= 8;
-        Bank& bank = verify ? small : large[next++ & 1];
+        Bank& bank = verify ? verify_bank : large[next++ & 1];
         if (!bank.reserve(size_t(verify ? 8 : n) * columns * (width+1) * count * sizeof(float), verify, err))
             return false;
         // Verify alternates host slots but keeps the same captured device addresses.

@@ -1120,7 +1120,11 @@ struct ExpertSlices {
             if (blk_id < 0 || exp_id < 0 || exp_id >= n_expert) return true;
             const std::size_t key = (std::size_t)blk_id * (std::size_t)n_expert + (std::size_t)exp_id;
             if (key >= slot_of.size()) return true;
+#ifdef _MSC_VER
+            return std::atomic_ref<int32_t>(slot_of[key]).load(std::memory_order_relaxed) >= 0;
+#else
             return __atomic_load_n(&slot_of[key], __ATOMIC_RELAXED) >= 0;
+#endif
         };
         tgt.enqueue_dma = [this](int blk_id, int exp_id, float /*prob*/, void* dma_stream, void* done_event) -> std::size_t {
             if (!gg || blk_id < 0 || (std::size_t)blk_id >= pool_of.size()) return 0;

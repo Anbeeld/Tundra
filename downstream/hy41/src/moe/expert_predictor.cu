@@ -19,6 +19,14 @@ namespace strata::moe {
 
 namespace {
 
+uint32_t load_epoch(const ExpertNetMailboxSlot& slot) {
+#ifdef _MSC_VER
+    return std::atomic_ref<const volatile uint32_t>(slot.epoch).load(std::memory_order_acquire);
+#else
+    return __atomic_load_n(&slot.epoch, __ATOMIC_ACQUIRE);
+#endif
+}
+
 constexpr int kWarpSize = 32;
 constexpr int kMaxExperts = 512;
 constexpr int kMaxRank = 512;
@@ -1078,7 +1086,7 @@ bool ExpertPredictor::poll_prediction(int dst_block,
                                       float* out_probs) const {
     if (!loaded_ || !h_mailbox_ || dst_block < 0 || dst_block >= static_cast<int>(header_.n_blocks)) return false;
     const ExpertNetMailboxSlot& slot = h_mailbox_[dst_block];
-    const uint32_t ep = __atomic_load_n(&slot.epoch, __ATOMIC_ACQUIRE);
+    const uint32_t ep = load_epoch(slot);
     if (ep == 0 || ep == last_seen_epoch) return false;
     const int c = std::min(std::max(0, static_cast<int>(slot.count)), kExpertNetMaxTopK);
     out_epoch = ep;
@@ -1297,7 +1305,7 @@ void ExpertPredictor::observe_real_routing(int dst_block, const int32_t* true_id
     int pred_cnt = 0;
     if (h_mailbox_) {
         const ExpertNetMailboxSlot& slot = h_mailbox_[dst_block];
-        if (__atomic_load_n(&slot.epoch, __ATOMIC_ACQUIRE) > 0) {
+        if (load_epoch(slot) > 0) {
             pred_cnt = std::min(static_cast<int>(slot.count), kExpertNetMaxTopK);
             for (int i = 0; i < pred_cnt; ++i) pred_ids[i] = slot.ids[i];
         }
