@@ -4451,6 +4451,10 @@ int main(int argc, char** argv) {
                                  "prompt speed and other cards and packs not measured yet\n", share_note.c_str());
         }
     }
+#ifdef SHUNTMOD_HAVE_HY41
+    for (int i = 1; i < argc; ++i)
+        if (!std::strcmp(argv[i], "--hy41-direct")) return strata::hy41_flash::run(argc, argv);
+#endif
     // Dispatch models with dedicated engines before entering the Flash-Next path.
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::strcmp(argv[i], "--native") != 0 && std::strcmp(argv[i], "--model") != 0) continue;

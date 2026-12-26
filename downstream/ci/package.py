@@ -122,6 +122,11 @@ def stage(build, folder, version, archs):
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
     ).strip()
     stage_guides(folder, revision)
+    if not WIN:
+        (folder / "configs").mkdir(exist_ok=True)
+        for pattern in ("launch.py", "[124]gpu.json", "hy41-*gpu-256k*.sh"):
+            for path in (ROOT / "configs").glob(pattern):
+                shutil.copy2(path, folder / "configs" / path.name)
     for file in (
         "third_party/project-maya/LICENSE",
         "third_party/project-maya/NOTICE.md",

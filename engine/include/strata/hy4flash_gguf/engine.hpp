@@ -1,6 +1,10 @@
 // Native engine entry point for the hy_v4_flash GGUF architecture.
 #pragma once
 
+#ifdef SHUNTMOD_HAVE_HY41
+namespace strata::hy41_flash { int run(int argc, char** argv); }
+#endif
+
 namespace strata::hy4_flash {
 
 /// The engine's command line (strata's own flag names where they mean the same thing). Returns the process exit

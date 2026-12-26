@@ -6,6 +6,10 @@ __attribute__((constructor(101))) static void initialize_brand_env() {
     strata::platform::import_brand_env();
 }
 #else
+#if defined(_MSC_VER)
+#pragma warning(disable : 4073)
+#pragma init_seg(lib)
+#endif
 namespace {
 struct BrandStartup {
     BrandStartup() { strata::platform::import_brand_env(); }
