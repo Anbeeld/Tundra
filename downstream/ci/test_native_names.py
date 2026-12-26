@@ -23,7 +23,10 @@ def test_branded_discovery_and_fallback(tmp_path, suffix):
     found = brand.native_config(cfg)
     assert found["exe"] == new.name and found["vision"]["exe"] == reader.name
     assert cfg["exe"] == old.name
-    assert engine_component.program_path(new, "strata-vision") == reader
+    # Windows resolves a .exe companion even for an extensionless entrypoint.
+    companion = tmp_path / ("shuntmod-vision" + (suffix or package.SUFFIX))
+    companion.touch()
+    assert engine_component.program_path(new, "strata-vision") == companion
     ref = "component:strata-inkling"
     assert brand.native_config({"exe": ref})["exe"] == ref
     assert brand.native_path(old, files=[(old.name, "", 0)]) == old

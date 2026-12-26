@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 constexpr int count=1536;
 __global__ void post(volatile unsigned* p,unsigned salt){
     for(int i=threadIdx.x;i<count;i+=blockDim.x)p[i]=i^salt;
@@ -9,6 +10,10 @@ __global__ void post(volatile unsigned* p,unsigned salt){
 }
 #define REQUIRE(x) do{if((x)!=cudaSuccess)return 2;}while(0)
 int main(int argc,char** argv){
+    if(argc==2 && (!std::strcmp(argv[1],"--help") || !std::strcmp(argv[1],"-h"))){
+        std::printf("Usage: %s GPU0 GPU1 GPU2 GPU3\nTest peer transfers between four CUDA devices.\n",argv[0]);
+        return 0;
+    }
     if(argc!=5)return 1;
     unsigned *d[4], h[count];
     int gpu[4];
