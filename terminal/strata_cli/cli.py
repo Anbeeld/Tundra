@@ -64,12 +64,22 @@ class _StrataParser(argparse.ArgumentParser):
         return lines
 
 
-def parser() -> argparse.ArgumentParser:
+def _modular_flags():
+    """The flags every model family shares (terminal/modular_flags.py). Loaded when a command runs, not with this module."""
+    try:
+        import modular_flags
+    except ImportError:                          # a bundle without the module: `serve` takes none of them
+        return None
+    return modular_flags
+
+
+def parser(shared=None) -> argparse.ArgumentParser:
     ap = _StrataParser(prog=brand.CLI_PROG, description=brand.TAGLINE or f"{brand.APP_NAME} serving and terminal clients")
     ap.add_argument("--version", action=_VersionAction, nargs=0,
                     help="print the version and the interpreter this terminal runs on")
     sp = ap.add_subparsers(dest="command", required=True)
-    serve = sp.add_parser("serve", help=f"start the {brand.APP_NAME} inference server in the foreground")
+    serve = sp.add_parser("serve", help=f"start the {brand.APP_NAME} inference server in the foreground",
+                          **(shared.parser_options() if shared else {}))
     serve.add_argument("--profile", "--config", dest="config", required=True, metavar="CONFIG.json")
     serve.add_argument("--engine", type=brand.engine_name, choices=("strata", "mock"), metavar=f"{{{brand.CLI_PROG},strata,mock}}", default="strata",
                        help=f"{brand.CLI_PROG} runs the configured engine (default). Use mock for client tests with "
@@ -2479,8 +2489,15 @@ def main(argv: list[str] | None = None) -> int:
         private_files.adopt_user_defaults()      # what this process creates belongs to the user even when it runs as administrator
     except ImportError:                          # a thin bundle ships without strata_control
         pass
-    ap = parser()
+    shared = _modular_flags()
+    ap = parser(shared)
     raw = list(sys.argv[1:] if argv is None else argv)
+    if shared is not None:
+        try:                                     # checked here, handed to the engine through the environment
+            raw = shared.apply(raw)
+        except shared.ModularFlagError as exc:
+            print(f"{brand.CLI_PROG}: " + "\n".join(exc.errors), file=sys.stderr)
+            return exc.exit_code
     a, extras = ap.parse_known_args(_install_argv(raw))
     a.raw_argv = raw
     if extras:
