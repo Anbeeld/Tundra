@@ -7,7 +7,12 @@ set -euo pipefail
 : "${MUSE:=/mnt/ssd/models/muse-glimmer-1.5}"
 : "${LOCK:=/mnt/nvme/projects/hy41-strata-opt/hy41_gpu_lock.py}"
 [[ ${WAVE2_RELEASED:-} == yes ]] || { echo "Set WAVE2_RELEASED=yes after authorization"; exit 2; }
-for f in "$NANO_BIN" "$GLIMMER_BIN" "$(dirname "$NANO_BIN")/nc_tp_probe" "$(dirname "$GLIMMER_BIN")/tp_probe"; do
+probe_path() {
+  local dir
+  dir=$(dirname "$1")
+  if [[ -x "$dir/$2" ]]; then echo "$dir/$2"; else echo "$dir/$3"; fi
+}
+for f in "$NANO_BIN" "$GLIMMER_BIN" "$(probe_path "$NANO_BIN" shuntmod-nano-tp-probe nc_tp_probe)" "$(probe_path "$GLIMMER_BIN" shuntmod-glimmer-tp-probe tp_probe)"; do
   [[ -x "$f" ]] || { echo "Missing $f"; exit 2; }
 done
 ids=$(head -n1 "$NANO_IDS")

@@ -14,7 +14,10 @@ def test_runner_in_archive_and_checkout(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(archive))
     choose = runpy.run_path(str(archive / "glimmer_serve.py"))["default_runner"]
-    assert choose() == Path("build/glimmer/sm86/strata-glimmer-sm86")
+    assert choose() == Path("build/glimmer/sm86/shuntmod-glimmer-sm86")
     bundled = archive / "strata-glimmer-sm86"
     bundled.touch()
     assert choose() == bundled
+    preferred = archive / "shuntmod-glimmer-sm86"
+    preferred.touch()
+    assert choose() == preferred

@@ -20,7 +20,9 @@ inline bool probe(const std::vector<int>& ids,int deadline_ms=15000){
     std::error_code ec;
     auto exe=std::filesystem::read_symlink("/proc/self/exe",ec);
     if(ec)return false;
-    std::string args[5]={(exe.parent_path()/"nc_tp_probe").string()};
+    auto helper = exe.parent_path() / "shuntmod-nano-tp-probe";
+    if (!std::filesystem::exists(helper, ec)) helper = exe.parent_path() / "nc_tp_probe";
+    std::string args[5]={helper.string()};
     char* argv[6]={args[0].data()};
     for(int r=0;r<4;r++){
         args[r+1]=std::to_string(ids[r]);argv[r+1]=args[r+1].data();

@@ -20,13 +20,13 @@ from strata_control import engine_component as ec
 from strata_control import feed
 
 PROGRAMS = (
-    "strata",
-    "strata-hy4",
-    "src/inkling2/strata-inkling",
-    "strata-glimmer",
-    "strata-dsv41",
-    "nemochonk/strata-nemochonk",
-    "bin/strata-vision",
+    "shuntmod",
+    "shuntmod-hy4",
+    "src/inkling2/shuntmod-inkling",
+    "shuntmod-glimmer",
+    "shuntmod-dsv41",
+    "nemochonk/shuntmod-nemochonk",
+    "bin/shuntmod-vision",
 )
 WIN = os.name == "nt"
 PLATFORM = ("windows" if WIN else "linux") + "-x86_64"
@@ -39,9 +39,9 @@ def programs(build):
     if cache.is_file():
         flags = set(cache.read_text(encoding="utf-8").splitlines())
         if "STRATA_NANO_SM86:BOOL=ON" in flags:
-            paths.extend(build / "nemochonk" / (name + SUFFIX) for name in ("strata-nemochonk-sm86", "nc_tp_probe"))
+            paths.extend(build / "nemochonk" / (name + SUFFIX) for name in ("shuntmod-nemochonk-sm86", "shuntmod-nano-tp-probe"))
         if not WIN and "STRATA_GLIMMER_SM86:BOOL=ON" in flags:
-            paths.extend(build / "glimmer/sm86" / name for name in ("strata-glimmer-sm86", "tp_probe"))
+            paths.extend(build / "glimmer/sm86" / name for name in ("shuntmod-glimmer-sm86", "shuntmod-glimmer-tp-probe"))
     return paths
 
 
@@ -179,7 +179,7 @@ def stage(build, folder, version, archs):
         dest = folder / "licenses" / file
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / file, dest)
-    if (folder / "strata-glimmer-sm86").is_file():
+    if (folder / "shuntmod-glimmer-sm86").is_file():
         for name in ("glimmer_protocol.py", "glimmer_serve.py", "glimmer_vision.py"):
             shutil.copy2(ROOT / "engine/src/glimmer/sm86" / name, folder)
     for sub in ("strata_control", "strata_cli", "serve", "data"):
@@ -199,6 +199,7 @@ def stage(build, folder, version, archs):
     for name in terminal.local_imports(ROOT / "terminal", entries):
         shutil.copy2(ROOT / "terminal/tools" / (name + ".py"), tools)
     shutil.copy2(ROOT / "terminal/strata.py", folder / "terminal")
+    (folder / "terminal/strata.py").chmod(0o644)
     shutil.copy2(ROOT / "brand/brand.json", folder / "terminal/strata_control")
     (folder / "bin").mkdir()
     if WIN:
@@ -228,7 +229,7 @@ def stage(build, folder, version, archs):
         "backend": "cuda",
         "variant": "cuda12",
         "archs": archs,
-        "entrypoint": "strata" + SUFFIX,
+        "entrypoint": "shuntmod" + SUFFIX,
         "files": files,
         "signature": None,
         "build_id": revision,

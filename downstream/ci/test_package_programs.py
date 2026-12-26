@@ -10,7 +10,7 @@ def test_companions_follow_build_flags(tmp_path, nano, glimmer):
     defaults = [tmp_path / (p + SUFFIX) for p in PROGRAMS]
     assert programs(tmp_path) == defaults
     # Leftovers from an earlier build must never enter an unrelated archive.
-    for sub, probe in (("nemochonk", "nc_tp_probe"), ("glimmer/sm86", "tp_probe")):
+    for sub, probe in (("nemochonk", "shuntmod-nano-tp-probe"), ("glimmer/sm86", "shuntmod-glimmer-tp-probe")):
         (tmp_path / sub).mkdir(parents=True)
         (tmp_path / sub / (probe + SUFFIX)).touch()
     cache.write_text(
@@ -19,7 +19,7 @@ def test_companions_follow_build_flags(tmp_path, nano, glimmer):
     )
     expected = defaults.copy()
     if nano:
-        expected.extend(tmp_path / "nemochonk" / (name + SUFFIX) for name in ("strata-nemochonk-sm86", "nc_tp_probe"))
+        expected.extend(tmp_path / "nemochonk" / (name + SUFFIX) for name in ("shuntmod-nemochonk-sm86", "shuntmod-nano-tp-probe"))
     if glimmer and os.name != "nt":
-        expected.extend(tmp_path / "glimmer/sm86" / name for name in ("strata-glimmer-sm86", "tp_probe"))
+        expected.extend(tmp_path / "glimmer/sm86" / name for name in ("shuntmod-glimmer-sm86", "shuntmod-glimmer-tp-probe"))
     assert programs(tmp_path) == expected

@@ -10,8 +10,8 @@ if __name__ == "__main__":
     build = Path(sys.argv[1])
     check_images(build, ["sm_86"])
     allowances = {
-        "strata-inkling": "inkling-tokens.txt",
-        "strata-vision": "vision-tokens.txt",
+        "shuntmod-inkling": "inkling-tokens.txt",
+        "shuntmod-vision": "vision-tokens.txt",
     }
     for exe in programs(build):
         args = [sys.executable, ROOT / "tools/check_no_ggml.py", "--nm", "nm"]

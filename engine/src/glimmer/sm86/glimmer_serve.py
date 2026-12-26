@@ -302,8 +302,12 @@ def chat(runner, prompt):
 
 
 def default_runner():
-    sibling = Path(__file__).with_name("strata-glimmer-sm86")
-    return sibling if sibling.is_file() else Path("build/glimmer/sm86/strata-glimmer-sm86")
+    roots = (Path(__file__).parent, Path("build/glimmer/sm86"))
+    for name in ("shuntmod-glimmer-sm86", "strata-glimmer-sm86"):
+        for root in roots:
+            if (root / name).is_file():
+                return root / name
+    return roots[1] / "shuntmod-glimmer-sm86"
 
 
 def main():
