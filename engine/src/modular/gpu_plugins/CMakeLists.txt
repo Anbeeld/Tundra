@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+if(NOT CMAKE_CUDA_COMPILER_LOADED)
+    return()
+endif()
+
+find_package(CUDAToolkit REQUIRED)
+find_package(Threads REQUIRED)
+get_filename_component(engine "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+add_library(shuntmod_gpu_plugins STATIC expert_predictor_gpu.cu control_bank_gpu.cu specdec_engine.cu)
+target_include_directories(shuntmod_gpu_plugins PUBLIC "${engine}/include")
+target_link_libraries(shuntmod_gpu_plugins PUBLIC shuntmod_core shuntmod_plugins
+                      shuntmod_experts shuntmod_parallel CUDA::cudart PRIVATE Threads::Threads)
+target_compile_features(shuntmod_gpu_plugins PUBLIC cxx_std_20)
+set_target_properties(shuntmod_gpu_plugins PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+target_compile_options(shuntmod_gpu_plugins PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Xptxas=-v>)
+
+if(COMMAND shuntmod_modular_test)
+    shuntmod_modular_test(gpu_plugins_test GPU SOURCES gpu_plugins_test.cu LIBS shuntmod_gpu_plugins)
+elseif(BUILD_TESTING OR SHUNTMOD_BUILD_TESTS)
+    add_executable(gpu_plugins_test "${engine}/tests/modular/gpu_plugins_test.cu")
+    target_link_libraries(gpu_plugins_test PRIVATE shuntmod_gpu_plugins)
+    add_test(NAME gpu_plugins_test COMMAND gpu_plugins_test)
+endif()
+if(TARGET gpu_plugins_test)
+    set_target_properties(gpu_plugins_test PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+    target_compile_options(gpu_plugins_test PRIVATE $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:-Xptxas=-v>)
+endif()
