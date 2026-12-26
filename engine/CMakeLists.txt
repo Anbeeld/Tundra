@@ -1458,3 +1458,6 @@ option(STRATA_BUILD_DSV41 "Build strata-dsv41: DeepSeek-V4.1-Flash-1214 cleanroo
 if(STRATA_BUILD_DSV41 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/dsv41/CMakeLists.txt")
   add_subdirectory(src/dsv41 dsv41)
 endif()
+
+# ---- shuntmod v2: the modular subsystems (src/modular), each built only when its directory is present ----
+include(cmake/ModularShuntmod.cmake OPTIONAL)

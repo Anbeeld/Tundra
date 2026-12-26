@@ -222,9 +222,9 @@ use traces matched to the binaries. `SpillGateStrict` includes every
 upstream object. Without a trace, the compiler report alone cannot
 show which kernels ran. See [measurements](BENCHMARKS.md#spillgate-and-cupti).
 
-Start a sync in a clean, full checkout with a reviewed Strata tag and
-an `upstream` remote pointing to `https://github.com/Niko1221/Strata.git`.
-Run `downstream/sync/sync.sh "$TAG" --branch main` with `TAG` set to that
-release. The default minimum tag age is 72 hours. Use `--offline` with
-a local tag or a file-only remote for local checks. Inspect the merge
-and results before promoting it. See [Upstream Sync](UPSTREAM-SYNC.md).
+Strata releases are no longer imported automatically. To read one, add
+an `upstream` remote pointing to `https://github.com/Niko1221/Strata.git`
+and run `downstream/sync/sync.sh review "$TAG"` with `TAG` set to that
+release. It lists what changed and merges nothing. Use `--offline` with
+a local tag or a file-only remote. Port a change by hand, then run
+`downstream/sync/sync.sh check`. See [Upstream Sync](UPSTREAM-SYNC.md).

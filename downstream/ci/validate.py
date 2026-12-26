@@ -185,9 +185,9 @@ def workflow(text, release):
             if release
             else [
                 "ampere-first",
-                "diff_budget.py",
+                "modular_check.py",
                 "validate_profiles.py",
-                "terminal/data/settings-register.json",
+                "shuntmod_modular",
                 "pytest -q tools/ampere_gate",
                 "downstream/gate/check_licenses.py",
                 "downstream/profiles/validate.py",

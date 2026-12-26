@@ -35,7 +35,7 @@ def inventory():
     unknown = files - REVIEWED - set(BLOCK)
     if missing or unknown:
         raise SystemExit(
-            f"Review workflows before sync: missing={sorted(missing)} new={sorted(unknown)}"
+            f"Review workflows: missing={sorted(missing)} new={sorted(unknown)}"
         )
 
 
