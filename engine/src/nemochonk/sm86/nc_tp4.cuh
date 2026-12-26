@@ -434,7 +434,7 @@ struct NcEngine::Tp {
                 // A fused reader would cache stale BF16 activations and Q8 packs.
                 // Keep the collective write, then project before any reader, also
                 // when capturing the one-row decode or multi-row verify graph.
-                const bool fuse_read = !b.cvec_rank;
+                const bool fuse_read = !b.cvec_rank && !b.hooks.residual;
                 ready=mixer_read(n,moe,b.attn_conn,next,b.spec.ffn!=FfnKind::NONE,fuse_read);
                 b.project_streams(g.d_streams,n,H,3,s);
                 if(b.spec.ffn!=FfnKind::NONE){

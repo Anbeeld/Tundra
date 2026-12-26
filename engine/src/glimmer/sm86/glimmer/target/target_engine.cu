@@ -130,6 +130,9 @@ void Engine::shadow(int m,cudaStream_t s,bool output) {
         if(c.directions && i>=c.first && i<=c.last)
             project_row<<<m,512,0,s>>>(w.res,c.directions+(i-1)*hidden,c.scale,
                                        gain,w.x,c.no_quant?none:w.z,last);
+        // The next reader and DFlash taps must see the same steered row.
+        if(c.residual && c.residual(c.user,i,w.res,m,s))
+            norm(m,w.res,nullptr,nullptr,gain,w.x,c.no_quant?none:w.z,last,s);
         if(i%12==1) {
             auto e=cudaMemcpyAsync(w.taps+(i/12)*(m>16?m:16)*hidden,w.res,m*hidden*sizeof(B),
                                    cudaMemcpyDeviceToDevice,s);

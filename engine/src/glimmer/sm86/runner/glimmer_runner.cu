@@ -11,7 +11,7 @@
 #include "glimmer/kernels/gguf.cuh"
 #include "glimmer/weights/gguf_tile.hpp"
 #endif
-#include "control.hpp"
+#include "session.hpp"
 #include "request.hpp"
 #include <iostream>
 #include <cstring>
@@ -161,7 +161,6 @@ __global__ void fold_shards(const float *xs,B *out,int count,int ranks,bool narr
     }
     out[i]=B(a);
 }
-Control control;
 struct Arena {
     vector<void*> ptr;
 #ifdef GLIMMER_GGUF
@@ -225,18 +224,22 @@ struct Arena {
 };
 struct Mesh {
     int nr,na;
+    vector<int> devices;
     bool paired=false;
     c::Group all,pairs[2];
     prefill::Group large;
-    Mesh(int n,bool hybrid):nr(n),na(hybrid?2:n){
+    Mesh(int n,int attention,vector<int> ids):nr(n),na(attention){
+        if(ids.empty())for(int i=0;i<n;++i)ids.push_back(i);
+        devices=ids;
         if(n==1)return;
-        vector<int> ids;for(int i=0;i<n;++i)ids.push_back(i);
         bool peer=c::probe(ids);
         require(all.init(ids,peer),"TP init");
-        if(all.direct()&&env("GLIMMER_PP_RSAG",1)&&env("GLIMMER_PREFILL",512)>128)
+        bool ordered=true;
+        for(int i=0;i<n;++i)ordered=ordered&&ids[i]==i;
+        if(ordered&&all.direct()&&env("GLIMMER_PP_RSAG",1)&&env("GLIMMER_PREFILL",512)>128)
             large.init(n);
-        paired=n==4&&(hybrid||env("GLIMMER_DRAFT_TP",1)==2);
-        if(paired)for(int i=0;i<2;++i)require(pairs[i].init({2*i,2*i+1},peer),"TP pair init");
+        paired=n==4&&(na==2||env("GLIMMER_DRAFT_TP",1)==2);
+        if(paired)for(int i=0;i<2;++i)require(pairs[i].init({ids[2*i],ids[2*i+1]},peer),"TP pair init");
         cerr<<"tp="<<nr<<" attn="<<na<<" peer="<<all.direct()<<"\n";
     }
     void verify(){
@@ -246,6 +249,7 @@ struct Mesh {
 };
 struct Layer {l::Weight q,k,v,gate,o,g,u,down;};
 struct Rank: t::Linear {
+    int device;
     int id,n,na,split=1,subgroup=8,tile=64,blocks=8;
     int head_rows=0;
     bool collect_logits=false;
@@ -330,7 +334,7 @@ struct Rank: t::Linear {
     void *scratch;
     std::unique_ptr<t::Engine> engine;
     std::unique_ptr<Graph> pre,early,tail,decode;
-    void use(){CU(cudaSetDevice(id));}
+    void use(){CU(cudaSetDevice(device));}
     // External events are diagnostic only. Do not time throughput with them.
     bool profiling=false;
     vector<std::pair<const char*,cudaEvent_t>> trace;
@@ -361,8 +365,9 @@ struct Rank: t::Linear {
             cerr<<"\n";
         }
     }
-    ~Rank(){cudaSetDevice(id);clear_trace();cudaStreamDestroy(stream);cudaFreeHost(host);}
-    Rank(Mesh& mesh,int i,const Weights& wt,const Weights& dr,int capacity):id(i),n(mesh.nr),na(mesh.na){
+    ~Rank(){cudaSetDevice(device);clear_trace();cudaStreamDestroy(stream);cudaFreeHost(host);}
+    Rank(Mesh& mesh,int i,const Weights& wt,const Weights& dr,int capacity,const Control& control)
+        :device(mesh.devices[i]),id(i),n(mesh.nr),na(mesh.na){
         use();CU(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
         CU(cudaHostAlloc(&host,sizeof(*host),cudaHostAllocDefault));
         subgroup=env("GLIMMER_SG",8);split=env("GLIMMER_SPLIT",1);tile=env("GLIMMER_TILE",0);
@@ -575,11 +580,11 @@ struct Rank: t::Linear {
     bool fused(int m)const{return m==16&&fuse_sum&&wire==c::Wire::BF16;}
     bool sum_norm(t::Op op,int m,t::Workspace& z,const B* post,const B* pre,
                   t::Quant quant,bool final,cudaStream_t st)override{
-        if((m==1||m==16)&&n==1&&mem.native&&head.l.ggml&&!sim&&!quant.a&&!quant.amax&&!cfg.directions){
+        if((m==1||m==16)&&n==1&&mem.native&&head.l.ggml&&!sim&&!quant.a&&!quant.amax&&!cfg.directions&&!cfg.residual){
             mem.native->norm(m,z.res,z.branch,post,pre,z.x,final,scratch,st);
             return true;
         }
-        if(!fused(m))return false;
+        if(!fused(m)||(op==t::Op::o&&na==1))return false;
         mark("comm");
         CU(c::sum_norm(op==t::Op::o?attn:full,tmp,{z.res,z.x,post,pre,quant,final},st));
         mark("verify");
@@ -651,7 +656,7 @@ struct Rank: t::Linear {
                 CU(cudaMemsetAsync(z.x+m*width,0,(16-m)*width*sizeof(B),st));
                 j.m=16;
             }
-            if(n==1){j.rounded=z.branch;run(j,st);}
+            if(n==1||(op==t::Op::o&&na==1)){j.rounded=z.branch;run(j,st);}
             else{
                 j.out=tmp;run(j,st);
                 // The down branch must restore the x/g swap before sum_norm.
@@ -882,11 +887,12 @@ struct Case {
         require(ss.eof()&&!ids.empty()&&ids.size()+tokens+16<=262144,"invalid ID array");
     }
 };
-struct Session {
+struct Session final : TokenStream {
     Mesh mesh;
     vector<std::unique_ptr<Rank>> ranks;
-    Session(int n,bool hybrid,const Weights& wt,const Weights& dr,int cap):mesh(n,hybrid){
-        for(int r=0;r<n;r++)ranks.emplace_back(std::make_unique<Rank>(mesh,r,wt,dr,cap));
+    Session(int n,int attention,const Weights& wt,const Weights& dr,int cap,const Control& control,
+            const vector<int>& devices={}):mesh(n,attention,devices){
+        for(int r=0;r<n;r++)ranks.emplace_back(std::make_unique<Rank>(mesh,r,wt,dr,cap,control));
     }
     template<class F> void each(F fn){
         if(mesh.nr==1){ranks[0]->use();fn(*ranks[0]);return;}
@@ -967,7 +973,63 @@ struct Session {
     }
     vector<int> previous;
     vector<uint16_t> previous_image;
-    void run(const Case& test,Options* options=nullptr){
+    int position=0;
+    bool stopped=true;
+    void clear() override {
+        stopped=true;
+        previous.clear();
+        previous_image.clear();
+    }
+    int start(const vector<int>& ids,bool reuse) override {
+        const int room=ranks.front()->allocation-int(ids.size())-16;
+        require(!ids.empty()&&room>0,"Glimmer prompt exceeds context");
+        stopped=true;
+        Case test{std::to_string(mesh.nr),ranks.front()->cache?"graph":"serial",
+                  "a16","fp32","modular",room,ids};
+        Options options;
+        options.reuse=reuse;
+        int first=-1;
+        run(test,&options,&first);
+        position=int(ids.size());
+        stopped=room==1||first==200001||first==200008;
+        return first;
+    }
+    void capture_round(Rank& r,int live,bool serial){
+        r.cfg.bucket=live;
+        r.engine=std::make_unique<t::Engine>(r.cfg,r.w,r);
+        r.clear_trace();
+        r.profiling=env("GLIMMER_PROFILE",0)>(r.id?1:0);
+        r.capture(r.decode,[&]{r.round(serial);});
+        r.profiling=false;
+    }
+    d::RoundOutput& result(){
+        auto& a=*ranks[0]->host;
+        for(auto& r:ranks){
+            auto& b=*r->host;
+            require(a.count>0&&a.count<=16&&a.count==b.count&&a.pos==b.pos&&
+                   std::equal(a.emitted_ids,a.emitted_ids+a.count,b.emitted_ids),"TP result mismatch");
+        }
+        return a;
+    }
+    bool next(vector<int>& ids) override {
+        if(stopped)return false;
+        auto& root=*ranks.front();
+        const bool serial=!root.cache;
+        const int need=position+(serial?1:16);
+        if(need>root.cfg.bucket){
+            require(need<=root.allocation,"decode capacity");
+            each([&](Rank& r){capture_round(r,std::min(r.allocation,((need+511)/512)*512),serial);});
+        }
+        each([](Rank& r){CU(r.decode->replay(r.stream));});
+        sync();
+        auto& a=result();
+        position+=a.count;
+        stopped=a.stop_flag;
+        ids.assign(a.emitted_ids,a.emitted_ids+a.count);
+        if(stopped)mesh.verify();
+        return true;
+    }
+    void run(const Case& test,Options* options=nullptr,int* first_out=nullptr){
         bool resident=options!=nullptr;
         const bool drafts=ranks[0]->cache!=nullptr;
         bool sampling=resident&&options->temperature>0;
@@ -1030,15 +1092,8 @@ struct Session {
             if(!graph||directed||!env("GLIMMER_BUCKETS",1))return limit;
             return std::min(limit,need<=512?512:need<=1024?1024:need<=2048?2048:limit);
         };
-        int live=bucket(p+16);
-        auto capture_decode=[&](Rank& r){
-            r.cfg.bucket=live;
-            r.engine=std::make_unique<t::Engine>(r.cfg,r.w,r);
-            r.clear_trace();
-            r.profiling=env("GLIMMER_PROFILE",0)>(r.id?1:0);
-            r.capture(r.decode,[&]{r.round(serial);});
-            r.profiling=false;
-        };
+        int live=first_out?std::min(limit,((p+16+511)/512)*512):bucket(p+16);
+        auto capture_decode=[&](Rank& r){capture_round(r,live,serial);};
         // Empty splits still cost a CTA each. Follow a long prompt with a
         // growing grid instead of launching the final one for every chunk.
         const bool grow=ranks[0]->head.l.ggml&&graph&&limit>8192;
@@ -1131,6 +1186,7 @@ struct Session {
         int first=ranks[0]->anchor();
         each([&](Rank& r){require(r.anchor()==first,"TP anchor disagreement");});
         mesh.verify();
+        if(first_out){*first_out=first;return;}
         double started=now();
         std::string path;
         if(const char *dir=ranks[0]->save){
@@ -1204,12 +1260,7 @@ struct Session {
                 trace.close();
             }
             if(!ranks[0]->trace.empty())ranks[0]->stages();
-            auto& a=*ranks[0]->host;
-            for(auto& r:ranks){
-                auto& b=*r->host;
-                require(a.count>0&&a.count<=16&&a.count==b.count&&a.pos==b.pos&&
-                       std::equal(a.emitted_ids,a.emitted_ids+a.count,b.emitted_ids),"TP result mismatch");
-            }
+            auto& a=result();
             if(sampling)a.emitted_ids[0]=select(0,a.emitted_ids[0]);
             ids.insert(ids.end(),a.emitted_ids,a.emitted_ids+a.count);
             proceed=emit(a.emitted_ids,a.count);
@@ -1273,7 +1324,20 @@ void fit_memory(const Weights& wt,const Weights& dr,int devices,int capacity,con
                              std::to_string(capacity)+", lower --max-ctx or use a smaller quantization");
 }
 #endif
-int main(int argc,char** argv){
+std::unique_ptr<glimmer::TokenStream> glimmer::open_stream(const string& model,const string& draft,
+        const vector<int>& devices,int attention,const Control& control,void* user,ResidualHook residual){
+    const int n=int(devices.size());
+    require((n==1||n==2||n==4)&&(attention==1||attention==2||attention==4)&&attention<=n,"bad rank group");
+    require(!getenv("GLIMMER_TEACHER")&&!getenv("GLIMMER_AUDIT")&&!getenv("GLIMMER_PP_SAVE")
+            &&!env("GLIMMER_REPLAY_ACCEPTANCE",0),"disable diagnostics for modular sessions");
+    Weights wt(model,false);
+    Weights dr=draft.empty()?Weights{}:Weights(draft,true);
+    auto session=std::make_unique<Session>(n,attention,wt,dr,12288,control,devices);
+    for(auto& rank:session->ranks){rank->cfg.user=user;rank->cfg.residual=residual;}
+    return session;
+}
+
+int glimmer::runner_main(int argc,char** argv){
     try{
         auto setting=[](const char* name,const char* fallback){
             return string(getenv(name)?getenv(name):fallback);
@@ -1319,6 +1383,7 @@ int main(int argc,char** argv){
             }else argv[pos++]=argv[i];
         }
         argc=pos;
+        Control control;
         control.load(path,scale,layers);
         if(serve?argc!=2:(argc!=3&&argc!=8)){
             cerr<<"strata-glimmer-sm86 MODEL_ROOT PLAN.txt | MODEL_ROOT 1|2|4|hybrid serial|graph|eager a8|mix|qad|a16 fp32|bf16 TOKENS IDS.json\n"
@@ -1361,7 +1426,7 @@ int main(int argc,char** argv){
             fit_memory(wt,dr,serve?devices:0,serve?capacity:cap,tests,budget);
 #endif
         if(serve){
-            Session session(devices,false,wt,dr,capacity);
+            Session session(devices,devices,wt,dr,capacity,control);
             cout<<"{\"ready\":true,\"capacity\":"<<capacity<<"}"<<std::endl;
             string line;
             while(std::getline(std::cin,line)){
@@ -1391,7 +1456,8 @@ int main(int argc,char** argv){
             if(prev!=t.topology){
                 active.reset();double load=now();
                 bool hybrid=t.topology=="hybrid";
-                active=std::make_unique<Session>(hybrid?4:std::stoi(t.topology),hybrid,wt,dr,cap);
+                const int n=hybrid?4:std::stoi(t.topology);
+                active=std::make_unique<Session>(n,hybrid?2:n,wt,dr,cap,control);
                 cerr<<"load "<<now()-load<<" s\n";prev=t.topology;
             }
             if(env("GLIMMER_PP_BENCH",0)){bench_wide(*active->ranks[0]);return 0;}

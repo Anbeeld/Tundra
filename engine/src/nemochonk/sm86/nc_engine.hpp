@@ -12,6 +12,7 @@
 #include <cuda_runtime.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -27,7 +28,21 @@ struct NcExpertHint {
 };
 using NcHintSink = void (*)(void*, const NcExpertHint&);
 
+// Borrowed for the lifetime of the engine. The CUDA path stays independent
+// of the C++20 plugin headers and of the particular checkpoint I/O backend.
+struct NcLayerHooks {
+    // MXFP4 bytes per slot: [w1 codes, w1 scales, w2 codes, w2 scales].
+    struct View { const int* slots; const uint8_t* data; size_t stride; };
+    using Enqueue = std::function<void(const View&)>;
+    void* user = nullptr;
+    bool (*residual)(void*, int, void*, int, void*) = nullptr;
+    void (*lookahead)(void*, int, const void*, int, cudaStream_t) = nullptr;
+    std::shared_ptr<const uint8_t> (*map_plane)(void*, const std::string&, uint64_t, size_t) = nullptr;
+    void (*with_pool)(void*, int, cudaStream_t, const Enqueue&) = nullptr;
+};
+
 struct NcEngineOpts {
+    NcLayerHooks hooks;
     std::string mmproj_path;
     std::string vision_mode = "auto";
     static constexpr int lookup_min_match = 0;

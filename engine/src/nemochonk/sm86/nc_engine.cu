@@ -193,6 +193,10 @@ struct HostExpertSlice {
 };
 
 struct MoeLayerWeights {
+    struct Planes {
+        std::shared_ptr<const uint8_t> w1, s1, w2, s2;
+    };
+    std::vector<Planes> mapped;
     float*         d_shortcut_read_logit = nullptr;
     __nv_bfloat16* shortcut_pre_norm = nullptr;
     NcLinearWeight gate;
@@ -236,10 +240,12 @@ struct MoeLayerWeights {
     int  promo_slot = -1;
     cudaEvent_t promo_ev = nullptr;
 
-    const uint8_t* host_w1_p(int e) const { return host_arena.get() + slices[(size_t)e].w1_off; }
-    const uint8_t* host_w1_s(int e) const { return slices[(size_t)e].fmt == ExpertFmt::MXFP4 ? (host_arena.get() + slices[(size_t)e].s1_off) : nullptr; }
-    const uint8_t* host_w2_p(int e) const { return host_arena.get() + slices[(size_t)e].w2_off; }
-    const uint8_t* host_w2_s(int e) const { return slices[(size_t)e].fmt == ExpertFmt::MXFP4 ? (host_arena.get() + slices[(size_t)e].s2_off) : nullptr; }
+    const uint8_t* host_w1_p(int e) const { return mapped.empty() ? host_arena.get()+slices[e].w1_off : mapped[e].w1.get(); }
+    const uint8_t* host_w1_s(int e) const { return !mapped.empty() ? mapped[e].s1.get() :
+        slices[e].fmt == ExpertFmt::MXFP4 ? host_arena.get()+slices[e].s1_off : nullptr; }
+    const uint8_t* host_w2_p(int e) const { return mapped.empty() ? host_arena.get()+slices[e].w2_off : mapped[e].w2.get(); }
+    const uint8_t* host_w2_s(int e) const { return !mapped.empty() ? mapped[e].s2.get() :
+        slices[e].fmt == ExpertFmt::MXFP4 ? host_arena.get()+slices[e].s2_off : nullptr; }
 
     uint8_t* gpu_slot_base(int slot, const ExpertBytes& eb) const { return d_expert_pool + (size_t)slot * eb.total(); }
     const uint8_t* gpu_w1_p(int slot, const ExpertBytes& eb) const { return gpu_slot_base(slot, eb); }
@@ -255,6 +261,7 @@ struct MoeLayerWeights {
 };
 
 struct BlockWeights {
+    NcLayerHooks hooks;
     int gpu_slot = 0;
     BlockSpec spec;
 
@@ -264,6 +271,7 @@ struct BlockWeights {
     void project_streams(float* x, int n, int H, int R, cudaStream_t stream) const {
         if (cvec_rank)
             nc_cvec_project(x, d_cvec + cvec_rank, d_cvec, cvec_rank, n, H, R, stream);
+        if (hooks.residual) hooks.residual(hooks.user, spec.block_idx, x, n*R, stream);
     }
 
     __nv_bfloat16* attn_norm = nullptr;
@@ -1170,7 +1178,7 @@ struct NcEngine::Impl {
     //   (Saves 22+ GiB DDR4 RAM on Flash-422B Q148 and 35+ GiB on Nano-95B static!)
     // - Non-VRAM experts (and all MXFP4 experts when dynamic LRU eviction can occur) live in `m.host_arena`.
     bool load_moe_experts_placed(GpuCtx& g, MoeLayerWeights& m, const NcConfig& cfg,
-                                 int slots, int promote_thresh, std::string& err,
+                                 int slots, int promote_thresh, std::string& err, const NcLayerHooks& hooks,
                                  PeerCtx* peer = nullptr, int peer_slots = 0) {
         const int E = cfg.num_experts;
         const int L = cfg.expert_latent_dim;
@@ -1265,6 +1273,28 @@ struct NcEngine::Impl {
             }
             cur_off = (cur_off + sl.nbytes + 63u) & ~size_t(63);
         }
+        // The split CPU lane accepts separate plane pointers. A read-only
+        // mapping avoids copying every cold expert to anonymous memory.
+        // Slab DMA and promotions instead need a packed, pinned arena.
+        if (hooks.map_plane && cur_off) {
+            if (is_gguf || !skip_host_for_vram || stage_min || cache_budget || m.borrowed ||
+                int(mxfp4_ids.size()) != E) {
+                err="mapped experts require static split MXFP4 without staging"; return false;
+            }
+            m.mapped.resize(E);
+            for (int e=0; e<E; ++e) if (!in_vram[e] && !in_peer[e]) {
+                auto prefix = m.ckpt_prefix+".experts."+std::to_string(e);
+                auto plane = [&](const char* suffix, size_t bytes) {
+                    auto* loc = st.find(prefix+suffix);
+                    if (!loc || loc->nbytes != bytes || loc->col_rank >= 0)
+                        throw std::runtime_error("invalid mapped Nano tensor: "+prefix+suffix);
+                    return hooks.map_plane(hooks.user, st.shard_paths.at(loc->shard_idx), loc->abs_offset, bytes);
+                };
+                m.mapped[e] = {plane(".w1.weight",eb.w1_packed),plane(".w1.weight_scale",eb.w1_scale),
+                               plane(".w2.weight",eb.w2_packed),plane(".w2.weight_scale",eb.w2_scale)};
+            }
+            cur_off=0;
+        }
         m.host_arena_bytes = cur_off;
         if (cur_off > 0) m.host_arena.reset(new uint8_t[cur_off]);
 
@@ -1273,7 +1303,7 @@ struct NcEngine::Impl {
         std::vector<std::string> terrs((size_t)n_thr);
         std::vector<std::thread> threads;
         threads.reserve((size_t)n_thr);
-        for (int t = 0; t < n_thr; ++t) {
+        for (int t = 0; cur_off && t < n_thr; ++t) {
             threads.emplace_back([&, t]() {
                 for (int e = t; e < E; e += n_thr) {
                     if (in_peer[(size_t)e] || (in_vram[(size_t)e] && skip_host_for_vram)) continue;
@@ -1642,7 +1672,7 @@ struct NcEngine::Impl {
     void begin_moe_routed(GpuCtx& g, MoeLayerWeights& m, const NcConfig& cfg,
                           const __nv_bfloat16* shortcut_in, int T,
                           bool overlap_cpu, int promote_thresh, NcStats& stats,
-                          MoeDispatchPlan& plan) {
+                          MoeDispatchPlan& plan, const NcLayerHooks::View* view = nullptr) {
         const int L = cfg.expert_latent_dim;
         const int E = cfg.num_experts;
         const int K = cfg.num_experts_per_tok;
@@ -1667,13 +1697,22 @@ struct NcEngine::Impl {
             stats.total_expert_lookups+=T*K;
             stats.vram_expert_hits+=T*K;
             const bool use_extra=arena.decoding && m.borrowed;
-            const auto& slots=use_extra ? m.decode_slots : m.expert_to_slot;
+            const int* slots=use_extra ? m.decode_slots.data() : m.expert_to_slot.data();
+            const int* active_map=use_extra?m.decode_map:m.device_map;
+            if (view) {
+                // Same snapshot as map_tiles below. Piggy-back on the normal
+                // router fence so CPU misses and GPU hits cannot double count.
+                if (!view->data || !view->slots || view->stride!=eb.total() || !g.h_cache_map || !m.device_map)
+                    throw std::runtime_error("invalid Nano MXFP4 expert store");
+                active_map=view->slots;
+                live::check(cudaMemcpyAsync(g.h_cache_map,active_map,E*sizeof(int),cudaMemcpyDeviceToHost,g.stream));
+                slots=g.h_cache_map;
+            }
             const bool packed=g.route_device && T<=4;
             if(m.device_map){
                 if(packed){
                     // An admission can evict a current hit at the fence.
                     // Never elide that row's latent while a swap is pending.
-                    const int* active_map=use_extra?m.decode_map:m.device_map;
                     bool skip_hot=early_cpu && (!m.adaptive || m.adaptive->pending<0);
                     sm86::ahead::publish<<<T,256,0,g.stream>>>(g.route_device,g.d_topk_ids,
                         g.d_topk_wts,g.d_latent_in,skip_hot?active_map:nullptr,
@@ -1771,6 +1810,13 @@ struct NcEngine::Impl {
             sm86::mx::Pool pool{m.d_expert_pool,eb.total(),eb.w1_packed,
                 eb.w1_packed+eb.w1_scale,eb.w1_packed+eb.w1_scale+eb.w2_packed};
             if(use_extra)pool.borrowed=m.borrowed;
+            if(view){
+                pool.data=view->data;
+                // The native four-row kernel interprets 512+ as a second
+                // segment. A tiered store numbers every layer consecutively.
+                if(T<=4 && std::any_of(slots,slots+E,[](int v){return v>=512;}))
+                    pool.borrowed=pool.data+512*pool.stride;
+            }
             if(profile_split && T<=4)cudaEventRecord(g.hot_start,g.stream);
             if(!m.device_map)
                 sm86::nc_mxfp4_tc_sm86(g.d_latent_in,pool,g.d_topk_ids,g.d_topk_wts,g.mx_work,
@@ -1778,7 +1824,7 @@ struct NcEngine::Impl {
                     mx_q8 && T<=4 ? sm86::mx::Path::Q8 : sm86::mx::Path::Fast,cfg.clamp_scale);
             else
                 sm86::mx::split_hot(g.d_latent_in,pool,g.d_topk_ids,g.d_topk_wts,g.mx_work,
-                    g.d_latent_accum,T,cfg.expert_hidden_dim,g.stream,use_extra?m.decode_map:m.device_map,cfg.clamp_scale);
+                    g.d_latent_accum,T,cfg.expert_hidden_dim,g.stream,active_map,cfg.clamp_scale);
             if(profile_split && T<=4)cudaEventRecord(g.hot_end,g.stream);
             return;
         }
@@ -2381,10 +2427,6 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
     if(impl_->low_bits && rank<0 && !impl_->split_fast){err="Q6 split requires --split-fast";return false;}
     impl_->profile.clear();
     if(impl_->trace.is_open()) impl_->trace.close();
-    if(!opts.route_trace.empty()){
-        impl_->trace.open(opts.route_trace);
-        if(!impl_->trace){err="cannot open route trace";return false;}
-    }
     if(!opts.expert_profile.empty()){
         std::ifstream f(opts.expert_profile);
         std::string key;
@@ -2395,6 +2437,15 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
             for(auto& x:counts)if(!(f>>x)){err="invalid expert profile";return false;}
         }
         if(!f.eof() || impl_->profile.empty()){err="missing expert profile";return false;}
+    }
+    if(!opts.route_trace.empty()){
+        std::error_code ec;
+        if(!opts.expert_profile.empty() &&
+           std::filesystem::equivalent(opts.expert_profile,opts.route_trace,ec)){
+            err="route trace cannot overwrite the expert profile";return false;
+        }
+        impl_->trace.open(opts.route_trace);
+        if(!impl_->trace){err="cannot open route trace";return false;}
     }
     if (!impl_->low_bits && q!="bf16" && q!="fp8" && q!="q8" && q!="head" && q!="fp8+q8" &&
         q!="fp8+head" && q!="q8+head" && q!="all" && q!="q8all") {
@@ -2703,7 +2754,7 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         if (!(g.d_groups   = g.dev_alloc<GpuExpertGroup>((size_t)Tmax * K, err))) return false;
 
         NC_CUDA_CHECK(cudaMallocHost(&g.h_topk_ids, (size_t)Tmax * K * sizeof(int32_t)));
-        if(impl_->stage_warm || impl_->cache_warm || impl_->cache_budget)
+        if(impl_->stage_warm || impl_->cache_warm || impl_->cache_budget || opts.hooks.with_pool)
             NC_CUDA_CHECK(cudaMallocHost(&g.h_cache_map,512*sizeof(int)));
         NC_CUDA_CHECK(cudaMallocHost(&g.h_topk_wts, (size_t)Tmax * K * sizeof(float)));
         NC_CUDA_CHECK(cudaMallocHost(&g.h_latent_in, latent_words * sizeof(float)));
@@ -2742,6 +2793,7 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         auto& bw = impl_->blocks[(size_t)b];
         bw.gpu_slot = gi;
         bw.spec = spec;
+        bw.hooks = opts.hooks;
         if (b < (int)cvec.rows.size() && !cvec.rows[b].empty()) {
             const auto& row = cvec.rows[b];
             auto* data = g.dev_alloc<float>(row.size(), err);
@@ -3171,7 +3223,7 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
                 mp->refill.resize(extra);
             }
             int resident=(separate && mp==&impl_->mtp.moe)?opts.draft_slots:slots_per_layer;
-            if (!impl_->load_moe_experts_placed(g, *mp, cfg_, resident, opts_.promote_thresh, err,
+            if (!impl_->load_moe_experts_placed(g, *mp, cfg_, resident, opts_.promote_thresh, err, opts_.hooks,
                                                 (gi == 0 && impl_->peer.active()) ? &impl_->peer : nullptr,
                                                 (gi == 0 && impl_->peer.active()) ? peer_slots_per_layer : 0)) {
                 return false;
@@ -3479,9 +3531,16 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
                     nc_wide_read_rmsnorm(g.d_streams, bw.moe.d_shortcut_read_logit,
                                          bw.moe.shortcut_pre_norm, g.d_shortcut,
                                          chunk, H, R, cfg_.norm_eps, g.stream);
-                    impl_->begin_moe_routed(g, bw.moe, cfg_, g.d_shortcut, chunk,
-                                            opts_.shortcut_overlap, opts_.promote_thresh,
-                                            stats_, moe_plan);
+                    if (opts_.hooks.lookahead)
+                        opts_.hooks.lookahead(opts_.hooks.user,spec.moe_idx,g.d_shortcut,chunk,g.stream);
+                    auto submit = [&](const NcLayerHooks::View* pool) {
+                        impl_->begin_moe_routed(g, bw.moe, cfg_, g.d_shortcut, chunk,
+                            opts_.shortcut_overlap, opts_.promote_thresh, stats_, moe_plan, pool);
+                    };
+                    if (opts_.hooks.with_pool)
+                        opts_.hooks.with_pool(opts_.hooks.user, spec.moe_idx, g.stream,
+                            [&](const NcLayerHooks::View& view) { submit(&view); });
+                    else submit(nullptr);
                     if (moe_plan.target >= 0) {
                         for (int r=0; r<chunk; ++r) {
                             NcExpertHint hint{moe_plan.target, opts_.hint_ahead, r};

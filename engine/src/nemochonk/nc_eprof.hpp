@@ -25,7 +25,7 @@ inline bool read_eprof_file(const std::string& path, int n_layers, int n_exp, st
 
 inline void write_eprof_file(const std::string& path, int n_layers, int n_exp, const std::vector<uint64_t>& data) {
     if (path.empty() || data.size() != (size_t)n_layers * n_exp) return;
-    // --expert-profile is read/write. Never replace a text routing profile,
+    // Only the automatic cache is writable. Never replace a text routing profile,
     // another model's dimensions, a partial file or a symbolic link.
     std::error_code ec;
     auto status = std::filesystem::symlink_status(path, ec);

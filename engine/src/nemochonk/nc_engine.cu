@@ -3987,8 +3987,11 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         placement_.peer_direct_signal = impl_->peer_direct_signal;
     }
 
-    impl_->eprof_path = Impl::resolve_eprof_path(opts);
-    placement_.eprof_loaded = read_eprof_file(impl_->eprof_path, cfg_.num_moe_layers, cfg_.num_experts, impl_->eprof_counts);
+    // An explicit profile is a snapshot, never a destination for unload().
+    // Only the engine-owned automatic cache may accumulate observations.
+    const auto prior = Impl::resolve_eprof_path(opts);
+    placement_.eprof_loaded = read_eprof_file(prior, cfg_.num_moe_layers, cfg_.num_experts, impl_->eprof_counts);
+    impl_->eprof_path = opts.expert_profile.empty() || opts.expert_profile == "auto" ? prior : std::string{};
 
     int total_vram_exp = 0;
     int total_peer_exp = 0;
