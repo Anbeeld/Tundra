@@ -721,7 +721,7 @@ __global__ void __launch_bounds__(128) screen_q6blk_dp4a_k(
 
 // --- Mode 4: Q4Blk screening (144 B per 256 elems; 1 lane = 1 full 32-elem block, 8 dp4a / 1 FMA) ---
 template <int NC, bool HIST>
-__global__ void __launch_bounds__(128) screen_q4blk_dp4a_k(
+__global__ void __launch_bounds__(128, 2) screen_q4blk_dp4a_k(
     const unsigned char* __restrict__ q4,
     const float* __restrict__ err_w, const float* __restrict__ row_norm,
     const char* __restrict__ act_q8, size_t act_col_stride,

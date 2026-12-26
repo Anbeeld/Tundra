@@ -559,10 +559,11 @@ bool launch_cfg(const Params& p, int n, std::int64_t w_rows, std::int64_t max_ro
 
 template <int TYPE, bool MMA>
 bool launch_type(const Params& p, int cfg, int n, std::int64_t w_rows, std::int64_t max_rows, cudaStream_t st) {
+    // Smaller warp tiles leave room for staged Q8 and Q6 rows without changing the dot order.
     switch (cfg) {
         case 0: return launch_cfg<TYPE, 64, 32, 16, 32, MMA>(p, n, w_rows, max_rows, st);
-        case 1: return launch_cfg<TYPE, 64, 64, 32, 32, MMA>(p, n, w_rows, max_rows, st);
-        default: return launch_cfg<TYPE, 128, 128, 64, 32, MMA>(p, n, w_rows, max_rows, st);
+        case 1: return launch_cfg<TYPE, 64, 64, 16, 32, MMA>(p, n, w_rows, max_rows, st);
+        default: return launch_cfg<TYPE, 64, 128, 32, 32, MMA>(p, n, w_rows, max_rows, st);
     }
 }
 

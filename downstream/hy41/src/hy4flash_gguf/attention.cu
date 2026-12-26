@@ -828,7 +828,7 @@ __global__ __launch_bounds__(kBlock) void mla_attend_k(
 
 /// Split the KV range across blocks and merge their partial softmax reductions.
 template <class KvT, int kTile>
-__global__ __launch_bounds__(kBlock) void mla_attend_split_k(
+__global__ __launch_bounds__(kBlock, 2) void mla_attend_split_k(
     const float* __restrict__ q_absorbed, const float* __restrict__ q_pe,
     const KvT* __restrict__ kv_cmpr, const kv_pe_t<KvT>* __restrict__ k_pe, int kv_lora, int n_rot, int n_head,
     int n_tok, int n_kv_max, int n_split, const int32_t* __restrict__ d_n_kv,
