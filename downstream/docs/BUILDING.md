@@ -58,16 +58,16 @@ cmake --build build/ampere-first --target SpillGate -j 10
 cd ..
 ```
 
-Keep `nemochonk/nc_tp_probe` next to `nemochonk/strata-nemochonk-sm86`.
+Keep `nemochonk/shuntmod-nano-tp-probe` next to `nemochonk/shuntmod-nemochonk-sm86`.
 This engine reads a Nano safetensors directory. Pixtral BF16 can run on
 GPU or CPU. The SM86 runner treats `--expert-profile` as a read-only
 input. Avoid passing that text profile to the standard Nano executable.
 
 ```sh
-engine/build/ampere-first/nemochonk/strata-nemochonk-sm86 --model models/nano --port 8080
+engine/build/ampere-first/nemochonk/shuntmod-nemochonk-sm86 --model models/nano --port 8080
 ```
 
-Keep `glimmer/sm86/tp_probe` next to `glimmer/sm86/strata-glimmer-sm86`.
+Keep `glimmer/sm86/shuntmod-glimmer-tp-probe` next to `glimmer/sm86/shuntmod-glimmer-sm86`.
 The [SM86 frontend](../../engine/src/glimmer/sm86/README.md) uses its own
 protocol. Even with GGUF weights, `--model-dir` needs a `packed-int4/`
 subdirectory with the tokenizer, chat template, model and processor
@@ -78,7 +78,7 @@ reader loads `packed-int4/model-00004-of-00004.safetensors` for Vision.
 
 ```sh
 python engine/src/glimmer/sm86/glimmer_serve.py serve --model-dir models/glimmer \
-  --runner engine/build/ampere-first/glimmer/sm86/strata-glimmer-sm86 \
+  --runner engine/build/ampere-first/glimmer/sm86/shuntmod-glimmer-sm86 \
   --gguf target.gguf --draft-gguf draft.gguf --capacity 8192 --vision-device auto
 ```
 
@@ -120,23 +120,28 @@ OpenMP. The machine running it needs an NVIDIA driver, Python and the packages
 in requirements.txt. The CUDA toolkit and Visual Studio are build dependencies.
 For a paired build, use the ampere-pair preset and `--arch pair`.
 
-Use `strata-glimmer.exe` with GGUF, DFlash-2 and CPU vision on Windows.
+Use `shuntmod-glimmer.exe` with GGUF, DFlash-2 and CPU vision on Windows.
 The separate `STRATA_GLIMMER_SM86` runner still requires Linux. Its weight
 loader verifies mapped files with OpenSSL. Its tensor parallel probe needs
 POSIX process creation, timeout handling and /proc/self/exe.
 
 For the optional Nano safetensors program, add `-DSTRATA_NANO_SM86=ON`
-when configuring ampere-first. Build `strata-nemochonk-sm86` and keep
-`nc_tp_probe.exe` beside it. Start with one GPU. The four-GPU peer probe
+when configuring ampere-first. Build target `strata-nemochonk-sm86` and keep
+`shuntmod-nano-tp-probe.exe` beside `shuntmod-nemochonk-sm86.exe`. Start with one GPU. The four-GPU peer probe
 and CPU affinity code are Linux-only. A kernel benchmark does not establish
 full-model throughput or memory requirements.
+
+The packaged executables use `shuntmod` and `shuntmod-*`. CMake target
+names, component IDs and engine protocol identifiers retain the upstream
+spelling. Existing run configs can use either filename. When both exist
+in the same folder, the launcher prefers the shuntmod program.
 
 ## Serve a model with a run config
 
 Use a trusted configuration file with an `exe` matching your binary.
-Qwen4 uses `strata`. Keep its pack, native GGUF, tokenizer, PLE and
+Qwen4 uses the native `shuntmod` program. The Python launcher lives in `bin/`. Keep its pack, native GGUF, tokenizer, PLE and
 draft paths consistent with the weights you downloaded. The standard
-Nano GGUF path uses `nemochonk/strata-nemochonk`. The separate `ncx`
+Nano GGUF path uses `nemochonk/shuntmod-nemochonk`. The separate `ncx`
 program for NemoChonk .strata packs is outside the presets.
 
 For the Linux archive, install `requirements.txt` at the archive root.
@@ -146,7 +151,7 @@ archive does not include the source-only Ling option.
 
 ### Export a tokenizer and write the config
 
-This example uses the standard `strata-glimmer` with an image projector.
+This example uses the standard `shuntmod-glimmer` with an image projector.
 It is independent of the SM86 frontend described above. Check the model
 terms and disk space. Install the Hugging Face CLI with
 `python -m pip install huggingface_hub` and fetch both files.
@@ -154,7 +159,7 @@ terms and disk space. Install the Hugging Face CLI with
 ```sh
 hf download ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF --revision 50d3ef7c9a9df569ab7ada95cb9bd816bb9279e1 --include "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf" "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf" --local-dir models/glimmer
 mkdir models/glimmer/tokenizer
-engine/build/ampere-first/strata-glimmer --export-tokenizer models/glimmer/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf models/glimmer/tokenizer
+engine/build/ampere-first/shuntmod-glimmer --export-tokenizer models/glimmer/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf models/glimmer/tokenizer
 ```
 
 Save this as `run.json` at the repository root. Keep the working directory
@@ -163,7 +168,7 @@ more memory on the card. Use `gpu` if the reader fits.
 
 ```json
 {
-  "exe": "engine/build/ampere-first/strata-glimmer",
+  "exe": "engine/build/ampere-first/shuntmod-glimmer",
   "cwd": ".",
   "backend": "cuda",
   "arch": "muse-glimmer",

@@ -58,25 +58,25 @@ DFlash-2 reached **359 tok/s on code** and **240 tok/s on prose** at 300 W. Use 
 
 The SM86 server selected Pixtral BF16 on CPU automatically. Prompt caching, tools and thinking worked with defaults. It opens `--expert-profile` files read-only.
 
-`./strata-nemochonk-sm86 --model models/nano --port 8080`
+`./shuntmod-nemochonk-sm86 --model models/nano --port 8080`
 
 </details>
 
 <details>
 <summary><picture><source media="(prefers-color-scheme: dark)" srcset="../../docs/media/models/thinking-machines-white.png"><img src="../../docs/media/models/thinking-machines.png" width="22" alt="" align="middle"></picture> &nbsp;<b>Inkling 2 Mini</b></summary>
 
-Native `sm_86` GGUF kernels use DP4A. All 633 entries in `ink_cuda_backend.cu` compiled with zero register spills. The engine supports a DSpark drafter and per-visit ControlBank steering. Set `STRATA_INK_VERIFY_IQ=1` to opt into grouped IQ verification.
+Native `sm_86` GGUF kernels use DP4A. The engine supports a DSpark drafter and per-visit ControlBank steering. Set `STRATA_INK_VERIFY_IQ=1` to opt into grouped IQ verification.
 
-Single-GPU benchmarks with public GSQ-RCO weights and DSpark are pending. To start the stdin server, run
+[Choose an Inkling build](HARDWARE.md#inkling-2-mini-builds) or start the stdin server with a local GGUF file.
 
-`./strata-inkling --model inkling.gguf --serve`
+`./shuntmod-inkling --model inkling.gguf --serve`
 
 </details>
 
 <details>
 <summary><img src="../../docs/media/models/deepseek.svg" width="22" alt="" align="middle"> &nbsp;<b>DeepSeek-V4.1-Flash</b></summary>
 
-Run the native `strata-dsv41` engine with a hot-expert cache in VRAM and room for the remaining weights in system RAM. [Plan memory and placement](HARDWARE.md#memory-and-placement)
+Run the native `shuntmod-dsv41` engine with a hot-expert cache in VRAM and room for the remaining weights in system RAM. [Plan memory and placement](HARDWARE.md#memory-and-placement)
 
 </details>
 
@@ -99,7 +99,7 @@ python -m pip install -r requirements.txt
 bin/shuntmod --version
 ```
 
-The Windows x64 CUDA 12.8 archive targets SM 8.6. Install the NVIDIA driver, Python and the packages in requirements.txt. Run `bin\shuntmod.cmd --version`. Use `strata-glimmer.exe` for Glimmer. The separate Glimmer SM86 runner requires Linux.
+The Windows x64 CUDA 12.8 archive targets SM 8.6. Install the NVIDIA driver, Python and the packages in requirements.txt. Run `bin\shuntmod.cmd --version`. Use `shuntmod-glimmer.exe` for Glimmer. The separate Glimmer SM86 runner requires Linux.
 
 Want to compile yourself (Linux or Windows)? See [Building from source](BUILDING.md).
 

@@ -590,7 +590,12 @@ class Credits(unittest.TestCase):
         readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
         i = readme.index("<b>Inkling 2 Mini</b>")
         section = readme[i:readme.index("</details>", i)]
+        guide = "downstream/docs/HARDWARE.md"
+        self.assertIn(f"]({guide}#inkling-2-mini-builds)", section)
+        section = (ROOT.parent / guide).read_text(encoding="utf-8").split("## Inkling 2 Mini builds\n", 1)[1].split("\n## ", 1)[0]
         self.assertIn("SQ-20 (19.37 GB)", section)
+        self.assertIn("SQ-15 (14.35 GB)", section)
+        self.assertIn("SQ-10 (10.47 GB)", section)
         self.assertIn("IQ3\\_S (11.43 GB)", section)
         self.assertIn("UD-Q4\\_K\\_XL (17.63 GB)", section)
         for gone in LEGACY:

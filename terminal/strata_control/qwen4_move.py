@@ -49,7 +49,7 @@ def reader_path(backend: str = "cuda", components=None) -> Path | None:
         from strata_control import shape_engine
         pkg = shape_engine.find(F.SHAPE, components, backend=backend)
         win = os.name == "nt"
-        for name in (("strata-vision.exe",) if win else ("strata-vision",)):
+        for name in (("shuntmod-vision.exe", "strata-vision.exe") if win else ("shuntmod-vision", "strata-vision")):
             p = Path(pkg.root) / name
             if p.is_file():
                 return p

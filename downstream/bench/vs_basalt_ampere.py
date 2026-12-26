@@ -313,7 +313,7 @@ def make_job(engine, template, args, folder):
                     word.endswith(".gguf") and (not index or words[index-1] not in
                     {"--mmproj", "--vision", "--draft-gguf", "--dspark", "--mtp"})):
                 raise ValueError("conflicting option or extra GGUF: " + word)
-        context_flag = "--ctx" if Path(exe).name == "strata-nemochonk-sm86" else "--max-context"
+        context_flag = "--ctx" if Path(exe).stem in ("shuntmod-nemochonk-sm86", "strata-nemochonk-sm86") else "--max-context"
         config = dict(cfg, exe=exe, model_name="battle",
                       args=[weight if x == "{gguf}" else x for x in words] + [context_flag, str(args.ctx)])
         cwd = str(root)

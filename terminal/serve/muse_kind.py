@@ -34,7 +34,7 @@ REFUSED = {"logprobs": "logprobs: not supported by the Muse Glimmer engine",
 
 def _base(exe) -> str:
     """The program's file name, whichever separator the config was written with (a Windows path read on Linux, or the other way round)."""
-    return str(exe or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return str(exe or "").replace("\\", "/").rsplit("/", 1)[-1].lower().replace("shuntmod-", "strata-", 1)
 
 
 def _named(base: str) -> bool:

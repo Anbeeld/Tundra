@@ -1408,7 +1408,7 @@ def resolve(root: Path | None = None, *, backend: str | None = None, target: str
             reasons.append(f"{label}: {exc}")
             broken.append(f"{label}: {exc}")
             continue
-        if program and not program_path(item.exe, program).is_file():       # a run config that names a sibling program: only a package that holds it can start that config.
+        if program and not program_path(item.exe, program, files=item.files).is_file():       # a run config that names a sibling program: only a package that holds it can start that config.
             reasons.append(f"{label} has no {program} program")            # After the checks: a package the manifest says holds it and no longer does is damage, not a missing program.
             program_blocked.append(item)
             continue
@@ -1507,10 +1507,10 @@ def program_reference(component: str, program: str = "") -> str:
     return REFERENCE_PREFIX + component + (PROGRAM_SEP + program if program else "")
 
 
-def program_path(exe: Path, program: str) -> Path:
+def program_path(exe: Path, program: str, *, files=None) -> Path:
     """The sibling program of the component's own program, in the same folder, with the platform's suffix (.exe beside a .exe)."""
     suffix = ".exe" if (os.name == "nt" or str(exe).lower().endswith(".exe")) else ""
-    return Path(exe).parent / (program + suffix)
+    return brand.native_path(Path(exe).parent / (program + suffix), files=files)
 
 
 def expand(value: str, cfg: dict | None = None, *, root: Path | None = None, full: bool = True) -> str:
@@ -1541,7 +1541,7 @@ def expand(value: str, cfg: dict | None = None, *, root: Path | None = None, ful
                                                   plain=plain) from None
         if not program:
             return str(found.exe)
-        wanted = program_path(found.exe, program)
+        wanted = program_path(found.exe, program, files=found.files)
         if wanted.is_file():
             return str(wanted)
         raise shape_engine.ShapeEngineMissing(shape, f"the installed engine {found.version} has no {program}", shape_engine.root(shape, root),

@@ -301,6 +301,7 @@ def _test_start(exe: Path, timeout: float = 120.0, shape: str | None = None) -> 
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"it could not be started ({exc})"
     first = ((done.stdout or "").strip().splitlines() or [""])[0]
+    first = first.replace("shuntmod", "strata", 1)
     if done.returncode != 0 or not first.startswith("strata"):
         tail = ((done.stderr or "").strip().splitlines() or [first or f"exit {done.returncode}"])[-1]
         return False, tail[:160]
@@ -509,9 +510,9 @@ def install_staged(ctx, component: "ec.EngineComponent", folder: Path, archive: 
         shutil.rmtree(longpath.long_path(target), ignore_errors=True)
     updater._move_dir(folder, target)
     if os.name != "nt":
-        (target / exe_name(shape)).chmod(0o755)
+        (target / component.entrypoint).chmod(0o755)
     ctx.say("test", f"Test-starting the engine for {name} {pkg.version}", component=comp)
-    ok, why_not = _test_start(target / exe_name(shape), shape=shape)
+    ok, why_not = _test_start(target / component.entrypoint, shape=shape)
     if not ok:
         shutil.rmtree(longpath.long_path(target), ignore_errors=True)         # (never an older one)
         refused = updater.UpdateError(WORDS["start_failed"].format(model=name, version=pkg.version, why=why_not), 6)
@@ -615,9 +616,9 @@ def update_one(ctx, feed, shape: str, *, install_missing: bool = True, title: st
         try:
             updater._move_dir(folder, target)
             if os.name != "nt":
-                (target / exe_name(shape)).chmod(0o755)
+                (target / _staged.entrypoint).chmod(0o755)
             ctx.say("test", f"Test-starting the engine for {name} {pkg.version}", component=comp)
-            ok, why = _test_start(target / exe_name(shape), shape=shape)
+            ok, why = _test_start(target / _staged.entrypoint, shape=shape)
             if not ok:
                 refused = updater.UpdateError(WORDS["start_failed"].format(model=name, version=pkg.version, why=why), 6)
                 refused.refused_why = why                          # ensure() says the approved line as it is (never inside another line)

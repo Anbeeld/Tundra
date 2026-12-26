@@ -173,8 +173,8 @@ def _engine_exe(cfg: dict[str, Any]) -> str:
     ref = cfg.get("exe")
     if engine_component.is_reference(ref):
         return engine_component.expand(ref, cfg, full=False)
-    p = Path(ref)
-    return str(p if p.is_absolute() else Path(cfg.get("cwd") or ".") / p)
+    from strata_control import brand_names
+    return str(brand_names.native_path(Path(cfg.get("cwd") or ".") / ref))
 
 
 def _serve_dir(a: argparse.Namespace) -> Path:

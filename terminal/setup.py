@@ -1310,7 +1310,7 @@ def run(cmd, cwd=None, env=None, check=True, quiet=False):
     acquisition.require("an install or build step (" + Path(str(cmd[0])).name + ")")
     if CONTROL:                                        # the app: only this Python running a bundled tool (or strata-hy4/strata-inkling/strata-ling32/strata-glimmer --export-tokenizer)
         argv = [str(c) for c in cmd]
-        hy4_tok = len(argv) >= 2 and Path(argv[0]).name.lower() in ("strata-hy4", "strata-hy4.exe", "strata-inkling", "strata-inkling.exe", "strata-ling32", "strata-ling32.exe", "strata-glimmer", "strata-glimmer.exe") and argv[1] == "--export-tokenizer"
+        hy4_tok = len(argv) >= 2 and Path(argv[0]).name.lower().replace("shuntmod-", "strata-", 1) in ("strata-hy4", "strata-hy4.exe", "strata-inkling", "strata-inkling.exe", "strata-ling32", "strata-ling32.exe", "strata-glimmer", "strata-glimmer.exe") and argv[1] == "--export-tokenizer"
         if not hy4_tok and (len(argv) < 2 or os.path.normcase(argv[0]) != os.path.normcase(sys.executable) or argv[1] == "-m" or
                 Path(argv[1]).resolve().parent not in ((ROOT / "tools").resolve(), (engine_src() / "metal" / "tools").resolve())):
             raise acquisition.AcquisitionRefused("the desktop app's installer only runs its bundled preparation tools; "
@@ -7052,7 +7052,7 @@ def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | No
     component_tar = asset.endswith(".tar.gz")
     info = eng / "BUILD.json"
     older = None
-    if info.exists() and (eng / EXE).exists() and json.loads(info.read_text(encoding="utf-8")).get("backend") != "hip":
+    if info.exists() and brand.native_path(eng / EXE).exists() and json.loads(info.read_text(encoding="utf-8")).get("backend") != "hip":
         meta = json.loads(info.read_text(encoding="utf-8"))
         ver = tuple(int(x) for x in str(meta.get("version", "0")).split(".")[:4] if x.isdigit())
         if meta.get("source") == "local":              # compiled here: build_engine checks its source and cards
@@ -7113,20 +7113,11 @@ def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | No
         return None
     tmp = eng / "_unpack"
     shutil.rmtree(tmp, ignore_errors=True)
-    from strata_control import components, engine_component
+    from strata_control import components
     try:
         if component_tar:
             components.safe_extract(z, tmp, fmt="tar.gz")
-            component = engine_component.read_manifest(tmp)
-            if (component.version, component.platform, component.backend, component.variant, component.entrypoint) != (
-                    PRODUCT_VERSION, "linux-x86_64", "cuda", "cuda12", EXE):
-                raise ValueError("wrong Linux engine component")
-            engine_component.verify(component, full=True)
-            # The source installer tracks the engine build separately from the release.
-            build = (tmp / "terminal/VERSION").read_text(encoding="utf-8").strip()
-            meta = dict(version=build, release=component.version, backend="cuda", cuda="12.8",
-                        cuda_major=12, archs=component.archs, vision_archs=component.archs)
-            (tmp / "BUILD.json").write_text(json.dumps(meta), encoding="utf-8")
+            meta = brand.install_cuda_component(tmp, PRODUCT_VERSION, EXE)
         else:
             with zipfile.ZipFile(z) as f:
                 f.extractall(tmp)
@@ -7158,10 +7149,10 @@ def get_prebuilt(url_base, gpu, vision, updating=False, toolkit=13) -> Path | No
     install_unpacked(tmp, eng)
     shutil.rmtree(tmp, ignore_errors=True)
     drop_archive(z)
-    if not (eng / EXE).exists():
+    if not brand.native_path(eng / EXE).exists():
         fail("the ready-made engine archive has no " + EXE)
     if not WIN:
-        for x in (EXE, VEXE):
+        for x in (brand.native_path(eng / p).name for p in (EXE, VEXE)):
             if (eng / x).exists():
                 (eng / x).chmod(0o755)
     ok(f"ready-made engine {meta.get('version', '')} for {', '.join('sm_' + str(a) for a in archs)} (CUDA "
@@ -7199,6 +7190,7 @@ def engine_update_note() -> None:
     update.sh and a setup run do."""
     for toolkit in (13, 12):
         eng = engine_dir(toolkit)
+        EXE = brand.native_path(eng / ("strata.exe" if WIN else "strata")).name
         info = eng / "BUILD.json"
         if not info.exists() or not (eng / EXE).exists():
             continue
@@ -7233,6 +7225,7 @@ def update_installed_engine(url_base, toolkit=None, rebuild=False) -> None:
             update_installed_engine(url_base, 12, rebuild)
         return
     eng = engine_dir(toolkit)
+    EXE = brand.native_path(eng / ("strata.exe" if WIN else "strata")).name
     info = eng / "BUILD.json"
     kept = eng / "BUILD.json.prev"
     if not info.exists() and kept.exists() and (eng / EXE).exists():
@@ -7696,9 +7689,9 @@ def build_engine(gpu, vision, yes, llama, toolkit=None) -> Path:
     # same; the compile keeps the generations it was built for
     new_arch = local and not set(archs) <= built
     floor = cpu_floor(cpu_info()[1])                     # "" on an AVX2 CPU: the normal engine
-    engine_ok = local and (eng / EXE).exists() and meta.get("src") == src and not new_arch and \
-        (meta.get("isa_floor") or "") == floor and not stale_binary(eng / EXE)
-    vision_ok = not want_vision or ((eng / VEXE).exists() and (not local or meta.get("vision_src") == vsrc))
+    engine_ok = local and brand.native_path(eng / EXE).exists() and meta.get("src") == src and not new_arch and \
+        (meta.get("isa_floor") or "") == floor and not stale_binary(brand.native_path(eng / EXE))
+    vision_ok = not want_vision or (brand.native_path(eng / VEXE).exists() and (not local or meta.get("vision_src") == vsrc))
     if engine_ok and vision_ok:
         ok("engine already built for this PC")
         return eng
@@ -7711,7 +7704,7 @@ def build_engine(gpu, vision, yes, llama, toolkit=None) -> Path:
         say("  Compiling the engine for " + ", ".join(f"sm_{x}" for x in archs) + " (a card it had no code for; "
             "10-20 minutes, once) ..." if new_arch else
             "  The engine's source changed: compiling it again (only what changed, a few minutes) ..."
-            if local and (eng / EXE).exists() else "  Compiling the Strata engine for your GPU (10-20 minutes, once) ...")
+            if local and brand.native_path(eng / EXE).exists() else "  Compiling the Strata engine for your GPU (10-20 minutes, once) ...")
         cmake_build(engine_src(), bdir, "strata",
                     ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_BUILD_TESTS=OFF", "-DSTRATA_Q6K_EXPERTS=ON",
                      f"-DCMAKE_CUDA_ARCHITECTURES={cuda_archs}",
@@ -7723,7 +7716,7 @@ def build_engine(gpu, vision, yes, llama, toolkit=None) -> Path:
             fail(f"the engine build finished without a new engine ({EXE} is version {binary_engine_version(bdir / EXE)}, "
                  f"this source is {source_version()}): the installed engine and its stamp are left as they were",
                  "the build folder " + str(bdir) + " may be configured for something else: delete it and run this again")
-        shutil.copy2(bdir / EXE, eng / EXE)
+        shutil.copy2(bdir / EXE, brand.native_path(eng / EXE))
         if (bdir / KQ_LIB).exists():                      # built with it (Phase 1): it goes next to the engine
             shutil.copy2(bdir / KQ_LIB, eng / KQ_LIB)
         elif (eng / KQ_LIB).exists():                     # an older one of another build would only be refused
@@ -7737,7 +7730,7 @@ def build_engine(gpu, vision, yes, llama, toolkit=None) -> Path:
                      *toolkit_root_defs(nvcc)]
         cmake_build(ROOT / "tools" / "vision", vdir, "strata-vision", defs, vcvars,
                     "build-vision-cuda12.bat" if t12 else "build-vision.bat")
-        shutil.copy2(vdir / "bin" / VEXE, eng / VEXE)
+        shutil.copy2(vdir / "bin" / VEXE, brand.native_path(eng / VEXE))
     bindir = Path(nvcc).parent                            # the toolkit's own libraries (bin, bin/x64, lib64)
     dirs = [str(d) for d in (bindir, bindir / "x64", bindir.parent / "lib64") if d.is_dir()]
     stamp.write_text(json.dumps({"source": "local", "version": source_version(), "archs": archs,
@@ -8571,7 +8564,7 @@ def engine_exe(eng: Path) -> str:
         if SHAPE_ENGINE.get("program"):               # a component with two programs (strata-q4-lite): the one this model's source runs on
             return engine_component.program_reference(shape_engine.component_id(SHAPE_ENGINE["shape"]), SHAPE_ENGINE["program"])
         return shape_engine.reference(SHAPE_ENGINE["shape"])
-    return "component:strata-engine" if CONTROL else str(eng / EXE)
+    return "component:strata-engine" if CONTROL else str(brand.native_path(eng / EXE))
 
 
 _CUSTOM: dict = {}                                     # --custom-label: what run_tag decided for this run's custom build (read by write_setup_config)
@@ -10344,7 +10337,7 @@ def ensure_engine_for(cards, cfg_path: Path, cfg: dict, yes: bool) -> dict:
         ": it is compiled for " + ("these cards" if len(cards) > 1 else "it") + " now.")
     main = gpu_info(cards[0]["index"])
     archs = sorted(set(arch_numbers(meta.get("archs"))) | {int(g["arch"]) for g in cards})
-    vision = meta.get("vision") or ("gpu" if (eng / VEXE).exists() else "none")
+    vision = meta.get("vision") or ("gpu" if brand.native_path(eng / VEXE).exists() else "none")
     build_engine({**main, "archs": archs}, vision, yes, llama_override(), toolkit=tk)
     dirs = json.loads(info.read_text(encoding="utf-8")).get("cuda_dirs") or []
     cfg["lib_dirs"] = dirs + [d for d in cfg.get("lib_dirs") or [] if d not in dirs]
@@ -10358,7 +10351,7 @@ def get_cuda12_engine(url_base, gpu, vision, yes, build=False) -> Path:
     eng = None if build else get_prebuilt(url_base, gpu, vision, toolkit=12)
     if eng is not None and json.loads((eng / "BUILD.json").read_text(encoding="utf-8")).get("source") != "local":
         pip_cuda_libs(12)
-        if vision != "none" and not (eng / VEXE).exists():
+        if vision != "none" and not brand.native_path(eng / VEXE).exists():
             eng = None
     return eng if eng is not None else build_engine(gpu, vision, yes, llama_override(), toolkit=12)
 
@@ -10383,11 +10376,11 @@ def use_cuda12(cards, cfg_path: Path, cfg: dict, yes: bool) -> dict:
     vision = "gpu" if cfg.get("vision") else "none"
     eng = get_cuda12_engine(os.environ.get("STRATA_PREBUILT_URL", PREBUILT_URL),
                             {**main, "archs": sorted({int(g["arch"]) for g in cards})}, vision, yes)
-    cfg["exe"] = str(eng / EXE)
+    cfg["exe"] = str(brand.native_path(eng / EXE))
     cfg["cuda"] = 12
     cfg["lib_dirs"] = engine_lib_dirs(eng, 12)
-    if cfg.get("vision") and (eng / VEXE).exists():
-        cfg["vision"]["exe"] = str(eng / VEXE)
+    if cfg.get("vision") and brand.native_path(eng / VEXE).exists():
+        cfg["vision"]["exe"] = str(brand.native_path(eng / VEXE))
     write_config(cfg_path, cfg)
     ok(f"engine: {eng / EXE} (CUDA 12, experimental)")
     return cfg
@@ -10687,7 +10680,7 @@ def control_engine_step(gpu, vision):
         warn(f"{plain + ' ' if plain else ''}no engine is installed for this PC yet ({e}). The model is downloaded and prepared now; "
              "install the engine component for your GPU (the app's Settings, or the Terminal) before loading it")
     if vision != "none":
-        if (eng / VEXE).is_file():
+        if brand.native_path(eng / VEXE).is_file():
             ok(f"image encoder: {eng / VEXE} (carried by the engine component)")
             return llama, eng, meta, [], gpu, vision
         warn("this engine component has no image encoder (strata-vision): images off for this model")
@@ -10831,7 +10824,7 @@ def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
         return llama, home() / "engine", {"version": "99.0.0", "source": "local", "component": "missing"}, [], gpu, "none"
     eng, meta = Path(found.root), {"version": found.version, "backend": found.backend, "source": "local", "shape": shape}
     if vision != "none":
-        if (eng / VEXE).is_file():
+        if brand.native_path(eng / VEXE).is_file():
             ok(f"image encoder: {eng / VEXE} (carried by the engine component)")
             return llama, eng, meta, [], gpu, vision
         warn("this engine component has no image encoder (strata-vision): images off for this model")
@@ -10860,7 +10853,7 @@ def engine_step(a, gpu, hip, amd, cuda_tk, vision):
                                                                                     else {}))
     if eng is not None and not hip and json.loads((eng / "BUILD.json").read_text(encoding="utf-8")).get("source") != "local":
         pip_cuda_libs(cuda_tk)
-        if vision != "none" and not (eng / VEXE).exists():
+        if vision != "none" and not brand.native_path(eng / VEXE).exists():
             warn("the ready-made engine has no image encoder: compiling it")
             eng = None
         else:
@@ -10878,7 +10871,7 @@ def engine_step(a, gpu, hip, amd, cuda_tk, vision):
 def engine_families(eng: Path) -> set:
     """The model families an engine runs (`strata --families`; an engine from before it: Flash-Next's only)."""
     try:
-        text = subprocess.run([str(eng / EXE), "--families"], capture_output=True, text=True, errors="replace", timeout=60,
+        text = subprocess.run([str(brand.native_path(eng / EXE)), "--families"], capture_output=True, text=True, errors="replace", timeout=60,
                               env=engine_env(eng)).stdout      # #2372: with the engine's rocm/bin on PATH
     except (OSError, subprocess.SubprocessError):
         return {"qwen4exp"}
@@ -10898,9 +10891,9 @@ def feed_engine_families() -> set | None:
         eng = Path(EC.resolve(full=False).root)
     except Exception:                                  # noqa: BLE001 - no engine installed (yet): setup checks again when it installs
         return None
-    if not (eng / EXE).is_file():
+    if not brand.native_path(eng / EXE).is_file():
         return None
-    key = str(eng / EXE)
+    key = str(brand.native_path(eng / EXE))
     if key not in _FEED_FAMILIES:
         _FEED_FAMILIES[key] = engine_families(eng)
     return _FEED_FAMILIES[key]
@@ -11182,7 +11175,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     reader = None
     if hip and vision != "none":
         vision, reader = hip_reader(eng, vision, gpu)
-    elif vision != "none" and not (eng / VEXE).exists():
+    elif vision != "none" and not brand.native_path(eng / VEXE).exists():
         warn("this engine has no image encoder: images off (run setup again with --build to compile it)")
         vision = "none"
     if CONTROL and meta.get("component") == "missing":
@@ -11288,7 +11281,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         old_cfg = cfg_path if cfg_path.is_file() else adopted
         vt = vision_tokens(getattr(a, "vision_tokens", None), vision, old_cfg)
         cfg["args"].append("--vision")
-        cfg["vision"] = {"exe": str(eng / VEXE), "mmproj": str(mmproj), "model": str(gguf), "gpu": vision == "gpu",
+        cfg["vision"] = {"exe": str(brand.native_path(eng / VEXE)), "mmproj": str(mmproj), "model": str(gguf), "gpu": vision == "gpu",
                          "max_tokens": vt}          # the text model, opened vocab-only
         if reader is not None:                      # AMD: the HIP reader with the CPU reader behind it, or the CPU reader
             from strata_control import vision_reader as VR

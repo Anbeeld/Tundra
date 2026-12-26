@@ -21,7 +21,7 @@ def engine():
     roots = (ROOT, ROOT / "engine/build/ampere-first", ROOT / "build")
     for name in ("shuntmod", "strata"):
         for directory in roots:
-            exe = directory / name
+            exe = directory / (name + ".exe" if os.name == "nt" else name)
             if exe.is_file() and os.access(exe, os.X_OK):
                 return exe.resolve()
     raise FileNotFoundError("Set ENGINE to the native shuntmod or strata executable")

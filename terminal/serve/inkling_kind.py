@@ -19,7 +19,7 @@ REFUSED = {
 
 
 def _base(exe) -> str:
-    return str(exe or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return str(exe or "").replace("\\", "/").rsplit("/", 1)[-1].lower().replace("shuntmod-", "strata-", 1)
 
 
 def is_inkling(cfg: dict | None) -> bool:

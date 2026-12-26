@@ -34,7 +34,7 @@ _DSV41_MODEL_RE = re.compile(r"(?:deepseek[-_]?v4[._]?1[-_]?flash.*)\.gguf$", re
 
 
 def _base(exe) -> str:
-    return str(exe or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return str(exe or "").replace("\\", "/").rsplit("/", 1)[-1].lower().replace("shuntmod-", "strata-", 1)
 
 
 def is_dsv41(cfg: dict | None) -> bool:

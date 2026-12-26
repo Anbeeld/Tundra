@@ -1148,6 +1148,7 @@ def _config_component_id(source) -> str:
         if comp and comp != ec.COMPONENT_ID:
             return comp
     exe_base = exe.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    exe_base = exe_base.replace("shuntmod-", "strata-", 1)
     if exe_base.startswith("strata-hy4"):
         return "strata-hy4"
     if exe_base.startswith("strata-inkling"):
@@ -1266,7 +1267,7 @@ def hip_test_cards(component: ec.EngineComponent, env: dict, timeout: float = 60
     hiding, the environment already names the cards, or the probe is missing or fails: then the test runs as before."""
     if not str(getattr(component, "backend", "") or "").startswith("hip") or env.get("HIP_VISIBLE_DEVICES") or env.get("ROCR_VISIBLE_DEVICES"):
         return None, []
-    probe = component.root / ("strata-device.exe" if os.name == "nt" else "strata-device")
+    probe = ec.program_path(component.exe, "strata-device", files=component.files)
     if not probe.is_file():
         return None, []
     try:

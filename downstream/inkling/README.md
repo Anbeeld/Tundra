@@ -4,7 +4,7 @@ Use a public IQ3_XXS or IQ2_S target and the matching projector and drafter from
 [ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF).
 
 ```sh
-SHUNTMOD_INK_DRAFTER=dspark ./strata-inkling \
+SHUNTMOD_INK_DRAFTER=dspark ./shuntmod-inkling \
   --model "$DIR/Inkling-2-Mini-GSQ-RCO-IQ3_XXS.gguf" \
   --vision "$DIR/mmproj-Inkling-2-Mini-BF16.gguf" \
   --draft on --dspark "$DIR/dspark-Inkling-2-Mini-Q8_0.gguf" \
@@ -39,6 +39,13 @@ interleaved RGB input. The original weight files stay unchanged.
   control vector. Check the actual ID stream, not only the decoded string.
   The global FP8 path uses the same per-row attention reduction when the
   allocated cache reaches the tensor-core rule threshold.
+
+Keep `SHUNTMOD_INK_PLANAR_DENSE` and `SHUNTMOD_INK_M1_IQ_TC` off for
+exact greedy comparisons. Planar Q8_0 changes dense projection arithmetic.
+It also enables single-token FP16 expert tiles unless overridden with
+`SHUNTMOD_INK_M1_IQ_TC=0`. Neither setting guarantees token parity with
+grouped verification. Prefix lookup and grouped verification are separate
+opt-ins.
 
 ## Numerical checks
 

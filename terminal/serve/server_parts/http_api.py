@@ -12,7 +12,7 @@ import socketserver
 import sys
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from strata_control import engine_component
+from strata_control import engine_component, brand_names as brand
 from strata_control import reader_room
 from strata_control import hipblaslt_tuning
 
@@ -784,7 +784,7 @@ def with_current_reader(cfg: dict, package: Path) -> dict:
     for key in ("exe", "cpu_exe"):
         old = fixed.get(key)
         if isinstance(old, str) and old and not engine_component.is_reference(old) and os.path.isabs(old):
-            new = package / old.replace("\\", "/").rsplit("/", 1)[-1]
+            new = brand.native_path(package / old.replace("\\", "/").rsplit("/", 1)[-1])
             gone = not os.path.exists(old)
             # #4658: the old engine folder is kept after `strata update`, so the old reader still exists; one in a SIBLING engine folder
             # (components/engine/<version>-...) is the engine's reader from before the update, and the engine in use has its own
@@ -878,6 +878,7 @@ def text_only_after_reader_failure(cfg: dict, error, say=None) -> dict:
 def with_component_engine(cfg: dict) -> dict:
     """A run config that names "component:strata-engine" gets the engine package for this PC: the path in `exe`, and
     the package's own folder first on the library path (the GPU runtime libraries ship beside the binary)."""
+    cfg = brand.native_config(cfg)
     if not engine_component.is_reference(cfg.get("exe")):
         exe = cfg.get("exe")
         if isinstance(exe, str) and exe and os.path.isabs(exe) and isinstance(cfg.get("vision"), dict):          # an absolute engine path: its own package's reader, never an older engine's (#5266)

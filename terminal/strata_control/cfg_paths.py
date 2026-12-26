@@ -121,7 +121,8 @@ def _current(m, shape: str | None, rest: str) -> Path | None:
     cur = _current_folder(m, shape)
     if cur is None:
         return None
-    new = cur / rest
+    from strata_control import brand_names
+    new = brand_names.native_path(cur / rest)
     return new if new.exists() else None
 
 

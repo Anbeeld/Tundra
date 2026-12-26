@@ -47,11 +47,11 @@ or use a smaller quant before moving to more cards.
   and image processor must match the model.
 - **Nano.** Plan for host RAM and CPU threads alongside expert slots in
   VRAM. Automatic placement used CPU Pixtral BF16 on the tested card.
-- **DeepSeek-V4.1-Flash.** Use the native `strata-dsv41` binary. Keep
+- **DeepSeek-V4.1-Flash.** Use the native `shuntmod-dsv41` binary. Keep
   hot experts in VRAM and budget for the remaining weights in system RAM.
   Profile the actual request mix before tuning `--vram-experts`.
 - **Hy4.1-Flash.** Qualification on one, two and four cards is pending.
-  The existing `strata-hy4` executable is a different model generation.
+  The existing `shuntmod-hy4` executable is a different model generation.
 
 ## Choosing a profile
 
@@ -83,3 +83,15 @@ The validators check the 48 release profiles, 28 matrix entries and
 The strict target calls for matching IDs and mean KL below 0.01 against
 FP32 on the same weights. [Benchmarks](BENCHMARKS.md) identifies the
 reference actually used in each test.
+
+## Inkling 2 Mini builds
+
+| Provider | Choices |
+| --- | --- |
+| **Strata** | SQ-20 (19.37 GB), SQ-15 (14.35 GB), SQ-10 (10.47 GB) |
+| **GSQ-RCO** | IQ3\_S (11.43 GB) |
+| **Unsloth** | UD-Q4\_K\_XL (17.63 GB) |
+
+SQ-20 is made for a 24 GiB graphics card, SQ-15 for 16 GiB and SQ-10 for 12 GiB. A 4 GiB card is enough to start.
+
+[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata) · [GSQ-RCO GGUF file](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF) · [Unsloth GGUF files](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)

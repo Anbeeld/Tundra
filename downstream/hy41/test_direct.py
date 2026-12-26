@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import struct
 import subprocess
+import sys
 
 import pytest
 
@@ -22,11 +23,12 @@ def test_launch(tmp_path, cards):
     env = dict(os.environ, SHUNTMOD=str(tmp_path), CUDA_VISIBLE_DEVICES=",".join(str(i) for i in range(cards)))
     env.pop("ENGINE", None)
     for binary in ("strata", "shuntmod"):
-        exe = tmp_path / binary
+        exe = tmp_path / (binary + ".exe" if os.name == "nt" else binary)
         exe.touch(mode=0o755)
         launcher, = (ROOT / "configs").glob(f"hy41-{cards}gpu-*.sh")
+        command = [sys.executable, ROOT / "configs/launch.py", str(cards)] if os.name == "nt" else ["sh", launcher]
         cfg = json.loads(subprocess.check_output(
-            ["sh", launcher, "--print-config", "--weights", "weights", "--cvec", "direction.bin",
+            [*command, "--print-config", "--weights", "weights", "--cvec", "direction.bin",
              "--cvec-scale", "0.85", "--cvec-layers", "2:40"], cwd=tmp_path, env=env))
         assert cfg["exe"] == str(exe)
         assert cfg["args"][-6:] == ["--cvec", str(tmp_path / "direction.bin"), "--cvec-scale", "0.85",
@@ -48,6 +50,13 @@ int main(int argc, char** argv) {
     } catch (const std::exception&) { return 1; }
 }
 """
+    if os.name == "nt":
+        cpp = out.with_suffix(".cpp")
+        cpp.write_text(source, encoding="utf-8")
+        subprocess.run(["cl", "/nologo", "/std:c++17", "/EHsc", "/I", ROOT / "engine/include",
+                        "/I", ROOT / "downstream/hy41/include", "/I", ROOT / "downstream/hy41/src/hy4flash_gguf",
+                        cpp], cwd=out.parent, check=True)
+        return out.with_suffix(".exe")
     subprocess.run(["c++", "-std=c++17", "-I", ROOT / "engine/include", "-I", ROOT / "downstream/hy41/include",
                     "-I", ROOT / "downstream/hy41/src/hy4flash_gguf", "-x", "c++", "-", "-o", out],
                    input=source, text=True, check=True)

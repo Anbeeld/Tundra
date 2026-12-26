@@ -160,3 +160,61 @@ def package_readme(text, version, target):
     text = text.replace(f"strata-terminal-{version}-{target}", package_name(version, target))
     text = re.sub(r"(?<![.\w-])strata(?=\s|\.cmd)", lambda m: CLI_PROG, text)
     return TAGLINE + "\n\n" + render_help(text)
+
+
+def native_path(path, *, files=None):
+    """Resolve a native engine or companion within its original directory.
+
+    Component lookups must stay within the verified file list. Explicit
+    paths to other programs and internal component IDs are left alone.
+    """
+    path = Path(path)
+    match = re.fullmatch(r"(?:strata|" + re.escape(CLI_PROG) + r")(-[\w.-]+|\.exe)?", path.name, re.I)
+    if not match:
+        return path
+    tail = match[1] or ""
+    allowed = None if files is None else {name for name, _, _ in files}
+    for base in (CLI_PROG, "strata"):
+        candidate = path.with_name(base + tail)
+        if (allowed is None or candidate.name in allowed) and candidate.is_file():
+            return candidate
+    if allowed is not None and path.name not in allowed and path.is_file():
+        raise ValueError(f"Program absent from the component manifest: {path.name}")
+    return path
+
+
+def native_config(cfg):
+    """Select matching local programs without rewriting a saved run config."""
+    cwd = Path(cfg.get("cwd") or ".")
+    def select(value):
+        if not isinstance(value, str) or not value or value.startswith("component:"):
+            return value
+        path = cwd / value
+        selected = native_path(path)
+        return str(Path(value).with_name(selected.name)) if selected != path else value
+
+    result = dict(cfg)
+    if "exe" in cfg:
+        result["exe"] = select(cfg["exe"])
+    if isinstance(cfg.get("vision"), dict):
+        vision = result["vision"] = dict(cfg["vision"])
+        for key in ("exe", "cpu_exe"):
+            if key in vision:
+                vision[key] = select(vision[key])
+    return result
+
+
+def install_cuda_component(tmp, version, program):
+    """Verify the extracted Linux component before the source installer uses it."""
+    from strata_control import engine_component
+
+    component = engine_component.read_manifest(tmp)
+    if (component.version, component.platform, component.backend, component.variant, component.entrypoint) != (
+            version, "linux-x86_64", "cuda", "cuda12", native_path(tmp / program, files=component.files).name):
+        raise ValueError("wrong Linux engine component")
+    engine_component.verify(component, full=True)
+    build = (tmp / "terminal/VERSION").read_text(encoding="utf-8").strip()
+    meta = dict(version=build, release=component.version, backend="cuda", cuda="12.8",
+                cuda_major=12, archs=component.archs, vision_archs=component.archs)
+    (tmp / "BUILD.json").write_text(json.dumps(meta), encoding="utf-8")
+    return meta

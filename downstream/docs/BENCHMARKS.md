@@ -10,8 +10,8 @@ board limits, not measured energy consumption.
 ## Single RTX 3090 results at 300 W
 
 Compare rows within a model. Qwen4 has matched stock Strata v0.2.43 runs.
-Glimmer and Nano compare two modes of shuntmod. The Linux package retains
-the tested executables. SHA-256 prefixes are `e9c5a5be71fe` for Qwen4,
+Glimmer and Nano compare two modes of shuntmod. The recorded SHA-256 prefixes
+identify the binaries used for these runs. They are `e9c5a5be71fe` for Qwen4,
 `60c58574e7a6` for Glimmer SM86 and `586780ea8915` for Nano SM86.
 
 ### Qwen4-35B-A3B
@@ -113,7 +113,7 @@ The trace covers **35,529 launches** in an earlier SM86 build. We matched
 the trace to the original binaries and their compiler records. **353/353 active project kernels** had zero spill stores and loads
 over **35,207 launches**. The remaining 322 launches came from an external library.
 
-| Program | Project kernels | Project launches | External kernels | External launches |
+| Original trace program | Project kernels | Project launches | External kernels | External launches |
 | --- | ---: | ---: | ---: | ---: |
 | strata | 220 | 18,195 | 0 | 0 |
 | strata-glimmer-sm86 | 76 | 11,009 | 0 | 0 |
