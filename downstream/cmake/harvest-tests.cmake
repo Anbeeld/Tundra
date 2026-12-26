@@ -1,0 +1,7 @@
+add_executable(cache_floor_test ../downstream/pr_harvest/cache_floor_test.cpp)
+target_compile_features(cache_floor_test PRIVATE cxx_std_17)
+add_test(NAME cache_floor_test COMMAND cache_floor_test)
+add_executable(hc_q8_dispatch_test ../downstream/pr_harvest/hc_q8_dispatch_test.cpp)
+target_include_directories(hc_q8_dispatch_test PRIVATE include)
+target_compile_features(hc_q8_dispatch_test PRIVATE cxx_std_17)
+add_test(NAME hc_q8_dispatch_test COMMAND hc_q8_dispatch_test)
