@@ -1,3 +1,4 @@
+#include "strata/tp/config.hpp"
 // Gated MLA for hy4-flash.
 #include "profile.hpp"
 #include "strata/hy41/attention.hpp"
@@ -149,10 +150,16 @@ __global__ __launch_bounds__(kBlock) void rope_norm_k(const float* x_, float* ou
             // Match the reference's direct exponent and round only after sin/cos.
             // A rounded per-step base accumulates phase error at long positions.
             const double angle = double(pos) * pow(double(theta_scale), -2.0 * j / n_rot);
+            // At most 2^20 positions. Reduce by a split pi/2 before
+            // sincospi so the double-precision slow path needs no stack.
+            const int quadrant = __double2int_rn(angle * 0x1.45f306dc9c883p-1);
+            const double hi = fma(-double(quadrant), 0x1.921fb54442d18p+0, angle);
+            const double lo = fma(-double(quadrant), 0x1.1a62633145c07p-54, hi);
             double sn, cs;
-            sincos(angle, &sn, &cs);
-            c = float(cs);
-            s = float(sn);
+            sincospi(lo * 0x1.45f306dc9c883p-2, &sn, &cs);
+            c = float((quadrant & 1) ? -sn : cs);
+            s = float((quadrant & 1) ? cs : sn);
+            if (quadrant & 2) { c = -c; s = -s; }
         } else {
             const float theta = (float) pos * __powf(theta_scale, (float) j);
             c = __cosf(theta);
@@ -383,7 +390,7 @@ void mla_project(const float* cur, const void* wq_a, int wq_a_type, const float*
                  const int32_t* positions, float rms_eps, float rope_base, void* scratch, MlaProjected& out,
                  const MatIn& cur_in,
                  void* stream, ImageRope image, KvCache* cache, int layer, const int32_t* append_at, void* absorb_q8) {
-    if (cur == nullptr || wq_a == nullptr || wq_b == nullptr || wkv_a_mqa == nullptr || q_a_norm == nullptr ||
+    if (cur == nullptr || wq_a == nullptr || (!out.peer_query && !wq_b) || wkv_a_mqa == nullptr || q_a_norm == nullptr ||
         kv_a_norm == nullptr || positions == nullptr || scratch == nullptr || stream == nullptr)
         throw std::invalid_argument("mla_project: a stream and non-null buffers");
     if (n_embd <= 0 || q_lora <= 0 || kv_lora <= 0 || qk_head <= 0 || n_rot <= 0 || n_rot >= qk_head ||
@@ -440,6 +447,8 @@ void mla_project(const float* cur, const void* wq_a, int wq_a_type, const float*
     out.peer_query = out.peer_query && (n_tok > kGemmT ? qr.f16 != nullptr :
         out.q_resid_q8 != nullptr && !mat_gemm_path(cur_in.mc, n_tok, kSiteQB));
     out.peer_query_f16 = out.peer_query ? qr.f16 : nullptr;
+    if (!out.peer_query && !wq_b)
+        throw std::runtime_error("TP query image did not fit the projection workspace");
     if (!out.peer_query)
         mat_apply(qr, wq_b_type, wq_b, out.q, q_lora, qk_head * n_head, n_tok, stream, kSiteQB);
 
@@ -1419,7 +1428,8 @@ template <class KvT>
 void mma_launch(int prec, int max_kv, const float* q_absorbed, const float* q_pe, const KvT* kv_cmpr, const kv_pe_t<KvT>* k_pe, int kv_lora, int n_rot,
                 int n_head, int n_tok, int n_kv, int n_split, const int32_t* d_n_kv, const int32_t* q_pos, const int32_t* kv_pos,
                 int causal_window, float kq_scale, float* part, float* pmd, void* stream, const uint32_t* sel_mask, int mask_words,
-                const int32_t* sel_slots, int n_sel, bool per_query, int ring_mask, bool kv_pos_linear, const uint8_t* tree_mask) {
+                const int32_t* sel_slots, int n_sel, bool per_query, int ring_mask, bool kv_pos_linear, const uint8_t* tree_mask,
+                void* window_image, std::size_t window_bytes) {
     namespace sk = strata::hy41_mla;
     sk::MlaLatentArgs a;
     a.n_head = n_head; a.n_tok = n_tok; a.R = kv_lora; a.P = n_rot; a.scale = kq_scale;
@@ -1453,6 +1463,8 @@ void mma_launch(int prec, int max_kv, const float* q_absorbed, const float* q_pe
     a.part = part; a.pmd = pmd;
     a.n_split = n_split;
     a.bit_exact_per_query = per_query;
+    a.window_image=window_image;
+    a.window_bytes=window_bytes;
     a.precision = prec <= 1 ? sk::MlaPrecision::kTcFast : sk::MlaPrecision::kTcSplit;
     a.use_pdl = true;
     if (flash86::launch(a, static_cast<cudaStream_t>(stream))) return;
@@ -1510,6 +1522,11 @@ inline bool attn_prob_needed(int kv_lora) {
 
 }  // namespace
 
+static std::size_t window_image_size(int tokens,int window,bool per_query) {
+    return tokens==8 && window==512 && per_query && strata::tp::enabled() &&
+           (peer::attention_mode() & 65536) ? 1024*576*sizeof(uint16_t) : 0;
+}
+
 std::size_t mla_attention_scratch_bytes(int kv_lora, int v_head, int n_head, int n_tok, int n_kv,
                                        int max_sel, bool per_query, int causal_window, int plan_heads) {
     if (n_tok <= 0 || n_kv <= 0) return 0;
@@ -1543,7 +1560,7 @@ std::size_t mla_attention_scratch_bytes(int kv_lora, int v_head, int n_head, int
     }
     // the batched per-head wv_b product's own buffers, and ZERO at or below kMoeBatchMin tokens
     b += grouped_mmq_scratch_bytes(12, kv_lora, n_head, n_tok);
-    return b + (std::size_t)n_head*n_tok*4 + 256;
+    return b + (std::size_t)n_head*n_tok*4 + 256 + window_image_size(n_tok,causal_window,per_query);
 }
 
 bool mla_per_query_supported(int kv_lora, int n_rot, int n_head, bool kv_fp16, int wk_b_type, int wv_b_type) {
@@ -1696,6 +1713,8 @@ void mla_attention_t(const float* q_absorbed, const float* q_pe, const KvT* kv_c
         part = take((std::size_t) n_head * n_tok * n_split * kv_lora * f);
         pmd = take((std::size_t) n_head * n_tok * n_split * 2 * f);
     }
+    const auto image_size=window_image_size(n_tok,causal_window,pq!=nullptr);
+    void* image=image_size ? take(image_size) : nullptr;
     void* q8 = static_cast<void*>(p);
     p += ((std::size_t) n_head * n_tok * own::act_size(kv_lora, 1) + 15) & ~(std::size_t) 15;
     void* vsc = static_cast<void*>(p);   // the batched per-head wv_b product's, sized in the bytes function
@@ -1779,7 +1798,7 @@ void mla_attention_t(const float* q_absorbed, const float* q_pe, const KvT* kv_c
                             sel_is_slots ? 0 : causal_window, kq_scale, part, pmd, stream, sel_mask,
                             mask_words, active_sel, n_sel, pq != nullptr,
                             sel_is_slots ? 0 : ring_mask, sel_is_slots ? false : kv_pos_linear,
-                            pq ? pq->tree_mask : nullptr);
+                            pq ? pq->tree_mask : nullptr,image,image_size);
         } else
 #endif
         // The scalar split kernels below do not read the mask; the check beside `mma` has already refused a
@@ -2947,10 +2966,15 @@ void latent_moe(const float* cur, const LatentMoeWeights& w, int n_embd, int exp
     // TP operation cannot race EP on the team's streams or scratch.
     bool local_shared = false;
 #ifdef STRATA_HY41_SM86_MOE
-    local_shared = w.team && n_tok <= 8 && sm86::fused_window() && !teacher_fp32;
+    // On asymmetric teams the trunk finishes its narrow routed slice
+    // first. Its own shared projection can run on the second stream while
+    // the other ranks finish. No team stream or scratch is used here.
+    local_shared = w.team && (!strata::tp::enabled() || (peer::attention_mode() & 1024)) &&
+                   n_tok <= 8 && sm86::fused_window() && !teacher_fp32;
 #endif
     // Compute the unclamped shared expert from the original hidden state.
     const auto shared_expert = [&](void* st, void* branch_q8) {
+        if (!local_shared && w.team && !teacher_fp32 && w.team->ffn(w.block,cur,cur_im.q8,n_tok,shexp,st)) return;
         // w13: gate and up read the same images of `cur` and have the same shape. The GEMM has no pair, so
         // there it is two products over one activation image.
         if (teacher_fp32 || mat_gemm_path(cur_im.mc, n_tok, kSiteShexpGU) || w.gate_shexp_type != w.up_shexp_type ||
@@ -3010,7 +3034,8 @@ void latent_moe(const float* cur, const LatentMoeWeights& w, int n_embd, int exp
     if(device_epoch && (!w.async_group->device_slot_of || n_tok!=1 || !own::router_sigmoid_supported(n_expert,k)))
         throw std::runtime_error("latent_moe: invalid device-epoch descriptor");
     bool slots_mapped = false;
-    const bool use_fused_router = own::fused_router_enabled() && w.router_fused_scratch != nullptr &&
+    auto* router = w.hooks ? w.hooks->router : nullptr;
+    const bool use_fused_router = !router && own::fused_router_enabled() && w.router_fused_scratch != nullptr &&
                                   cur_im.mc == nullptr && n_tok >= 1 && n_tok <= 8 &&
                                   own::router_sigmoid_supported(n_expert, k);
     if (profile::active) profile::start("router", stream, 2. * n_embd * n_tok * n_expert,
@@ -3028,7 +3053,8 @@ void latent_moe(const float* cur, const LatentMoeWeights& w, int n_embd, int exp
         if (!mat_router_f32(cur_im.mc, w.gate_inp, cur, logits, n_embd, n_expert, n_tok, stream))
         launch_pdl(f32_matvec_k, (unsigned) (n_expert * n_tok), kBlock, 0, static_cast<cudaStream_t>(stream),
                    w.gate_inp, cur, logits, n_embd, n_expert, n_tok);
-        own::router_sigmoid(logits, w.exp_probs_b, ids, rw, n_expert, k, n_tok, routed_scale, stream);
+        if (!router || !router->select(w.block, logits, n_tok, n_expert, k, ids, rw, stream))
+            own::router_sigmoid(logits, w.exp_probs_b, ids, rw, n_expert, k, n_tok, routed_scale, stream);
     }
     if (profile::active) profile::stop(stream);
     if (router_first) launch_shared();
@@ -3102,8 +3128,13 @@ void latent_moe(const float* cur, const LatentMoeWeights& w, int n_embd, int exp
         profile::start("moe_gemm_gpu", stream, 6. * expert_dim * expert_ff * k * n_tok);
     // Group the chunk's routed rows by expert before running MMQ.
     bool batched = false;
+    bool returned_shared=false;
     if (w.team) {
-        w.team->moe(w.block, routed_in, ids, rw, latent, n_tok, stream, cur);
+        if ((peer::attention_mode() & 16384) && !teacher_fp32 && !fork && !fork_shared &&
+            !early_shared && !local_shared && n_tok<=8)
+            returned_shared=w.team->moe_with_shared(w.block,routed_in,ids,rw,latent,cur_im.q8,
+                                                    shexp,n_tok,stream);
+        if (!returned_shared) w.team->moe(w.block, routed_in, ids, rw, latent, n_tok, stream, cur);
         batched = true;
     } else if (smart_window) {
         w.window->smart->run(w.window->smart_block, routed_in, ids, rw, parts, latent, n_tok, stream);
@@ -3652,7 +3683,7 @@ void latent_moe(const float* cur, const LatentMoeWeights& w, int n_embd, int exp
     capture_probe(stream, "routed_up");
 
     // Start the shared expert here if it was not already dispatched to its own stream.
-    if (fork == nullptr && !fork_shared && !early_shared) {
+    if (!returned_shared && fork == nullptr && !fork_shared && !early_shared) {
         if (cur_in.q8 == nullptr)
             cur_im = mat_stage(cur_in.mc, cur, q8, n_embd, n_tok, stream, kSiteShexpGU);
         shared_expert(stream, q8_sh);

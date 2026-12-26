@@ -9,6 +9,7 @@
 #include <memory>
 #include "strata/hy41/round_state.hpp"
 
+namespace strata::tp { class ShardedHead; }
 namespace strata::hy41_flash {
 
 struct Geometry;
@@ -150,6 +151,8 @@ struct ForwardOptions {
     bool hy41_direct = false;
     int prompt_bank_width = 0; // request-local plan, never reused as a decode option
     bool prompt_loan = false;
+    int prompt_tile = 0; // selected independently of the logical transfer span
+    bool native_draft = false;
     // Diagnostic only. Stream prompt logits without retaining a context-sized GPU head.
     std::function<bool(const float*, std::size_t)> prompt_rows;
 };
@@ -175,6 +178,7 @@ struct DflyTargetWeights {
     const void* output = nullptr;
     int output_type = 0;
     std::vector<int64_t> output_shape;
+    tp::ShardedHead* shards = nullptr;
 };
 bool dfly_target_weights(const DenseResidency& res, DflyTargetWeights& out, std::string& err);
 

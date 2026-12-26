@@ -37,6 +37,19 @@ struct SmartExpertCache {
     virtual void routed(const RouteTap&) = 0;
 };
 
+// The primary owns all four residual streams, including in native TP.
+struct ResidualControl {
+    virtual ~ResidualControl() = default;
+    virtual bool covers(int block) const = 0;
+    virtual void apply(int block, float* state, int rows, void* stream) = 0;
+};
+
+struct RouterOverride {
+    virtual ~RouterOverride() = default;
+    virtual bool select(int block, float* scores, int tokens, int experts, int k,
+                        int32_t* ids, float* weights, void* stream) = 0;
+};
+
 // Global row ids including repeats. Fill count * row_bytes on the host
 // synchronously, in order, using the original GGUF encoding.
 struct EngramBatch {
@@ -56,6 +69,7 @@ struct SpecDrafter {
     virtual void begin(const std::vector<int32_t>&, int) {}
     // History includes the last committed token. No rejected guesses survive.
     virtual std::vector<int32_t> propose(const std::vector<int32_t>& history, int limit) = 0;
+    virtual void commit(int, int32_t) {}
 };
 
 struct Hooks {
@@ -63,7 +77,9 @@ struct Hooks {
     SmartExpertCache* cache = nullptr;
     EngramProvider* engram = nullptr;
     SpecDrafter* drafter = nullptr;
-    bool observes_routes() const { return predictor || cache; }
+    ResidualControl* control = nullptr;
+    RouterOverride* router = nullptr;
+    bool observes_routes() const { return predictor || cache || router; }
     void prefetch(const DraftLookahead& batch) const {
         if (predictor) predictor->prefetch(batch);
         if (engram) engram->prefetch(batch);

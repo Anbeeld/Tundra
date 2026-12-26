@@ -49,12 +49,13 @@ public:
     // The Engram table stays mapped. Trunk expert planes are counted separately
     // by the peer planner. Reserve the draft block and other non-routed weights
     // on device 0 and the output-projection shards on their additional ranks.
-    size_t peer_weights(int trunk, int rank, int ranks) const {
+    size_t peer_weights(int trunk, int rank, int ranks, bool include_draft = true) const {
         size_t total = 0;
         const std::string draft = "blk." + std::to_string(trunk) + ".";
         for (const auto& entry : tensors_) {
             const auto& name = entry.first;
             if (name == "per_layer_token_embd.weight") continue;
+            if (!include_draft && name.compare(0, draft.size(), draft) == 0) continue;
             if (name.find("_exps.weight") != std::string::npos && name.compare(0,draft.size(),draft) != 0)
                 continue;
             if (rank && name.find(".attn_output.weight") == std::string::npos &&

@@ -252,7 +252,7 @@ bool serve_slots(const ServeState& s, Lines& in, int capacity, std::string& firs
     const char* tp = std::getenv("STRATA_HY4_FLASH_TP");
     const bool requested = wide && std::atoi(wide);
     const size_t width = requested && dense.peer_full && HasRaggedPass<peer::Team>::value &&
-                         tp && std::atoi(tp) == 0 ? 16 : 8;
+                         !strata::tp::enabled() && tp && std::atoi(tp) == 0 ? 16 : 8;
     if (requested && width == 8)
         std::fprintf(stderr, "HY41_BATCH using M<=8 (wide slots require resident ragged EP and TP=0)\n");
     SlotTimer timer;

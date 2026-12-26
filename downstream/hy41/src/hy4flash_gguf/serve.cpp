@@ -4,6 +4,7 @@
 #include "profile.hpp"
 #include "strata/hy41/indexer.hpp"
 #include "strata/hy41/serve.hpp"
+#include "strata/hy41/session.hpp"
 #include "strata/hy41/conversation_cache.hpp"
 #include "strata/hy41/smart_cache.hpp"
 #if defined(STRATA_HY4_FLASH_GPU_SAMPLER)
@@ -175,7 +176,7 @@ bool parse_gen(const std::string& line, int& max_new, SamplerConfig& sc, bool& k
 
 }  // namespace
 
-int serve_loop(const ServeState& s) {
+int serve_loop(const ServeState& s, SessionPort* port) {
     if (s.gguf == nullptr || s.pack == nullptr || s.g == nullptr || s.cache == nullptr || s.fo == nullptr) {
         std::printf("ERR serve: the engine did not hand over its state\n");
         std::fflush(stdout);
@@ -269,18 +270,24 @@ int serve_loop(const ServeState& s) {
             return 2;
         }
     }
-    if (s.conversation_cache_mib > 0 && s.conversation_cache_slots > 0)
+    if (!port && s.conversation_cache_mib > 0 && s.conversation_cache_slots > 0)
         std::printf("INFO conversation_cache_mib=%d conversation_cache_slots=%d\n",
                     s.conversation_cache_mib, s.conversation_cache_slots);
     if (count) std::printf("INFO batch_slots=%ld\n", count);
-    std::printf("INFO hy4_flash_raw_completion=1\n");
-    std::printf("READY %d stop\n", s.max_context);
-    std::fflush(stdout);
+    if (!port) {
+        std::printf("INFO hy4_flash_raw_completion=1\n");
+        std::printf("READY %d stop\n", s.max_context);
+        std::fflush(stdout);
+    }
+    auto emit = [&](int32_t id) {
+        if (port) port->token(id);
+        else std::printf("T %d\n", int(id));
+    };
 
     const char* trace = std::getenv("STRATA_HY41_TTFT");
     const bool trace_ttft = trace && std::atoi(trace);
     const char* dump = std::getenv("STRATA_HY4_RESID_DUMP");
-    auto in = Lines::start();
+    auto in = port ? nullptr : Lines::start();
     std::string line;
     // Reuse only the cache prefix that matches the next request.
     std::vector<std::int32_t> cached;
@@ -289,7 +296,9 @@ int serve_loop(const ServeState& s) {
         const char* v = std::getenv("STRATA_HY4_FLASH_NO_REUSE");
         return v != nullptr && *v == '1';
     }();
-    while (in->next(line)) {
+    std::vector<int32_t> request;
+    while (port ? port->next(request) : in->next(line)) {
+        if (port) line = "GEN ";
         if (line.empty()) continue;
         // BGEN uses the terminal's control channel. SLOT labels every
         // response, for clients that multiplex requests directly.
@@ -339,7 +348,12 @@ int serve_loop(const ServeState& s) {
         bool reuse_prompt = true, ignore_eos = false;
         int draft_max = s.dfly_k_max;
         DflyWindow draft_window = s.dfly_window;
-        if (!parse_gen(line, max_new, sc, keep_turn, reuse_prompt, ignore_eos, ids, draft_max, draft_window, err)) {
+        if (port) {
+            ids.swap(request);
+            if (ids.empty() || ids.size() >= size_t(s.max_context)) return 2;
+            max_new = s.max_context - int(ids.size());
+            keep_turn = reuse_prompt = port->cache_prompt;
+        } else if (!parse_gen(line, max_new, sc, keep_turn, reuse_prompt, ignore_eos, ids, draft_max, draft_window, err)) {
             std::printf("ERR %s\n", err.c_str());
             std::fflush(stdout);
             continue;
@@ -406,7 +420,7 @@ int serve_loop(const ServeState& s) {
         }
         const auto resumed = std::chrono::steady_clock::now();
         s.cache->len = (int) reuse;
-        if (reuse > 0) {
+        if (!port && reuse > 0) {
             std::printf("RESUME %zu\n", reuse);
             std::fflush(stdout);
         }
@@ -467,6 +481,7 @@ int serve_loop(const ServeState& s) {
         Cost prompt_cost,decode_cost;
         bool quit = false;
         auto control = [&] {
+            if (port) return port->cancelled();
             std::string ctl;
             bool stop = false;
             while (in->poll_control(ctl)) {
@@ -576,7 +591,7 @@ int serve_loop(const ServeState& s) {
                     prompt_ms = ms_since(t_prompt);
                     if (offload_stats) before_decode = s.fo->dense->offload;
                 }
-                std::printf("T %d\n", (int) id);
+                emit(id);
                 std::fflush(stdout);
                 if (!produced) first_token();
                 ++produced;
@@ -697,7 +712,7 @@ int serve_loop(const ServeState& s) {
                 const bool ran=forward_device_loop(*s.fo->dense,*s.cache,*s.g,*request_mtp,*gpu_sampler,history,hidden.p,
                     max_new-produced,s.draft_tokens,stop_tokens,
                     [&]{cancelled=control()||cancelled;return cancelled;},
-                    [&](int32_t token){std::printf("T %d\n",token);std::fflush(stdout);history.push_back(token);},loop_result,loop_error);
+                    [&](int32_t token){emit(token);std::fflush(stdout);history.push_back(token);},loop_result,loop_error);
                 if(!loop_error.empty())throw std::runtime_error(loop_error);
                 if(ran){device_loop_ms+=ms_since(loop_start);produced+=loop_result.produced;windows+=loop_result.windows;
                     drafts_accepted+=loop_result.accepted;drafts_offered+=loop_result.offered;
@@ -778,7 +793,7 @@ int serve_loop(const ServeState& s) {
                 if(ended)finish="stop";
                 if(verdict.nonfinite)finish="nonfinite";
                 if(committed)forward_commit_mirror(*s.fo->dense,*s.cache,verdict);
-                for(int j=0;j<committed;++j){std::printf("T %d\n",verdict.tokens[j]);history.push_back(verdict.tokens[j]);}
+                for(int j=0;j<committed;++j){emit(verdict.tokens[j]);history.push_back(verdict.tokens[j]);}
                 std::fflush(stdout);produced+=committed;drafts_accepted+=verdict.accepted;
                 if(control())finish="cancel";
             } else
@@ -794,7 +809,7 @@ int serve_loop(const ServeState& s) {
                 finish = "nonfinite";   // #879's reason: a window's logits held a NaN or an infinity
                 break;
             }
-            std::printf("T %d\n", (int) id);
+            emit(id);
             std::fflush(stdout);
             if (!produced) first_token();
             ++produced;
@@ -811,6 +826,7 @@ int serve_loop(const ServeState& s) {
             }
             }
             if(verifying) {
+                if (proposer_hook && committed) proposer_hook->commit(committed-1, history.back());
                 s.cache->len=base+committed;
                 if(request_mtp && !continued){request_mtp->rewind(base);
                     if(committed)catchup({step.begin(),step.begin()+committed},base);}
@@ -828,7 +844,7 @@ int serve_loop(const ServeState& s) {
         if (profile::active) profile::flush();
         // The common server reads accepted/offered/reused from the same DONE
         // fields for every model. Speculative tokens are emitted only after verification.
-        std::printf("DONE %d %d %.1f %.1f %s %ld %ld %zu\n", produced, (int) ids.size(), prompt_ms,
+        if (!port) std::printf("DONE %d %d %.1f %.1f %s %ld %ld %zu\n", produced, (int) ids.size(), prompt_ms,
                     total_ms - prompt_ms, finish, drafts_accepted, drafts_offered, reuse);
         if (mtp_copies) std::fprintf(stderr,"HY4_FLASH_SUFFIX rounds=%ld\n", mtp_copies);
         if (proposer_hook) std::fprintf(stderr, "HY4_FLASH_LOOKUP_STATS windows=%ld accepted=%ld offered=%ld\n",

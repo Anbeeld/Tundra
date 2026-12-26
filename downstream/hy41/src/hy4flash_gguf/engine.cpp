@@ -1,5 +1,6 @@
 // hy4-flash model loading, inference and verification benchmarks.
 #include "profile.hpp"
+#include "strata/tp/config.hpp"
 #include "cvec_load.hpp"
 #include "strata/hy41/engine.hpp"
 
@@ -15,6 +16,7 @@
 #include "teacher_fp32.hpp"
 #include "strata/hy41/sampler.hpp"
 #include "strata/hy41/serve.hpp"
+#include "strata/hy41/session.hpp"
 #include "strata/hy41/mtp.hpp"
 #include "strata/hy41/geometry.hpp"
 #include "strata/hy41/hy41.hpp"
@@ -539,7 +541,7 @@ int run_dfly_cli(const char* path, const Geometry& g, const char* pack, const st
 }  // namespace
 
 namespace {
-int run_impl(int argc, char** argv);
+int run_impl(int argc, char** argv, SessionPort* port = nullptr);
 }
 
 namespace {
@@ -594,8 +596,44 @@ int run(int argc, char** argv) {
     }
 }
 
+int run_session(int argc, char** argv, SessionPort& port) {
+    // Do not install the CLI terminate handler or exit the caller on error.
+    return run_impl(argc, argv, &port);
+}
+
 namespace {
-int run_impl(int argc, char** argv) {
+// Legacy CUDA units read process settings at startup. A direct session
+// owns the native runtime until teardown; restore the caller's environment.
+struct LaunchSettings {
+    std::map<std::string, std::optional<std::string>> saved;
+    const int previous_tp = strata::tp::detail::configured_size;
+    static int put(const char* key, const char* value) {
+#ifdef _WIN32
+        return _putenv_s(key, value ? value : "");
+#else
+        return value ? setenv(key, value, 1) : unsetenv(key);
+#endif
+    }
+    void set(const std::string& key, const std::string& value) {
+        const char* old = std::getenv(key.c_str());
+        if (old && value == old) return;
+        saved.try_emplace(key, old ? std::optional<std::string>(old) : std::nullopt);
+        if (put(key.c_str(), value.c_str())) throw std::runtime_error("cannot set " + key);
+    }
+    ~LaunchSettings() {
+        for (const auto& [key, value] : saved) put(key.c_str(), value ? value->c_str() : nullptr);
+        strata::tp::detail::configured_size = previous_tp;
+    }
+};
+
+int run_impl(int argc, char** argv, SessionPort* port) {
+    LaunchSettings settings;
+    const bool explicit_tp = has_flag(argc, argv, "--tp");
+    if (port) for (const auto& [key, value] : port->settings) settings.set(key, value);
+    strata::tp::configure(argc, argv);
+    // Values 0, 1 and 2 already select EP projection modes.
+    if (const auto* ranks = std::getenv("STRATA_HY4_FLASH_TP"); ranks && std::strcmp(ranks, "4") == 0)
+        strata::tp::set_model_default(ranks);
 #ifdef STRATA_HY41_SM86_MOE
     struct TeacherScope {
         ~TeacherScope() { teacher_fp32 = false; }
@@ -605,6 +643,14 @@ int run_impl(int argc, char** argv) {
     if (path == nullptr) {
         std::fprintf(stderr, "hy4_flash: no --model / --native; this path is only reached with one\n");
         return 2;
+    }
+    if (!port && has_flag(argc, argv, "--hy41-direct") && (explicit_tp || strata::tp::enabled())) {
+        const auto values = tp_defaults(strata::tp::world_size(), path, has_flag(argc, argv, "--vision-shard"));
+        for (const auto& [key, value] : values) {
+            if (std::getenv(key.c_str())) continue;
+            const auto* alias = std::getenv(("SHUNTMOD_" + key.substr(7)).c_str());
+            settings.set(key, alias ? alias : value);
+        }
     }
 
     // --hy4-device N / STRATA_HY4_FLASH_DEVICE: run on that CUDA device (the guard makes it current for the whole call and puts the old one back).
@@ -688,9 +734,10 @@ int run_impl(int argc, char** argv) {
             std::fprintf(stderr, "hy4_flash: --engram-mode ram|async-ram|auto|nvme|direct|off\n");
             return 2;
         }
-        if (setenv("STRATA_HY4_FLASH_ENGRAM_PROVIDER", mode, 1) != 0) return 2;
+        settings.set("STRATA_HY4_FLASH_ENGRAM_PROVIDER", mode);
     }
     fo.hy41_direct = direct;
+    fo.native_draft = has_flag(argc, argv, "--mtp");
     fo.host_reference = has_flag(argc, argv, "--hy41-cpu-experts");
     if (fo.host_reference) {
         if (!direct || fo.resident_experts) {
@@ -1911,7 +1958,8 @@ int run_impl(int argc, char** argv) {
 
     // The CLI and server use the same DFly generation loop.
     const char* draft_kind = flag_value(argc, argv, "--draft");
-    Hooks hooks;
+    Hooks hooks = port ? port->hooks : Hooks{};
+    if (port) fo.hooks = &hooks;
     const char* suffix_option = std::getenv("STRATA_HY4_FLASH_SUFFIX");
     SuffixDrafter suffix(suffix_option && std::atoi(suffix_option));
     if (draft_kind && std::strcmp(draft_kind, "suffix") == 0) {
@@ -2032,6 +2080,7 @@ int run_impl(int argc, char** argv) {
             }
             try { mtp = std::make_unique<Mtp>(gguf_path, g, reserve); }
             catch (const std::exception& e) { std::fprintf(stderr,"hy4-flash MTP: %s\n",e.what()); return 2; }
+            fo.native_draft = true;
             ss.mtp = mtp.get(); ss.draft_tokens = draft;
         }
         // The drafter is read and checked here, before READY, so a wrong file fails the start and not the
@@ -2053,7 +2102,7 @@ int run_impl(int argc, char** argv) {
         } else if (draft_kind != nullptr) {
             std::printf("  draft          dfly OFF: --draft-max 0; plain decoding\n");
         }
-        return serve_loop(ss);
+        return serve_loop(ss, port);
     }
     if (!sc.greedy())
         std::printf("                 seed %llu - the same seed, prompt and parameters repeat this run\n",

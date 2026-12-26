@@ -1,6 +1,5 @@
 #pragma once
 #include "strata/artifact/gguf_reader.hpp"
-#include "strata/hy41/cvec.hpp"
 #include <array>
 #include <charconv>
 #include <cstdlib>

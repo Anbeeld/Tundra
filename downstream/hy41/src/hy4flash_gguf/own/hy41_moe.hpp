@@ -35,6 +35,14 @@ struct PeerWindow { void* input; int* slots; float* weights; };
 struct PeerTargets { PeerWindow rank[4]; };
 void publish_window(PeerTargets targets, int ranks, const int* placement, const float* x,
                     const int* ids, const float* weights, int m, void* stream);
+// Resident TP verify. Publish Q8 activations once and fuse the row
+// projection with the weighted sum in the original route order.
+// Optional shared_q8 is one 3840-byte activation per row. The single
+// destination has room for that image immediately after the weights.
+void publish_tp_window(PeerTargets targets, int ranks, const float* x, const int* ids,
+                       const float* weights, int m, void* stream, const void* shared_q8=nullptr);
+void weighted_tp(ExpertGroup planes, int gu, int dn, PeerWindow local, const int* map, float* y,
+                 int m, float clamp, void* workspace, void* stream, int max_width);
 void peer_window(ExpertGroup planes, int gu, int dn, PeerWindow local, float* y,
                  int m, float clamp, void* workspace, void* stream, int ranks);
 void weighted(ExpertGroup planes, int gu, int dn, const float* x, const int* ids,
@@ -49,11 +57,25 @@ size_t scratch(int m, bool fp32 = false);
 // directly (including masked hit / miss phases). No host sync or allocation.
 void run(ExpertGroup planes, int gu, int dn, const float* x, const int* ids, const int* slot_of,
          float* parts, int m, float clamp, void* workspace, void* stream, bool fp32 = false);
+// A positive width describes fixed-size records. For ragged records, pass
+// -max_width and encode each map entry as (offset_in_blocks << 3) | blocks.
+// Negative entries skip the pick. Each block spans 256 intermediate units.
+// A packed input consists of D signed bytes and one scale/sum pair per
+// 32 values. The wider expert-major staging stride is private to run_packed.
+constexpr int tp_input_bytes = D + (D/32)*8;
+void pack_tp_prompt(const float* x, void* packed, int rows, void* stream);
+void run_tp(ExpertGroup planes, int gu, int dn, const float* x, const int* ids,
+            const int* map, float* parts, int m, float clamp, void* workspace,
+            void* stream, int width, bool packed);
 void combine(const float* parts, const float* weights, float* y, int m, void* stream);
 // Contiguous quantized weights [outputs, inputs] times FP32 [rows, inputs].
 // The caller supplies rows*inputs*2 bytes of 16-byte aligned staging.
 void dense_int8(int type, const void* weight, const float* x, int inputs, int outputs,
                 int rows, float* y, void* packed, void* stream);
+// Separate image construction from the two products that share it.
+void encode_dense(const float* x, int inputs, int rows, void* packed, void* stream);
+void dense_packed(int type, const void* weight, const void* packed, int inputs, int outputs,
+                  int rows, float* y, void* stream);
 // Expert-major prompt: one packed row per token. Each 64-column tile indexes
 // the current batch's list of original (token, rank) entries. Only the packed
 // SwiGLU scratch uses local indices; final results scatter to the original ranks.

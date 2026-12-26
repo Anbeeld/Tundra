@@ -132,10 +132,12 @@ struct Mapped {
 };
 
 inline uint32_t type_for_format(EngramRowFormat f) {
+    if (f == EngramRowFormat::BF16) return 30u;
     return f == EngramRowFormat::F8_E4M3 ? 43u : 8u;
 }
 
 inline uint64_t required_row_bytes(EngramRowFormat f, int head_dim) {
+    if (f == EngramRowFormat::BF16) return 2u * head_dim;
     return f == EngramRowFormat::F8_E4M3 ? (uint64_t) head_dim : (uint64_t) ((head_dim + 31) / 32) * 34;
 }
 
@@ -275,6 +277,8 @@ struct EngramRowProvider::Impl {
                 if (avx2) engram_dequant_f8_e4m3_plain_row_avx2(src, n, dst);
                 else engram_dequant_f8_e4m3_row(src, n, dst);
             }
+        } else if (t.desc.format == EngramRowFormat::BF16) {
+            engram_dequant_bf16_row(src, n, dst);
         } else {
             if (avx2) engram_dequant_q8_0_row_avx2(src, n, dst);
             else engram_dequant_q8_0_row(src, n, dst);
@@ -736,7 +740,8 @@ bool EngramRowProvider::open(const std::vector<EngramTableFile>& tables_in, int 
             if (d.row_bytes < required_row_bytes(d.format, head_dim)) {
                 error = "Engram provider: row_bytes " + std::to_string(d.row_bytes) + " too small for " +
                         std::to_string(head_dim) + " values (" +
-                        (d.format == EngramRowFormat::F8_E4M3 ? "F8_E4M3" : "Q8_0") + ")";
+                        (d.format == EngramRowFormat::F8_E4M3 ? "F8_E4M3" :
+                         d.format == EngramRowFormat::BF16 ? "BF16" : "Q8_0") + ")";
                 break;
             }
             if (d.n_rows > std::numeric_limits<uint64_t>::max() - d.row_base ||

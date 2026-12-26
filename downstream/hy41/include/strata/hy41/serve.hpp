@@ -45,6 +45,6 @@ struct ServeState {
 };
 
 /// Read requests until QUIT or end of input. Returns the process's exit code.
-int serve_loop(const ServeState& s);
+int serve_loop(const ServeState& s, struct SessionPort* port = nullptr);
 
 }  // namespace strata::hy41_flash

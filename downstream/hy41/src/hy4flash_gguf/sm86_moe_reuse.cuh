@@ -49,7 +49,7 @@ struct Tables {
     };
 };
 
-template<int T>
+template<int T, bool Aligned = false>
 __device__ __forceinline__ Block unpack(Ptr row, int k, const Tables& lut) {
     Ptr p = row + (k/8)*block_bytes(T);
     int i = k%8;
@@ -79,6 +79,12 @@ __device__ __forceinline__ Block unpack(Ptr row, int k, const Tables& lut) {
             }
         }
     } else if constexpr (T==11) {
+        // A 1536-wide Q3_K row is six 110-byte blocks. The first word
+        // is aligned and successive blocks alternate offsets zero and
+        // two. Reuse the next word for both adjacent 32-bit groups.
+        // The last read ends in this block's scale area, never beyond it.
+        const int pad=2*((k/8)&1);
+        const auto* words=reinterpret_cast<const unsigned*>(p-pad);
         #pragma unroll
         for (int h=0;h<2;++h) {
             int j=2*i+h;
@@ -88,8 +94,17 @@ __device__ __forceinline__ Block unpack(Ptr row, int k, const Tables& lut) {
             #pragma unroll
             for (int a=0;a<4;++a) {
                 int off=16*h+4*a;
-                unsigned lo=(u32(p+32+32*(i/4)+off)>>(2*(i%4)))&0x03030303u;
-                unsigned neg=(~u32(p+off)>>i)&0x01010101u;
+                unsigned codes,signs;
+                if constexpr (Aligned) {
+                    const int l=off/4, b=l+8+8*(i/4);
+                    codes=__funnelshift_r(words[b],words[b+1],pad*8);
+                    signs=__funnelshift_r(words[l],words[l+1],pad*8);
+                } else {
+                    codes=u32(p+32+32*(i/4)+off);
+                    signs=u32(p+off);
+                }
+                unsigned lo=(codes>>(2*(i%4)))&0x03030303u;
+                unsigned neg=(~signs>>i)&0x01010101u;
                 v16.q[a]=lo | (neg*252u);
             }
         }
@@ -99,9 +114,25 @@ __device__ __forceinline__ Block unpack(Ptr row, int k, const Tables& lut) {
         int mn=i<4 ? s[i+4]&63 : (s[i+4]>>4)|((s[i]>>6)<<4);
         v.lo.d=v.hi.d=fp(p)*sc;
         v.lo.bias=-fp(p+2)*mn;
-        #pragma unroll
-        for (int a=0;a<8;++a)
-            (a<4 ? v.lo : v.hi).q[a%4]=(u32(p+16+32*(i/2)+4*a)>>(4*(i%2)))&0x0f0f0f0fu;
+        if constexpr (Aligned) {
+            // TP down rows start at a 16-byte boundary. Each lane pair
+            // shares two vector reads for all 32 packed nibbles per lane.
+            const auto* words=reinterpret_cast<const uint4*>(p+16+32*(i/2));
+            const int shift=4*(i%2);
+            #pragma unroll
+            for (int h=0;h<2;++h) {
+                const uint4 z=words[h];
+                auto& out=h ? v.hi : v.lo;
+                out.q[0]=(z.x>>shift)&0x0f0f0f0fu;
+                out.q[1]=(z.y>>shift)&0x0f0f0f0fu;
+                out.q[2]=(z.z>>shift)&0x0f0f0f0fu;
+                out.q[3]=(z.w>>shift)&0x0f0f0f0fu;
+            }
+        } else {
+            #pragma unroll
+            for (int a=0;a<8;++a)
+                (a<4 ? v.lo : v.hi).q[a%4]=(u32(p+16+32*(i/2)+4*a)>>(4*(i%2)))&0x0f0f0f0fu;
+        }
     } else {
         v.lo=read16<T>(row,k*32);
         v.hi=read16<T>(row,k*32+16);
@@ -109,16 +140,16 @@ __device__ __forceinline__ Block unpack(Ptr row, int k, const Tables& lut) {
     return v;
 }
 
-template<int T,bool GU,int N>
+template<int T,bool GU,int N,bool Aligned = false>
 __device__ __forceinline__ void rows(Tile tile, const int* pairs, Ptr a, Ptr b,
-        const Q8* x, Q8* hidden, float* parts, float clamp, float* tmp, int feature, const Tables& lut) {
+        const Q8* x, Q8* hidden, float* parts, float clamp, float* tmp, int feature, const Tables& lut, int inputs=D) {
     int t=threadIdx.x, lane=t%8, r=feature*32+t/8;
-    constexpr int stride=6*block_bytes(T);
+    const int stride=(inputs/256)*block_bytes(T);
     float g[N]={},u[N]={};
     #pragma unroll 1
-    for (int k=lane;k<B;k+=8) {
-        Block gate=unpack<T>(a+r*stride,k,lut), up{};
-        if constexpr (GU) up=unpack<T>(b+r*stride,k,lut);
+    for (int k=lane;k<inputs/32;k+=8) {
+        Block gate=unpack<T,Aligned>(a+r*stride,k,lut), up{};
+        if constexpr (GU) up=unpack<T,Aligned>(b+r*stride,k,lut);
         #pragma unroll
         for (int j=0;j<N;j++) if (j<tile.count) {
             int p=pairs[tile.start+j];

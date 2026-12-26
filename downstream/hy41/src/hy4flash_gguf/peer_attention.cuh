@@ -30,7 +30,7 @@ struct HeadPackets {
 };
 
 template<int R>
-static __global__ void scatter_queries(HeadPackets<R> packet, const float4* q, const float4* rope,
+static __global__ void scatter_queries(const __grid_constant__ HeadPackets<R> packet, const float4* q, const float4* rope,
                                         int heads, int rows) {
     const int id = blockIdx.x * blockDim.x + threadIdx.x;
     const int h = id / 64;
@@ -115,11 +115,21 @@ template<int R>
 static __global__ void scatter_visible(HeadPackets<R> packets, const uint4* lat, const uint4* pe,
                                       const int32_t* keys, const int32_t* sel, int cells,
                                       const int32_t* lengths, bool per_query, int live,
-                                      int rows, int stride, unsigned* seen) {
+                                      int rows, int stride, unsigned* seen, bool linear) {
     constexpr int lat4 = 544/16, pe4 = 128/16;
     const int lane = threadIdx.x%32;
     const int first = (blockIdx.x*blockDim.x+threadIdx.x)/32;
     const int total = sel ? rows*cells : lengths ? lengths[per_query ? rows-1 : 0] : live;
+    // Every head on the receiver reuses this list. Publish a coalesced
+    // copy alongside the selected payload, before any receiver starts.
+    if (sel && packets.selections[1]) {
+        const int tid = blockIdx.x*blockDim.x + threadIdx.x;
+        for (int i = tid; i < total; i += gridDim.x*blockDim.x) {
+            const int token = sel[i];
+            #pragma unroll
+            for (int g = 1; g < R; ++g) packets.selections[g][i] = token;
+        }
+    }
     for (int i = first; i < total; i += gridDim.x*blockDim.x/32) {
         int slot = i;
         if (sel) {
@@ -128,8 +138,8 @@ static __global__ void scatter_visible(HeadPackets<R> packets, const uint4* lat,
                 const int pos = sel[i];
                 slot = -1;
                 if (pos >= 0) {
-                    if (pos < end && keys[pos] == pos) slot = pos;
-                    else for (int j = 0; j < end; ++j)
+                    if (pos < end && (linear || keys[pos] == pos)) slot = pos;
+                    else if (!linear) for (int j = 0; j < end; ++j)
                         if (keys[j] == pos) { slot = j; break; }
                 }
                 if (slot >= 0 && slot < stride) {

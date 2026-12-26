@@ -42,6 +42,15 @@ public:
     bool joined(const std::uint16_t* x16, int type, const void* a, int na, const void* b, int nb,
                 float* y, int tokens, int width);
     bool native(const std::uint16_t* x16, int type, const void* w, float* y, int T, std::int64_t n_out, std::int64_t n_in);
+    // One matrix is shared by all heads. The other inputs and outputs
+    // may be subranges of wider head-major token batches.
+    bool batched(const void* matrix, bool transpose, int pitch, const void* inputs,
+                 int input_stride, float* outputs, int output_stride, int heads,
+                 int rows, int columns, int inner, float scale, int matrix_stride=0);
+    // Shared input rows projected through one matrix per head. A wider
+    // output pitch leaves room for the rotary suffix of each key.
+    bool expand_heads(const void* matrix, bool transpose, const void* shared, int input_pitch,
+                      void* output, int output_pitch, int heads, int rows, int columns, int inner);
 
 private:
     struct Impl;

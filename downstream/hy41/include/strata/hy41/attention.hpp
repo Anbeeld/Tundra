@@ -84,6 +84,20 @@ std::size_t mla_attention_scratch_bytes(int kv_lora, int v_head, int n_head, int
                                        int max_sel = 0, bool per_query = false, int causal_window = 0,
                                        int plan_heads = 0);
 
+// Split planning is wave-aware. A shorter dense context can need more
+// partial sums than the larger physical staging area used by sparse calls.
+inline std::size_t mla_cache_scratch_bytes(int latent, int value, int heads, int rows,
+                                           int context, int gather, int selected,
+                                           bool per_query = false, int window = 0) {
+    const auto bytes = [&](int stride) {
+        return mla_attention_scratch_bytes(latent, value, heads, rows, stride, selected, per_query, window);
+    };
+    const auto dense = bytes(context);
+    if (!gather || window || gather == context) return dense;
+    const auto sparse = bytes(gather);
+    return dense > sparse ? dense : sparse;
+}
+
 /// `kv_cmpr` and `k_pe` are the cache's rows in `kv_format` (a KvFormat, kv_cache.hpp): F32, F16, or a Q8_0
 /// latent with an F16 rope key. A `bool` still means F32 / F16 (KvCache::fp16).
 void mla_attention(const float* q_absorbed, const float* q_pe, const void* kv_cmpr, const void* k_pe,

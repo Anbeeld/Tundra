@@ -2,7 +2,9 @@
 #include "strata/hy41/kv_cache.hpp"
 #include "strata/hy41/tree_rows.cuh"
 #include "strata/hy41/geometry.hpp"
+#include "strata/hy41/dfly.hpp"
 #include "peer_team.hpp"
+#include "strata/tp/config.hpp"
 
 #include "strata/kernels/pdl.hpp"
 
@@ -49,6 +51,7 @@ void free_all(KvCache& c) {
     c.k_pe.clear();
     c.block_cap.clear();
     c.block_kind.clear();
+    c.peer_owner.clear();
     c.dsa_prefix_cmpr.clear();
     c.dsa_prefix_pe.clear();
     c.host_kv_cmpr.clear();
@@ -110,7 +113,7 @@ int kv_cache_format_default() {
         }
         const char* v = std::getenv("STRATA_HY4_FLASH_KV_F32");
         if (v != nullptr && std::atoi(v) != 0) return (int) kKvF32;
-        return (int) kKvF16;
+        return strata::tp::enabled() ? (int) kKvQ8 : (int) kKvF16;
     }();
     return format;
 }
@@ -352,10 +355,89 @@ bool kv_cache_init_hybrid(KvCache& c, const std::vector<bool>& is_sliding, int s
                               format,err,force_swa_ring,force_dsa_tiered,dsa_vram_pages_override,0);
 }
 
+// The latent is shared by all heads. Assign whole DSA layers to ranks so
+// the existing position layout, rewinds and packed Q8 representation survive
+// unchanged. The peer mesh must already be enabled. Only empty caches move.
+static bool distribute_dsa(KvCache& c, int ranks, std::string& err) {
+    const size_t lat=kv_cache_lat_row_bytes(c.kv_lora,kKvQ8)*size_t(c.max_tokens);
+    const size_t pe=kv_cache_pe_row_bytes(c.n_rot,kKvQ8)*size_t(c.max_tokens);
+    c.peer_owner.assign(c.n_blocks,0);
+    // The drafter reads the last five sparse layers on every proposal.
+    // Keep three local at the same memory cost, or all five when the
+    // expert split leaves space for two additional full-length layers.
+    const char* option=std::getenv("STRATA_HY41_DFLY_LOCAL_KV");
+    if (!option) option=std::getenv("SHUNTMOD_HY41_DFLY_LOCAL_KV");
+    const int mode=option ? std::atoi(option) : 1;
+    const auto& targets=DflyDrafter::target_kv_layers;
+    const int preferred=ranks==4 && c.n_blocks>targets.back() &&
+        std::none_of(targets.begin(),targets.end(),[&](int b){return c.is_swa_ring(b);}) ?
+        (mode==3 ? int(targets.size()) : mode==2 ? 3 : 0) : 0;
+    int ordinal=0, moved=0;
+    for (int b=0;b<c.n_blocks;++b) {
+        if (c.is_swa_ring(b)) continue;
+        const bool local=preferred && std::find(targets.end()-preferred,targets.end(),b)!=targets.end();
+        // Start the seven non-draft layers on rank three for a 5/2/2/3
+        // layout. A three-layer preference keeps the 3/3/3/3 split.
+        const int owner=!preferred ? ordinal%ranks :
+            local ? 0 : 1+(moved+ranks-2)%(ranks-1);
+        ++ordinal;
+        if (!owner) continue;
+        void *kv=nullptr,*rope=nullptr;
+        auto status=cudaSetDevice(owner);
+        if (status==cudaSuccess) status=cudaMalloc(&kv,lat);
+        if (status==cudaSuccess) status=cudaMalloc(&rope,pe);
+        if (status==cudaSuccess) status=cudaMemset(kv,0,lat);
+        if (status==cudaSuccess) status=cudaMemset(rope,0,pe);
+        if (status==cudaSuccess) status=cudaDeviceSynchronize();
+        if (status!=cudaSuccess) {
+            if (kv) cudaFree(kv);
+            if (rope) cudaFree(rope);
+            cudaSetDevice(0);
+            err=std::string("TP DSA allocation: ")+cudaGetErrorString(status);
+            return false;
+        }
+        std::swap(kv,c.kv_cmpr[b]);
+        std::swap(rope,c.k_pe[b]);
+        if (cudaSetDevice(0)!=cudaSuccess || cudaFree(kv)!=cudaSuccess || cudaFree(rope)!=cudaSuccess) {
+            err="TP could not release original DSA cache";
+            return false;
+        }
+        c.peer_owner[b]=uint8_t(owner);
+        ++moved;
+    }
+    std::fprintf(stderr,"HY41_TP_DSA ranks=%d layers=%d remote_bytes=%zu\n",ranks,ordinal,moved*(lat+pe));
+    return true;
+}
+
 bool peer::plan_cache(KvCache& c, size_t workspace, size_t dense, std::string& err) {
     // The primary owns the cache. Peer attention replicas have independent
     // admission and must never force the primary onto mapped host memory.
     const auto* policy = std::getenv("STRATA_HY4_FLASH_DSA_TIERED");
+    if (strata::tp::world_size()==4 && !c.len && c.q8 && c.swa_ring_cap && !c.dsa_recent_slots &&
+        (!policy || std::string(policy)=="0" || std::string(policy)=="auto")) {
+        // Keep explicit tiering and very tight auto plans available. A peer
+        // also needs its lazy projection weights and temporary attention KV.
+        const size_t row=kv_cache_lat_row_bytes(c.kv_lora,kKvQ8)+kv_cache_pe_row_bytes(c.n_rot,kKvQ8);
+        int layers=0;
+        for (int b=0;b<c.n_blocks;++b) if (!c.is_swa_ring(b)) ++layers;
+        const size_t extra=size_t((layers+3)/4)*c.max_tokens*row;
+        bool fits=true;
+        for (int rank=1;rank<4;++rank) {
+            size_t avail=0,total=0;
+            if (cudaSetDevice(rank)!=cudaSuccess || cudaMemGetInfo(&avail,&total)!=cudaSuccess) {
+                cudaSetDevice(0);
+                err="TP DSA peer budget unavailable";
+                return false;
+            }
+            // 1.5 GiB covers the head shards, lazy projection shards and
+            // one full-depth receive buffer. Optional replicas are budgeted
+            // against the remaining free memory after this allocation.
+            fits &= avail>=extra+(size_t(1536)<<20);
+        }
+        if (cudaSetDevice(0)!=cudaSuccess) { err="TP DSA primary unavailable"; return false; }
+        if (fits) return distribute_dsa(c,4,err);
+        std::fprintf(stderr,"HY41_TP_DSA insufficient peer headroom, retaining primary planner\n");
+    }
     if (c.len || !c.q8 || !c.swa_ring_cap || c.dsa_recent_slots ||
         (policy && std::string(policy) != "auto")) return true;
     size_t free, total;

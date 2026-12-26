@@ -29,6 +29,7 @@ struct KvCache {
     /// Per-block physical capacity and storage kind (empty/LinearVram for legacy init).
     std::vector<int> block_cap;       ///< physical slots allocated in VRAM for each block
     std::vector<uint8_t> block_kind;  ///< KvBlockKind per block
+    std::vector<uint8_t> peer_owner;  ///< DSA layer owner, empty on a single device
     int swa_window = 0;               ///< sliding window size W (e.g. 512)
     int swa_ring_cap = 0;             ///< power-of-2 ring capacity for SWA blocks (0 if disabled)
 

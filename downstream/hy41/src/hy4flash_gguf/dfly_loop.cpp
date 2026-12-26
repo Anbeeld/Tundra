@@ -1,6 +1,7 @@
 // src/hy4flash_gguf/dfly_loop.cpp - the one Dfly request loop. See include/strata/hy41/dfly_loop.hpp.
 #include "strata/hy41/dfly_loop.hpp"
 #include "peer_prompt.hpp"
+#include "strata/tp/adaptive_draft.hpp"
 
 #include "strata/hy41/dfly_suffix.hpp"
 #include "strata/hy41/geometry.hpp"
@@ -312,7 +313,10 @@ DflyFinish dfly_generate(const std::string& gguf, const Geometry& g, const std::
     const char* suffix_option = std::getenv("STRATA_HY4_FLASH_SUFFIX");
     const char* hybrid_option = std::getenv("STRATA_HY4_FLASH_DFLY_HYBRID");
     const bool hybrid = tree && hybrid_option && std::atoi(hybrid_option) != 0;
-    const bool lookup = (suffix_option ? std::atoi(suffix_option) != 0 : tree) && kseq.ks.empty() && kvseq.ks.empty();
+    const char* adaptive = std::getenv("STRATA_HY41_OFFLOAD_K");
+    const bool adjust = req.window == DflyWindow::fixed && adaptive && std::atoi(adaptive) &&
+                        !fo.host_reference && kseq.ks.empty() && kvseq.ks.empty();
+    const bool lookup = (suffix_option ? std::atoi(suffix_option) != 0 : (tree || adjust)) && kseq.ks.empty() && kvseq.ks.empty();
     RecentSuffix recent(hybrid && lookup ? N + req.max_new : 0);
     recent.index(prompt);
     DflySuffix suffix(!hybrid && lookup);
@@ -360,6 +364,9 @@ DflyFinish dfly_generate(const std::string& gguf, const Geometry& g, const std::
     const int slots = (g.trunk_blocks - g.dense_blocks) * g.n_experts;
     double hits = offload_verify && slots ? std::clamp(double(dense.tier_filled) / slots, 0., 1.) : 1.;
     DflyAuto policy(rt.tree_costs, hits);
+    const bool wide_pair = dense.peer_ranks == 2 && tp::world_size() == 2 && hits >= .5;
+    tp::AdaptiveDraftWidth width(hits,wide_pair);
+    const bool narrow = adjust && offload_verify;
     // Warm priors in tokens per step. Only measurements of this width
     // update its EWMA, including early rejection and bonus tokens.
     std::array<double, 9> tau{0., 1., 1.65, 0., 2.5, 0., 0., 0., 3.35};
@@ -374,8 +381,9 @@ DflyFinish dfly_generate(const std::string& gguf, const Geometry& g, const std::
     }
     if (!rt.drafter.loaded() && !rt.drafter.load(req.draft_path, g, err)) return DflyFinish::error;
 
-    if (!rt.drafter.enable_tree(tree)) {
-        err = "dfly tree requires DFly2.1";
+    // Request top-two logits from DFly2.1 without changing the linear verifier.
+    if (!rt.drafter.enable_tree(tree || narrow)) {
+        err = "dfly tree or offload gate requires DFly2.1";
         return DflyFinish::error;
     }
     if (req.k_max > rt.drafter.max_drafts()) {
@@ -421,6 +429,26 @@ DflyFinish dfly_generate(const std::string& gguf, const Geometry& g, const std::
     co.decode_equivalent = offload_verify || fo.host_reference;
     co.exact_columns = true;
     rt.win.mode = DflyCapture::Mode::verify_window;
+    // Optional cold-start capture. Largest first so that later buckets
+    // never grow scratch. The prompt tail owns ctx until the first real
+    // round. No lookahead is sampled or appended to committed history.
+    // Stay within one indexer regime and the physical window reservation.
+    if (narrow && std::atoi(adaptive) == 2 && req.max_new > 8 && !dense.peer_ranks &&
+        indexer_plan(g.idx_top_k, g.idx_kpool, g.idx_select_tail, a, 1).engaged ==
+        indexer_plan(g.idx_top_k, g.idx_kpool, g.idx_select_tail, a, 8).engaged) {
+        for (int rows : {8, 4, 3, 2}) {
+            if (rows > req.k_max + 1 && !(lookup && rows == 8)) continue;
+            inputs.assign(rows, xa);
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                if (req.should_stop && req.should_stop()) return DflyFinish::cancel;
+                if (!forward_prefill(gguf, g, pack, inputs, lg, err, co) ||
+                    !dfly_rewind(dense, cache, rt.win, a, err))
+                    return fail("dfly: verify warmup: " + err);
+                if (rt.win.execution != DflyCapture::Execution::eager) break;
+            }
+        }
+        if (log_on()) std::fprintf(stderr, "DFLY warmup_ms=%.3f\n", ms_since(t_dec));
+    }
     for (;;) {
         if (req.should_stop && req.should_stop()) { st.decode_ms = ms_since(t_dec); return DflyFinish::cancel; }
         if (cache.len != a || (int) history.size() != a + 1 || ctx.source_pos != a - 1)
@@ -439,7 +467,13 @@ DflyFinish dfly_generate(const std::string& gguf, const Geometry& g, const std::
         const int copied = tree ? 0 : suffix_len;
         if (!copied) cap = std::min(cap, req.k_max);
         int k = copied ? copied : cap;
-        if (live) k = dfly_live_budget(rt.tree_costs, tau, cap, hits, suffix_len >= 2 ? suffix_len : 0);
+        if (narrow) {
+            // Keep single-device capture buckets fixed. A high-residency
+            // pair also accepts four or five drafts in its segmented graphs.
+            k = width.budget(cap, copied);
+            if (k > 3 && k < 7) k = wide_pair ? std::min(5,k) : 3;
+        }
+        else if (live) k = dfly_live_budget(rt.tree_costs, tau, cap, hits, suffix_len >= 2 ? suffix_len : 0);
         else if (automatic) k = policy.budget(cap, suffix_len >= 2);
         if (!kseq.ks.empty()) k = std::min(cap, kseq.at(round_index));
         bool fell_back = false;
@@ -463,6 +497,14 @@ DflyFinish dfly_generate(const std::string& gguf, const Geometry& g, const std::
         double predicted = 1.;
         int kv = k;
         if (k > 0 && !kvseq.ks.empty()) kv = std::min(k, kvseq.at(round_index));
+        else if (narrow && !copied && k > 0) {
+            float margins[DflyDrafter::kMaxK];
+            const auto* alt = rt.drafter.alternatives();
+            for (int i = 0; i < k; ++i)
+                margins[i] = std::log(alt[i].p1 / std::max(alt[i].p2, 1.e-30f));
+            kv = width.gate(k, margins);
+            if (!wide_pair && kv > 3 && kv < 7) kv = 3;
+        }
         else if (!copied && k > 0 && req.window == DflyWindow::confidence) kv = gate.choose(conf, k, propose_ms);
         else if (automatic && k > 0)
             kv = policy.choose(k, draft, rt.drafter.alternatives(), conf, copy, suffix_len, predicted);
@@ -556,6 +598,11 @@ DflyFinish dfly_generate(const std::string& gguf, const Geometry& g, const std::
         const double round_ms = ms_since(t_round);
         cost.total_ms += round_ms;
         cost.outputs += m;
+        if (narrow && !fell_back && dense.offload.hits >= before.hits && dense.offload.misses >= before.misses) {
+            width.observe(k, kv, r, propose_ms, verify_ms, dense.offload.hits - before.hits,
+                          dense.offload.misses - before.misses, copied != 0,
+                          rt.win.execution == DflyCapture::Execution::capture || round_index == 1);
+        }
         if (tree && !fell_back && kseq.ks.empty() && kvseq.ks.empty()) {
             if (dense.offload.hits >= before.hits && dense.offload.misses >= before.misses) {
                 const double h = dense.offload.hits - before.hits, miss = dense.offload.misses - before.misses;
@@ -607,7 +654,7 @@ DflyFinish dfly_generate(const std::string& gguf, const Geometry& g, const std::
                               : fell_back                                ? "fallback"
                               : !kseq.ks.empty() || !kvseq.ks.empty()  ? "seq"
                               : kv < k                                 ? "gate"
-                              : req.window != DflyWindow::fixed        ? "policy"
+                              : narrow || req.window != DflyWindow::fixed ? "policy"
                                                                        : "fixed";
             std::fprintf(stderr, "DFLY a=%d k=%d w=%d m=%d r=%d fin=%s propose=%.2fms verify=%.2fms cap=%d lim=%s "
                          "why=%s conf=%s round=%.2fms\n", a, k, w, m, r, finished ? dfly_finish_name(fin) : "-",

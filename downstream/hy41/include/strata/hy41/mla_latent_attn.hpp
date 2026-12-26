@@ -105,6 +105,10 @@ struct MlaLatentArgs {
     bool use_pdl = false;                 // launch with programmatic dependent launch (sm_90+, graph capturable)
     void* workspace = nullptr;            // used for part / pmd when they are null
     size_t workspace_bytes = 0;
+    // Optional aligned FP16 storage for eight consecutive Q8 queries.
+    // A single staging pass visits the union of their sliding windows.
+    void* window_image = nullptr;
+    size_t window_bytes = 0;
 };
 
 struct MlaLatentPlan {

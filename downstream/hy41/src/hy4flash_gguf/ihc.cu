@@ -113,9 +113,9 @@ __global__ void post_streams(const float* y_, const float* residual_,
                             const float* post_, int hidden, int hc, int n_tok,
                             float* out_) {
     const float* STRATA_PDL_RESTRICT y = y_;
-    const float* STRATA_PDL_RESTRICT residual = residual_;
+    const float* residual = residual_;
     const float* STRATA_PDL_RESTRICT post = post_;
-    float* STRATA_PDL_RESTRICT out = out_;
+    float* out = out_;
     pdl_trigger();
     pdl_wait();
     const long long n = (long long) hidden * hc * n_tok;
@@ -126,6 +126,22 @@ __global__ void post_streams(const float* y_, const float* residual_,
         const int ih = (int) (rest % hc);
         const long long t = rest / hc;
         out[i] = residual[i] + y[t * hidden + d] * post[t * hc + ih];
+    }
+}
+
+// Map each vector to one token lane and reuse its update across the
+// four residual streams. No aliasing assumptions between input and output.
+__global__ void post_four(const float4* y, float4* state, const float4* post, int rows) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=rows*768) return;
+    const int t=i/768, col=i%768;
+    const float4 v=y[i], g=post[t];
+    const float gain[4]={g.x,g.y,g.z,g.w};
+    #pragma unroll
+    for (int k=0;k<4;++k) {
+        const int at=(t*4+k)*768+col;
+        const float4 b=state[at];
+        state[at]=make_float4(b.x+v.x*gain[k], b.y+v.y*gain[k], b.z+v.z*gain[k], b.w+v.w*gain[k]);
     }
 }
 
@@ -184,6 +200,14 @@ void hc_post(const float* y, const float* residual, const float* post, int hidde
     if (y == nullptr || residual == nullptr || post == nullptr || out == nullptr || hidden <= 0 || hc <= 0 ||
         n_tok <= 0 || stream == nullptr)
         throw std::invalid_argument("hc_post: a stream, positive extents and non-null buffers");
+    if (out==residual && hidden==3072 && hc==4 && n_tok<=65536 &&
+        !((reinterpret_cast<uintptr_t>(y)|reinterpret_cast<uintptr_t>(post)|reinterpret_cast<uintptr_t>(out)) & 15)) {
+        post_four<<<(n_tok*768+255)/256,256,0,static_cast<cudaStream_t>(stream)>>>(
+            reinterpret_cast<const float4*>(y),reinterpret_cast<float4*>(out),
+            reinterpret_cast<const float4*>(post),n_tok);
+        launched("hc_post in place");
+        return;
+    }
     launch_pdl(post_streams, grid_for((long long) hidden * hc * n_tok), kBlock, 0,
                static_cast<cudaStream_t>(stream), y, residual, post, hidden, hc, n_tok, out);
     launched("hc_post");
@@ -251,7 +275,7 @@ void hc_pre_fused_norm_q8(const float* x, const void* fn, const float* scale, co
     if (!pre_staged && fn_type == 0 && norm_w && n_out == (post ? 2 * hc : hc) &&
         own::hc_transition_enabled(hidden, hc, n_tok) &&
         own::hc_transition(nullptr, x, post, static_cast<const float*>(fn), scale, base, norm_w,
-                           n_tok, rms_eps, hc_eps, magnitude, nullptr, norm, mixes, reduced, cur_q8, stream))
+                           n_tok, rms_eps, hc_eps, magnitude, nullptr, nullptr, mixes, reduced, cur_q8, stream))
         return;
 
     if (!pre_staged) {

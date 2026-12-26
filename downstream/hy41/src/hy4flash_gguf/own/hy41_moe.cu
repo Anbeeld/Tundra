@@ -41,7 +41,12 @@ __device__ __forceinline__ Codes read16(Ptr row, int k) {
     Ptr p = row + (k / 256) * block_bytes(T);
     int h = (k >> 4) & 1, i = (k >> 5) & 7, j = i * 2 + h;
     Codes w{};
-    if constexpr (T == 16 || T == 18 || T == 22) {
+    if constexpr (T == 8) {
+        p = row + (k/32)*34;
+        w.d = fp(p);
+        #pragma unroll
+        for (int a=0; a<4; ++a) w.q[a] = u32(p+2+h*16+4*a);
+    } else if constexpr (T == 16 || T == 18 || T == 22) {
         unsigned bits = 0;
         if constexpr (T == 22) {
             w.d = fp(p) * (1 + 2 * ((p[74+i] >> (4*h)) & 15)) * 0.125f;
@@ -181,13 +186,13 @@ __device__ inline float dot16(Codes w, const Q8& x, int h) {
 template<int T,bool GU,int N,bool Single=false>
 __device__ __forceinline__ void small_rows(Tile tile, const int* pairs, Ptr a, Ptr b,
         const Q8* x, Q8* hidden, float* parts, float clamp, float* tmp, bool local = false,
-        int start = 0, int feature = -1) {
+        int start = 0, int feature = -1, int inputs = D) {
     if (feature < 0) feature=blockIdx.x;
     int t=threadIdx.x, lane=t%8, r=(Single ? start : feature*32)+t/8;
-    constexpr int stride=6*block_bytes(T);
+    const int stride=inputs/256*(T==8 ? 272 : block_bytes(T));
     float g[N]={},u[N]={};
     #pragma unroll 1
-    for (int k=lane;k<B;k+=8) {
+    for (int k=lane;k<inputs/32;k+=8) {
         Codes g0=read16<T>(a+r*stride,32*k),g1=read16<T>(a+r*stride,32*k+16);
         Codes u0{},u1{};
         if constexpr (GU) {
@@ -254,6 +259,25 @@ __global__ void small(ExpertGroup w, const int* ids, const int* map, const Tile*
     else small_rows<T,GU,16>(tile,pairs,a,b,x,hidden,parts,clamp,tmp);
 }
 
+// The down projection reads the matching range of packed GGUF blocks.
+// The activation pitch stays D so the same scratch works for ragged experts.
+template<int T,bool GU>
+__global__ void tp_window(ExpertGroup w, const int* ids, const int* map, const Q8* x,
+                          Q8* hidden, float* parts, float clamp, int width) {
+    __shared__ float tmp[32];
+    const int p = blockIdx.y;
+    int slot = w.index ? w.index[p] : (map ? map[ids[p]] : ids[p]);
+    if (slot < 0) return;
+    if (width < 0) {
+        width = (slot & 7)*256;
+        slot >>= 3;
+    }
+    if (GU && blockIdx.x*32 >= width) return;
+    Ptr a = GU ? Ptr(w.gate)+slot*w.gate_stride : Ptr(w.down)+slot*w.down_stride;
+    Ptr b = Ptr(w.up)+slot*w.up_stride;
+    small_rows<T,GU,1>({slot,p,1},nullptr,a,b,x,hidden,parts,clamp,tmp,false,0,-1,GU ? D : width);
+}
+
 // A verifier wave contains at most 128 independent picks. Bypass the
 // counting sort and stage a Q8 row in each active CTA. Negative slots never
 // touch either plane, so CPU misses and staged experts can share parts.
@@ -282,9 +306,9 @@ __global__ void window_gate(ExpertGroup w, const int* ids, const int* map,
 // Quantize once on the producer with the exact pack used by window_gate.
 // One warp also routes all K picks to their physical slots. No counter or
 // device-to-host round trip is needed to size a replay's grid.
-template<int R>
+template<int R, bool Tensor = false>
 __global__ void post_rows(PeerTargets dst, const int* placement, const float* x,
-                          const int* ids, const float* weights, int m) {
+                          const int* ids, const float* weights, int m, const uint4* shared=nullptr) {
     constexpr int block = 256, vectors = block/32*sizeof(Q8)/sizeof(uint4);
     __shared__ __align__(16) Q8 image[block/32];
     int t = threadIdx.x;
@@ -296,7 +320,30 @@ __global__ void post_rows(PeerTargets dst, const int* placement, const float* x,
         for (int g=0; g<R; ++g)
             static_cast<uint4*>(dst.rank[g].input)[blockIdx.x*vectors+t] = v;
     }
-    if (blockIdx.x < m && t < 32) {
+    if constexpr (Tensor) {
+        if constexpr (R==1) {
+            // The route and the full hidden activation share one DMA.
+            // One CTA already owns each 256-element input stripe.
+            constexpr int per=3840/(D/block)/sizeof(uint4);
+            static_assert(per*sizeof(uint4)*(D/block)==3840 && per<=block);
+            if (shared && t<per) {
+                const int i=blockIdx.x*per+t;
+                reinterpret_cast<uint4*>(dst.rank[0].weights+m*K)[i]=shared[i];
+            }
+        }
+        // Every shard consumes the same logical IDs. Each rank translates
+        // through its own map of offsets and widths at the point of use.
+        if (blockIdx.x < m && t < K) {
+            const int p=blockIdx.x*K+t;
+            const int id=ids[p];
+            const float value=weights[p];
+            #pragma unroll
+            for (int g=0;g<R;++g) {
+                dst.rank[g].slots[p]=id;
+                dst.rank[g].weights[p]=value;
+            }
+        }
+    } else if (blockIdx.x < m && t < 32) {
         int p = blockIdx.x*K+t;
         int loc = t<K ? placement[ids[p]] : -1;
         #pragma unroll
@@ -360,7 +407,7 @@ __global__ __launch_bounds__(1024) void window_hit(ExpertGroup w, const int* ids
 
 // Each warp owns four rows of one pick. Skip the inactive warps and
 // consume all sixteen partials in the same order as moe_combine_multi.
-template<int T, int Warps = K>
+template<int T, int Warps = K, bool Tensor = false>
 __global__ void window_fold(ExpertGroup w, const int* ids, const int* map,
                             const Q8* hidden, const float* weights, float* y) {
     __shared__ float partial[K][4];
@@ -387,9 +434,11 @@ __global__ void window_fold(ExpertGroup w, const int* ids, const int* map,
             continue;
         }
         float g = 0;
-        const Ptr a = Ptr(w.down)+w.down_stride*e+row*(6*block_bytes(T));
+        const int units = Tensor ? e & 7 : D/256;
+        const int offset = Tensor ? e >> 3 : e;
+        const Ptr a = Ptr(w.down)+w.down_stride*offset+row*(units*block_bytes(T));
         #pragma unroll 1
-        for (int k = l; k < B; k += 8) {
+        for (int k = l; k < units*8; k += 8) {
             Codes g0 = read16<T>(a,32*k), g1 = read16<T>(a,32*k+16);
             const Q8& q = hidden[p*B+k];
             float gd = __fadd_rn(dot16(g0,q,0),dot16(g1,q,1));
@@ -445,6 +494,107 @@ void window(ExpertGroup planes, int gu, int dn, const float* x, const int* ids,
 
 #include "../sm86_moe_imma.cuh"
 #include "../sm86_moe_reuse.cuh"
+
+// Unlike a live EP cache, resident TP has one immutable slot per
+// expert across the window. The router chooses an expert at most once
+// per row. Up to eight picks fit in two independent four-column jobs.
+// The fold still reads each row in its original top-k order.
+__global__ void tp_jobs(reuse::Plan* p, const int* ids, const int* map, int n) {
+    static_assert(E>=8*K);
+    __shared__ int count[E], job[2][E], jobs;
+    const int i=threadIdx.x;
+    count[i]=0;
+    if (!i) jobs=0;
+    __syncthreads();
+    const int id=i<n ? ids[i] : 0;
+    const int slot=i<n ? map[id] : -1;
+    int column=0;
+    if (slot>=0) {
+        column=atomicAdd(&count[id],1);
+        if (!(column&3)) job[column/4][id]=atomicAdd(&jobs,1);
+    }
+    __syncthreads();
+    if (!i) p->count=jobs;
+    if (slot<0) return;
+    const int j=job[column/4][id];
+    p->pairs[4*j+column%4]=i;
+    if (!(column&3)) p->jobs[j]={slot,4*j,min(4,count[id]-column)};
+}
+
+template<int T>
+__global__ void tp_reuse_gate(ExpertGroup w, const Q8* x, reuse::Plan* p, float clamp) {
+    if (blockIdx.y>=p->count) return;
+    const Tile tile=p->jobs[blockIdx.y];
+    const int f=blockIdx.x;
+    if (f>=(tile.slot&7)*8) return;
+    const int offset=tile.slot>>3;
+    Ptr gate=Ptr(w.gate)+offset*w.gate_stride;
+    Ptr up=Ptr(w.up)+offset*w.up_stride;
+    __shared__ float tmp[4*32];
+    __shared__ reuse::Tables lut;
+    if constexpr (T==16 || T==18) {
+        if (threadIdx.x<128) lut.signs[threadIdx.x]=ksigns64[threadIdx.x];
+        if constexpr (T==16) lut.iq2[threadIdx.x]=iq2xxs_grid[threadIdx.x];
+        else lut.iq3[threadIdx.x]=iq3xxs_grid[threadIdx.x];
+        __syncthreads();
+    }
+    // The aligned Q3_K path consumes only native 1536-wide input
+    // rows in complete 256-row TP shards from the device arena.
+    static_assert(D==1536 && (D/256)*block_bytes(11)%4==0);
+    if (tile.count==1)
+        reuse::rows<T,true,1,T==11>(tile,p->pairs,gate,up,x,p->hidden,nullptr,clamp,tmp,f,lut);
+    else if (tile.count==2)
+        reuse::rows<T,true,2,T==11>(tile,p->pairs,gate,up,x,p->hidden,nullptr,clamp,tmp,f,lut);
+    else
+        reuse::rows<T,true,4,T==11>(tile,p->pairs,gate,up,x,p->hidden,nullptr,clamp,tmp,f,lut);
+}
+
+// Keep the unrounded down rows in the unused part of the reuse plan.
+// They are indexed by the original pick even when jobs were reordered.
+// No missing row is read on a rank that owns only a subset of experts.
+template<int T>
+__global__ void tp_reuse_down(ExpertGroup w, reuse::Plan* p) {
+    if (blockIdx.y>=p->count) return;
+    const Tile tile=p->jobs[blockIdx.y];
+    const int width=(tile.slot&7)*256;
+    Ptr down=Ptr(w.down)+(tile.slot>>3)*w.down_stride;
+    if constexpr (T==12) {
+        // Every rank starts its Q4_K down plane on a cudaMalloc boundary
+        // plus whole 256-row slabs. A compressed block occupies 144 bytes.
+        static_assert(block_bytes(T)%16==0);
+        __shared__ reuse::Tables lut;
+        if (tile.count==1)
+            reuse::rows<T,false,1,true>(tile,p->pairs,down,nullptr,p->hidden,nullptr,p->partial,
+                                        0.f,nullptr,blockIdx.x,lut,width);
+        else if (tile.count==2)
+            reuse::rows<T,false,2,true>(tile,p->pairs,down,nullptr,p->hidden,nullptr,p->partial,
+                                        0.f,nullptr,blockIdx.x,lut,width);
+        else
+            reuse::rows<T,false,4,true>(tile,p->pairs,down,nullptr,p->hidden,nullptr,p->partial,
+                                        0.f,nullptr,blockIdx.x,lut,width);
+    } else if (tile.count==1)
+        small_rows<T,false,1>(tile,p->pairs,down,nullptr,p->hidden,nullptr,p->partial,0.f,nullptr,
+                              false,0,-1,width);
+    else if (tile.count==2)
+        small_rows<T,false,2>(tile,p->pairs,down,nullptr,p->hidden,nullptr,p->partial,0.f,nullptr,
+                              false,0,-1,width);
+    else
+        small_rows<T,false,4>(tile,p->pairs,down,nullptr,p->hidden,nullptr,p->partial,0.f,nullptr,
+                              false,0,-1,width);
+}
+
+__global__ void tp_weighted_rows(ExpertGroup w, const int* ids, const int* map, const float* weights,
+                                 const reuse::Plan* p, float* y) {
+    const int i=blockIdx.x*256+threadIdx.x;
+    float sum=0.f;
+    #pragma unroll
+    for (int j=0;j<K;++j) {
+        const int pick=i/D*K+j;
+        const float v=slot(w,ids,map,pick)>=0 ? p->partial[pick*D+i%D] : 0.f;
+        sum=j ? __fmaf_rn(v,weights[pick],sum) : __fmul_rn(v,weights[pick]);
+    }
+    y[i]=sum;
+}
 
 bool reuse_window() {
     static const bool on = [] {
@@ -659,6 +809,66 @@ void publish_window(PeerTargets targets, int ranks, const int* placement, const 
     else post_rows<2><<<m*D/256,256,0,st>>>(targets,placement,x,ids,weights,m);
 }
 
+void publish_tp_window(PeerTargets targets, int ranks, const float* x, const int* ids,
+                       const float* weights, int m, void* stream, const void* shared_q8) {
+    if (m<1 || m>8 || (shared_q8 && ranks!=1) || (ranks!=1 && ranks!=2 && ranks!=4))
+        throw std::invalid_argument("invalid TP publish geometry");
+    auto st=static_cast<cudaStream_t>(stream);
+    if (ranks==1) {
+        post_rows<1,true><<<m*D/256,256,0,st>>>(targets,nullptr,x,ids,weights,m,static_cast<const uint4*>(shared_q8));
+        return;
+    }
+    // PCIe writes to several BARs from a single warp serialize badly
+    // on Ampere. Keep exactly one peer destination per launch, even
+    // when the pack itself is cheaper than an intervening memory copy.
+    if (ranks==4) {
+        for (int peer=3;peer>1;--peer) {
+            PeerTargets dst{};
+            dst.rank[0]=targets.rank[peer];
+            post_rows<1,true><<<m*D/256,256,0,st>>>(dst,nullptr,x,ids,weights,m);
+        }
+    }
+    post_rows<2,true><<<m*D/256,256,0,st>>>(targets,nullptr,x,ids,weights,m);
+}
+
+void weighted_tp(ExpertGroup planes, int gu, int dn, PeerWindow local, const int* map, float* y,
+                 int m, float clamp, void* workspace, void* stream, int max_width) {
+    if (m<1 || m>8 || max_width<=0 || max_width>D || max_width%256 || !map || !workspace)
+        throw std::invalid_argument("invalid TP window");
+    auto* hidden=static_cast<Q8*>(workspace);
+    auto st=static_cast<cudaStream_t>(stream);
+    const auto* input=static_cast<const Q8*>(local.input);
+    const dim3 grid(max_width/32,m*K);
+    if (m>1 && !planes.index && reuse_window() && reuse::supported(gu,dn)) {
+        auto* plan=static_cast<reuse::Plan*>(workspace);
+        tp_jobs<<<1,E,0,st>>>(plan,local.slots,map,m*K);
+        format(gu,[&](auto tag) {
+            constexpr int t=decltype(tag)::value;
+            if constexpr (t==11 || t==12 || t==16 || t==18 || t==22)
+                tp_reuse_gate<t><<<grid,256,0,st>>>(planes,input,plan,clamp);
+        });
+        if (m>=4 && (dn==12 || dn==16 || dn==18 || dn==22)) {
+            format(dn,[&](auto tag) {
+                constexpr int t=decltype(tag)::value;
+                if constexpr (t==12 || t==16 || t==18 || t==22)
+                    tp_reuse_down<t><<<dim3(D/32,m*K),256,0,st>>>(planes,plan);
+            });
+            tp_weighted_rows<<<m*D/256,256,0,st>>>(planes,local.slots,map,local.weights,plan,y);
+            return;
+        }
+        hidden=plan->hidden;
+    } else {
+        format(gu,[&](auto tag) {
+            tp_window<decltype(tag)::value,true><<<grid,256,0,st>>>(
+                planes,local.slots,map,input,hidden,nullptr,clamp,-max_width);
+        });
+    }
+    format(dn,[&](auto tag) {
+        window_fold<decltype(tag)::value,K,true><<<dim3(D/4,m),K*32,0,st>>>(
+            planes,local.slots,map,hidden,local.weights,y);
+    });
+}
+
 void peer_window(ExpertGroup planes, int gu, int dn, PeerWindow local, float* y,
                  int m, float clamp, void* workspace, void* stream, int ranks) {
     if (m<1 || m>8 || (ranks!=2 && ranks!=4))
@@ -706,9 +916,24 @@ void dense_int8(int type, const void* weight, const float* x, int inputs, int ou
     if (!weight || !x || !y || !packed || inputs<=0 || inputs%256 || outputs<=0 || outputs%64 ||
         rows<=0 || rows>65536 || inputs>65536 || (type!=8 && !bytes(type)))
         throw std::invalid_argument("invalid sm86 dense projection");
+    encode_dense(x,inputs,rows,packed,stream);
+    dense_packed(type,weight,packed,inputs,outputs,rows,y,stream);
+}
+
+void encode_dense(const float* x,int inputs,int rows,void* packed,void* stream) {
+    if (!x || !packed || inputs<=0 || inputs%256 || rows<=0 || rows>65536 || inputs>65536)
+        throw std::invalid_argument("invalid dense input image");
     auto st=static_cast<cudaStream_t>(stream);
-    auto* q=static_cast<imma::Byte*>(packed);
-    imma::encode_input<<<rows*(inputs/256),256,0,st>>>(x,q,inputs);
+    imma::encode_input<<<rows*(inputs/256),256,0,st>>>(x,static_cast<imma::Byte*>(packed),inputs);
+}
+
+void dense_packed(int type,const void* weight,const void* packed,int inputs,int outputs,
+                  int rows,float* y,void* stream) {
+    if (!weight || !y || !packed || inputs<=0 || inputs%256 || outputs<=0 || outputs%64 ||
+        rows<=0 || rows>65536 || inputs>65536 || (type!=8 && !bytes(type)))
+        throw std::invalid_argument("invalid packed dense projection");
+    auto st=static_cast<cudaStream_t>(stream);
+    auto* q=static_cast<const imma::Byte*>(packed);
     ExpertGroup w{};
     w.down=weight;
     const auto launch=[&](auto tag) {
@@ -726,6 +951,47 @@ void pack_prompt(const float* x,void* half_input,int m,void* stream) {
         return;
     }
     to_half<<<m*D/256,256,0,static_cast<cudaStream_t>(stream)>>>(x,static_cast<half*>(half_input));
+}
+
+void pack_tp_prompt(const float* x,void* packed,int m,void* stream) {
+    imma::encode_tp_input<<<m*D/256,256,0,static_cast<cudaStream_t>(stream)>>>(
+        x,static_cast<imma::Byte*>(packed));
+}
+
+void run_tp(ExpertGroup w, int gu, int dn, const float* x, const int* ids, const int* map,
+            float* parts, int m, float clamp, void* workspace, void* stream, int width, bool packed) {
+    if (!x || !ids || !parts || !workspace || !w.gate || !w.up || !w.down ||
+        width == 0 || width%256 || width < -D || width > D || m<1 || m>65536 ||
+        (width<0 && !map) || (packed && (m<mma_cutover() || mma_mode()!=Mma::Int8)))
+        throw std::invalid_argument("invalid TP expert shape or packet");
+    auto st=static_cast<cudaStream_t>(stream);
+    Layout l(m,workspace);
+    const bool batch = m>=mma_cutover();
+    if (!batch) {
+        quant<<<m*D/256,256,0,st>>>(x,static_cast<Q8*>(l.x));
+    } else {
+        if (packed) l.x=const_cast<float*>(x);
+        else pack_tp_prompt(x,l.x,m,st);
+        route<<<1,E,0,st>>>(ids,map,w.index,m*K,64,l.pairs,l.tiles,l.size);
+    }
+    auto project_tp = [&](auto gate, int type) {
+        constexpr bool GU=decltype(gate)::value;
+        const int rows=GU ? std::abs(width) : D;
+        auto launch=[&](auto tag) {
+            constexpr int T=decltype(tag)::value;
+            if (batch)
+                imma::project8<T,GU,true><<<dim3(rows/(GU?32:64),l.capacity),256,0,st>>>(
+                    w,l.tiles,l.size,l.pairs,static_cast<const imma::Byte*>(GU?l.x:l.h),
+                    static_cast<imma::Byte*>(l.h),parts,clamp,false,width);
+            else
+                tp_window<T,GU><<<dim3(rows/32,m*K),256,0,st>>>(w,ids,map,
+                    static_cast<const Q8*>(GU?l.x:l.h),static_cast<Q8*>(l.h),parts,clamp,width);
+        };
+        if (type==8) launch(std::integral_constant<int,8>{});
+        else format(type,launch);
+    };
+    project_tp(std::true_type{},gu);
+    project_tp(std::false_type{},dn);
 }
 
 void run_packed(ExpertGroup planes, int gu, int dn, void* input, const int* ids, const int* slot_of,

@@ -18,7 +18,7 @@ inline void load_hy41(const GgufModel& model, Geometry& g) {
         g.idx_heads != 16 || g.idx_key_dim != 128 || g.idx_kpool != 4 || g.idx_top_k != 2048 ||
         !g.idx_select_tail || g.engram_tables.size() != 4 || g.engram_total_rows != 660006416 ||
         g.engram_heads != 16 || g.engram_head_dim != 96 || g.engram_ngram_size != 3 ||
-        (g.engram_table_type != 43 && g.engram_table_type != 8) ||
+        (g.engram_table_type != 43 && g.engram_table_type != 8 && g.engram_table_type != 30) ||
         g.max_context != 1048576)
         throw std::runtime_error("unexpected Hy4.1-Flash target geometry");
 

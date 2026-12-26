@@ -41,6 +41,19 @@ struct Layer {
     const uint8_t* data[3];       // mapped GGUF; must outlive the team (CPU misses)
 };
 
+// Source order is QB, KB, VB, WO. Each plane is split on its
+// outermost dimension so no quantization block is cut.
+struct AttentionWeights {
+    int block;
+    const uint8_t* plane[4];
+    size_t bytes[4];
+    bool position_shard=false;
+    // Sliding-window layers may also fuse the gate and input-sharded WO.
+    const uint8_t* gate = nullptr;
+    size_t gate_bytes = 0;
+    int gate_type = 0, out_type = 0, width = 0;
+};
+
 struct Stats {
     double routed_ms = 0;
     size_t rank_graphs = 0;
@@ -102,8 +115,15 @@ public:
     // Set up once per model. No CUDA work on the default path.
     static std::unique_ptr<Team> create(int ranks, const std::vector<Layer>& layers, size_t primary_budget,
                                         std::array<size_t,4> dense_bytes = {}, int chunk = 2048,
-                                        size_t primary_workspace = 0);
+                                        size_t primary_workspace = 0, int attention_rows = 0);
     virtual ~Team() = default;
+    // Optional static dense or shared FFN. Host tensors are consumed before
+    // capture, and graph replays only reference immutable rank allocations.
+    virtual void load_attention(const std::vector<AttentionWeights>& layers) = 0;
+    virtual void load_ffn(int block, int width, const int* types, const void* const* planes) = 0;
+    virtual bool ffn(int block, const float* x, const void* q8, int rows, float* out, void* stream) = 0;
+    virtual bool moe_with_shared(int block,const float* x,const int32_t* ids,const float* weights,
+                                 float* latent,const void* hidden_q8,float* shared,int rows,void* stream) = 0;
     virtual void moe(int block, const float* x, const int32_t* ids, const float* weights,
                      float* latent, int rows, void* stream, const float* hidden = nullptr) = 0;
     // Output-row TP: exact same per-row dot product, no split of a quantization block.

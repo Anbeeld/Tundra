@@ -58,6 +58,7 @@ const char* engram_provider_mode_name(EngramProviderMode mode);
 enum class EngramRowFormat {
     F8_E4M3, ///< one byte per element, OCP E4M3FN (GGUF tensor type 43)
     Q8_0,    ///< 34 bytes per 32 elements: fp16 delta + 32 int8 (GGUF tensor type 8)
+    BF16,    ///< two bytes per element (GGUF tensor type 30)
 };
 
 /// A contiguous range of GLOBAL Engram row ids stored in one file. Row ids from engram_row_ids already include
@@ -68,7 +69,7 @@ struct EngramTableFile {
     uint64_t offset = 0;      ///< byte offset of global row `row_base` in `path`
     uint64_t row_base = 0;    ///< first global row id of this range
     uint64_t n_rows = 0;      ///< number of rows in this range
-    uint32_t row_bytes = 0;   ///< bytes per stored row (96 for F8_E4M3, 102 for Q8_0 with head_dim 96)
+    uint32_t row_bytes = 0;   ///< bytes per stored row (96 F8_E4M3, 192 BF16, 102 Q8_0 for head_dim 96)
     EngramRowFormat format = EngramRowFormat::F8_E4M3;
     /// Optional per-row BF16 scale sidecar (Hy4.1-Flash-engram-scales.bf16). When `scales_path` is non-empty the
     /// decoded value of element e of global row r is f8e4m3(row[e]) * bf16(scale[r]); this matches the HPC
@@ -161,6 +162,7 @@ private:
 /// Row decoders (engram_unpack.cpp). The bit patterns match dequant_f8_e4m3_row and dequant_q8_0_row in
 /// fp8.hpp / forward.cu exactly; the x86 build also has AVX2 paths behind a runtime check.
 float engram_bf16_to_f32(uint16_t bits);
+void engram_dequant_bf16_row(const uint8_t* src, int n, float* dst);
 void engram_dequant_f8_e4m3_row(const uint8_t* src, int n, float* dst);
 void engram_dequant_f8_e4m3_scaled_row(const uint8_t* src, int n, float scale, float* dst);
 void engram_dequant_q8_0_row(const uint8_t* src, int n, float* dst);

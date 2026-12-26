@@ -12,6 +12,7 @@ bool hc_transition_enabled(int hidden, int hc, int tokens);
 
 /// F32 mix only, 4 x 3072. Updates post in place. Returns false before launch
 /// if the device cannot fit the shared row. Only reduced needs a Q8 image.
+/// Pass null for norm to keep the normalized streams in shared memory only.
 /// With y == nullptr, residual already contains the incoming state. Skip
 /// the post update and leave state untouched. If post is also null, the
 /// output head has just four mixes per token instead of eight.

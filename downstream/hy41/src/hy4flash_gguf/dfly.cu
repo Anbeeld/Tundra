@@ -1,3 +1,5 @@
+#include "strata/tp/sharded_head.hpp"
+#include "strata/tp/split_kv.hpp"
 #include "profile.hpp"
 #include "strata/hy41/dfly.hpp"
 
@@ -376,6 +378,7 @@ struct DflyDrafter::Impl {
 
     // scratch views
     int32_t *d_pos = nullptr, *d_kv_pos = nullptr, *d_sel = nullptr;
+    void *window_lat = nullptr, *window_rope = nullptr;
     int32_t *d_pq = nullptr, *d_ids = nullptr;    // [W key counts | W * n_head head map]; the k picks
     uint32_t* d_flags = nullptr;                  // logits_nonfinite_rows, a row a slot
     void* arg_sc = nullptr;                       // argmax_rows' partials, zero between launches
@@ -409,6 +412,7 @@ struct DflyDrafter::Impl {
         if (committed) { cudaEventDestroy(committed); committed = nullptr; }
         prepared_anchor = -1;
         if (scratch) { cudaFree(scratch); scratch = nullptr; }
+        window_lat = window_rope = nullptr;
 #ifdef STRATA_HY41_SM86_MOE
         head = {};
 #endif
@@ -540,7 +544,7 @@ bool DflyDrafter::load(const std::string& path, const Geometry& g, std::string& 
         need(std::isfinite(eps) && eps > 0.f, "layer_norm_rms_epsilon must be finite and > 0");
         need(std::isfinite(rope_base) && rope_base > 0.f, "rope.freq_base must be finite and > 0");
         need(kv_layers.size() == 5 && kv_layers == ix_layers, "target_kv_layers must be 5 entries equal to target_index_layers");
-        const std::vector<uint64_t> prod = {25, 29, 33, 37, 41};
+        const std::vector<uint64_t> prod(target_kv_layers.begin(),target_kv_layers.end());
         need(kv_layers == prod, "target_kv_layers differ from [25,29,33,37,41], the only pairing this build supports");
         // the target
         const int n_trunk = (int) g.layers.size() - g.n_mtp_blocks;
@@ -748,7 +752,7 @@ bool DflyDrafter::bind(const DenseResidency& res, KvCache& cache, std::string& e
         err = "dfly bind: the target's token_embd/output are not [n_embd, vocab]";
         return false;
     }
-    if (tw.output_type != 30 && !own::mmvq_supported(tw.output_type)) {
+    if (!tp::head_supported(tw.output_type)) {
         err = "dfly bind: the target's output type " + std::to_string(tw.output_type) + " has no matvec";
         return false;
     }
@@ -788,7 +792,10 @@ bool DflyDrafter::bind(const DenseResidency& res, KvCache& cache, std::string& e
 
     // ---- scratch, one allocation
     const int n = m.n_embd, W = kRows;
-    const int attn_stride = std::max(m.max_tokens, cache.dsa_gather_max_rows);
+    const auto attn_bytes = [&](int rows, bool pq) {
+        return mla_cache_scratch_bytes(m.kv_lora, m.v_head, m.n_head, rows, m.max_tokens,
+                                       cache.dsa_gather_max_rows, m.max_sel, pq);
+    };
     std::vector<std::pair<void**, std::size_t>> plan;
     const auto f4 = [](long long c) { return (std::size_t) c * 4; };
     plan = {
@@ -812,9 +819,7 @@ bool DflyDrafter::bind(const DenseResidency& res, KvCache& cache, std::string& e
         {&m.proj_sc, mla_project_scratch_bytes(n, m.q_lora, m.kv_lora, m.qk, m.n_rot, m.n_head, W)},
         {&m.abs_sc, mla_absorb_scratch_bytes(m.nope, W, m.n_head)},
         {(void**) &m.absorbed, f4((long long) W * m.kv_lora * m.n_head)},
-        {&m.att_sc, std::max(mla_attention_scratch_bytes(m.kv_lora, m.v_head, m.n_head, 1, attn_stride, m.max_sel),
-                             mla_attention_scratch_bytes(m.kv_lora, m.v_head, m.n_head, W, attn_stride, m.max_sel,
-                                                         /*per_query=*/true))},
+        {&m.att_sc, std::max(attn_bytes(1, false), attn_bytes(W, true))},
         {(void**) &m.kqv, f4((long long) W * m.v_head * m.n_head)},
         {&m.out_sc, mla_output_scratch_bytes(n, m.v_head * m.n_head, W)},
         {(void**) &m.gate, f4((long long) W * m.n_ff)}, {(void**) &m.up, f4((long long) W * m.n_ff)},
@@ -827,9 +832,18 @@ bool DflyDrafter::bind(const DenseResidency& res, KvCache& cache, std::string& e
         {(void**) &m.lc_logits, f4(m.v21 ? m.vocab : 0)}, {(void**) &m.conf, f4(DflyDrafter::kMaxK)},
     };
 #ifdef STRATA_HY41_SM86_MOE
+    const char* gather=std::getenv("STRATA_HY41_DFLY_LOCAL_KV");
+    if (!gather) gather=std::getenv("SHUNTMOD_HY41_DFLY_LOCAL_KV");
+    if ((!gather || std::atoi(gather)) && m.pq_ok && cache.q8 && !cache.dsa_recent_slots &&
+        m.kv_lora==512 && m.n_rot==64 &&
+        std::any_of(cache.peer_owner.begin(),cache.peer_owner.end(),[](auto g) { return g!=0; })) {
+        plan.emplace_back(&m.window_lat,size_t(m.max_sel)*544);
+        plan.emplace_back(&m.window_rope,size_t(m.max_sel)*128);
+        std::fprintf(stderr,"HY41_DFLY_LOCAL_KV rows=%d\n",m.max_sel);
+    }
     const char* fast = std::getenv("STRATA_HY41_DFLY_FAST_HEAD");
     const char* audit = std::getenv("STRATA_HY41_DFLY_FAST_HEAD_AUDIT");
-    if (m.v21 && n == sm86::head::D && m.vocab == sm86::head::V && fast && std::atoi(fast))
+    if (m.v21 && (tw.output_type == 30 || own::mmvq_supported(tw.output_type)) && n == sm86::head::D && m.vocab == sm86::head::V && fast && std::atoi(fast))
         m.head.reserve(plan, tw.output_type, W, audit && std::atoi(audit));
     auto build_start = std::chrono::steady_clock::time_point{};
 #endif
@@ -1078,6 +1092,7 @@ DflyResult DflyDrafter::Impl::run(int32_t anchor, int a, const DflyContext& ctx,
     if (graph && !pq_ok) throw std::runtime_error("DFly proposal graph needs per-query attention");
     const int selections = ctx.engaged ? ctx.n_sel : 0;
     const bool recent = !ctx.engaged && a + w <= cache->dsa_recent_slots;
+    const bool short_window = window_lat && !ctx.engaged && a+w<=max_sel;
     MlaPerQuery pq{};
     if (pq_ok) {
         pq.n_kv = d_pq;
@@ -1173,7 +1188,8 @@ DflyResult DflyDrafter::Impl::run(int32_t anchor, int a, const DflyContext& ctx,
             // The block's latents go to the target's rows [a, a+w) of this layer: past cache.len, so dead tail
             // that the same-window verify overwrites before anything reads it.
             if (!kv_cache_append_dev(*cache, blk, d_pos, pj.kv_cmpr, pj.k_pe, w, e, s)) throw std::runtime_error(e);
-            if (ctx.engaged)
+            const bool local_window=window_lat && (ctx.engaged || short_window) && cache->peer_owner[blk];
+            if (ctx.engaged && !local_window)
                 sel_rows_k<<<w, kThreads, 0, s>>>(graph ? source_sel + i * max_sel : ctx.sel[i], selections, d_pos, w, d_sel);
             const int width = ctx.engaged ? ctx.n_sel + w : 0;
             KvAttnView kv_view{};
@@ -1182,7 +1198,22 @@ DflyResult DflyDrafter::Impl::run(int32_t anchor, int a, const DflyContext& ctx,
             const int end = graph ? (recent ? std::min(max_tokens, cache->dsa_recent_slots) : max_tokens)
                                   : a + w;
             const int32_t* live_end = graph ? d_pq + w - 1 : nullptr;
-            if (!kv_cache_prepare_attn(*cache, blk, w, end, live_end,
+            if (local_window) {
+#ifdef STRATA_HY41_SM86_MOE
+                // All proposals see the same selected prefix. Move a remote
+                // row once, then mask the appended tail for each query.
+                const int cap=ctx.engaged ? max_tokens : std::min(max_tokens,max_sel);
+                const int* prefix=ctx.engaged ? (graph ? source_sel+i*max_sel : ctx.sel[i]) : nullptr;
+                check(tp::gather_window(kv_ptr[i],pe_ptr[i],544,128,cap,d_pos,w,prefix,selections,
+                                        window_lat,window_rope,d_sel,s),"gather draft window");
+                kv_view.kv_cmpr=window_lat;
+                kv_view.k_pe=window_rope;
+                kv_view.gathered=ctx.engaged;
+                kv_view.sel=ctx.engaged ? d_sel : nullptr;
+                kv_view.n_kv=ctx.engaged ? width : cap;
+                kv_view.kv_stride=max_tokens; // preserve the original split count
+#endif
+            } else if (!kv_cache_prepare_attn(*cache, blk, w, end, live_end,
                                        ctx.engaged ? d_sel : nullptr, width, kv_view, e, s))
                 throw std::runtime_error(e);
             // Every query as a decode step at its position would run it: in one call a stage (MlaPerQuery), the
@@ -1266,15 +1297,25 @@ DflyResult DflyDrafter::Impl::run(int32_t anchor, int a, const DflyContext& ctx,
                 full = head.shadow;
             }
 #endif
-            if (full && tw.output_type == 30) {
+            // The correction is token dependent. Gather complete logits
+            // before adding it, even when the verifier uses a certificate.
+            if (full && tw.shards) {
+                const bool fp = tp::head_float_input(tw.output_type);
+                if (!fp && full == logits) own::quantize_act(hs, h_q8, n, k, s);
+                tw.shards->run(fp ? hs : h_q8, full, k, 0, s);
+            } else if (full && tw.output_type == 30) {
                 // Pad to one column group so BF16 reads the shared weights once.
                 const int cols = k <= 2 ? k : k <= 4 ? 4 : 8;
                 if (cols > k)
                     check(cudaMemsetAsync(hs + k * n, 0, (cols - k) * n * sizeof(float), s), "head padding");
                 own::bf16_gemv_cols(hs, static_cast<const uint16_t*>(tw.output), full, n, vocab, cols, s);
             } else if (full) {
-                if (full == logits) own::quantize_act(hs, h_q8, n, k, s);
-                own::mmvq(tw.output_type, tw.output, h_q8, full, n, vocab, k, s);
+                if (full == logits && !tp::head_float_input(tw.output_type)) own::quantize_act(hs, h_q8, n, k, s);
+                if (own::mmvq_supported(tw.output_type))
+                    own::mmvq(tw.output_type, tw.output, h_q8, full, n, vocab, k, s);
+                else
+                    tp::head_product(tw.output_type, tw.output, tp::head_float_input(tw.output_type) ? hs : h_q8,
+                                     full, n, vocab, k, s);
             }
         }
 
@@ -1327,7 +1368,15 @@ DflyResult DflyDrafter::Impl::run(int32_t anchor, int a, const DflyContext& ctx,
                 own::mmvq(glob[G_C_DOWN].type, glob[G_C_DOWN].p, cff_q8, c_delta, n_corr, n, 1, s);
                 check(cudaMemcpyAsync(h_corr, hj, (std::size_t) n * 4, cudaMemcpyDeviceToDevice, s), "h copy");
                 kernels::add_inplace(h_corr, c_delta, n, s);
-                if (tw.output_type == 30) {
+                if (tw.shards) {
+                    const bool fp=tp::head_float_input(tw.output_type);
+                    if (!fp) own::quantize_act(h_corr,h_q8,n,1,s);
+                    tw.shards->run(fp ? h_corr : h_q8,logits,1,0,s);
+                } else if (!own::mmvq_supported(tw.output_type) && tw.output_type != 30) {
+                    const bool fp = tp::head_float_input(tw.output_type);
+                    if (!fp) own::quantize_act(h_corr, h_q8, n, 1, s);
+                    tp::head_product(tw.output_type, tw.output, fp ? h_corr : h_q8, logits, n, vocab, 1, s);
+                } else if (tw.output_type == 30) {
                     // The shared BF16 head consumes the original F32 activation, as in the target.
                     own::bf16_gemv_cols(h_corr, static_cast<const uint16_t*>(tw.output), logits,
                                                      n, vocab, 1, s);
@@ -1362,7 +1411,7 @@ DflyResult DflyDrafter::Impl::run(int32_t anchor, int a, const DflyContext& ctx,
     if (!graph) {
         enqueue();
     } else {
-        auto& entry = graphs[k][ctx.engaged ? 1 : recent ? 2 : 0][tree_on];
+        auto& entry = graphs[k][ctx.engaged ? 1 : (recent || short_window) ? 2 : 0][tree_on];
         proposal_mode = "replay";
         if (!entry.exec || entry.selections != selections) {
             proposal_mode = "capture_launch";

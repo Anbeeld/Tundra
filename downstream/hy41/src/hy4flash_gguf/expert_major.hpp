@@ -20,7 +20,7 @@ struct ExpertMajor {
     float *state = nullptr, *post = nullptr, *shared = nullptr, *weights = nullptr;
     int32_t *ids = nullptr;
     void *input = nullptr;
-    float *parts = nullptr, *latent = nullptr, *output = nullptr, *next = nullptr;
+    float *parts = nullptr, *latent = nullptr, *output = nullptr;
     void *quant = nullptr;
     int32_t *counts = nullptr, *starts = nullptr, *entries = nullptr, *bounds = nullptr;
     void *xq = nullptr, *hq = nullptr;

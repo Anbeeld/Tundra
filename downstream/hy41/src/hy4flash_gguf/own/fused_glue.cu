@@ -1,3 +1,4 @@
+#include "strata/tp/cvec_tp.hpp"
 // Fused glue kernels for the Hy4-Flash GGUF engine (clean-room MIT).
 // Every kernel preserves 0-ULP bit-exact parity with its unfused sequence:
 //   - rms_norm_quantize_act         == rms_norm_block + quantize_act
@@ -175,33 +176,6 @@ __global__ void hc_reduce_rms_quantize_k(const float* __restrict__ x, const floa
 
 // --------------------------------------------------------------------------- 3. HC Post + Flat RMSNorm + Q8_1
 
-// Exactly 512 threads own one stream. Accumulate the whole projection
-// from the original row, even for rank > 1. No scratch in global memory.
-__device__ __forceinline__ void project(float (&x)[6], Cvec cv, float* partial) {
-    float delta[6] = {};
-    const int i = threadIdx.x;
-    for (int r = 0; r < cv.rank; ++r) {
-        float dot = 0.f, u[6];
-#pragma unroll
-        for (int j = 0; j < 6; ++j) {
-            u[j] = cv.basis[r * 3072 + j * 512 + i];
-            dot = __fmaf_rn(x[j], u[j], dot);
-        }
-#pragma unroll
-        for (int m = 16; m; m >>= 1) dot += __shfl_xor_sync(0xffffffffu, dot, m);
-        if (!(i & 31)) partial[i >> 5] = dot;
-        __syncthreads();
-        dot = (i & 31) < 16 ? partial[i & 31] : 0.f;
-#pragma unroll
-        for (int m = 16; m; m >>= 1) dot += __shfl_xor_sync(0xffffffffu, dot, m);
-        __syncthreads();
-#pragma unroll
-        for (int j = 0; j < 6; ++j) delta[j] = __fmaf_rn(dot, u[j], delta[j]);
-    }
-#pragma unroll
-    for (int j = 0; j < 6; ++j) x[j] = __fmaf_rn(-cv.scale, delta[j], x[j]);
-}
-
 __global__ __launch_bounds__(512) void post_project_k(const float* y, const float* x, const float* post,
                                                        float* dst, Cvec cv) {
     __shared__ float partial[16];
@@ -212,7 +186,7 @@ __global__ __launch_bounds__(512) void post_project_k(const float* y, const floa
         int d = i + 512 * j;
         v[j] = x[h * 3072 + d] + y[(h / 4) * 3072 + d] * post[h];
     }
-    project(v, cv, partial);
+    tp::project_cvec(v, cv, partial);
 #pragma unroll
     for (int j = 0; j < 6; ++j) dst[h * 3072 + i + 512 * j] = v[j];
 }
@@ -247,7 +221,7 @@ __global__ void hc_post_flat_rms_quantize_k(const float* __restrict__ y, const f
                 int d = threadIdx.x + 512 * j;
                 v[j] = rtok[h * 3072 + d] + ytok[d] * s_post[h];
             }
-            project(v, cv, warp_sum);
+            tp::project_cvec(v, cv, warp_sum);
 #pragma unroll
             for (int j = 0; j < 6; ++j) {
                 int c = h * 3072 + threadIdx.x + j * 512;
@@ -305,7 +279,7 @@ __global__ __launch_bounds__(512) void hc_transition_k(
         float* mixes, float* reduced, char* q8, size_t pitch,
         const float* output_norm, const float* shared_expert, Cvec cv) {
     constexpr int D = 3072, N = 4 * D, dots = Mixes / 2;
-    extern __shared__ float buf[];
+    __shared__ float partial[Mixes][256];
     __shared__ float sums[16], part[Mixes][8], gate[4];
     const int t = blockIdx.x, i = threadIdx.x;
     const int row = t * N;
@@ -347,7 +321,7 @@ __global__ __launch_bounds__(512) void hc_transition_k(
             if constexpr (!Project) acc = __fmaf_rn(v, v, acc);
         }
         if constexpr (Project) {
-            project(raw[h], cv, sums);
+            tp::project_cvec(raw[h], cv, sums);
 #pragma unroll
             for (int j = 0; j < 6; ++j) {
                 state[row + h * D + i + 512 * j] = raw[h][j];
@@ -356,29 +330,38 @@ __global__ __launch_bounds__(512) void hc_transition_k(
         }
     }
     const float inv = rms_reduce_inv(acc, N, eps, sums);
+    // Each half-warp consumes the same sixteen adjacent channel pairs
+    // for one half of the gates. Shuffle each normalized value directly
+    // from its owner. Only the finished dot products need shared storage.
+    const int half = (i >> 4) & 1;
+    const int pair = (i >> 5) * 16 + (i & 15);
+    const int src = (i & 15) * 2;
+    float dot[dots] = {};
 #pragma unroll
     for (int h = 0; h < 4; ++h) {
 #pragma unroll
         for (int j = 0; j < 6; ++j) {
-            const int c = i + 512 * j + h * D;
-            norm[row + c] = buf[c] = __fmul_rn(raw[h][j], inv);
-        }
-    }
-    __syncthreads();
-    const int group = i / 256, thread = i % 256;
-    float dot[dots] = {};
-#pragma unroll 4
-    for (int j = thread; j < N / 2; j += 256) {
-        const float2 x = reinterpret_cast<const float2*>(buf)[j];
+            const int c = j * 512 + h * D;
+            const float v = __fmul_rn(raw[h][j], inv);
+            if (norm) norm[row + c + i] = v;
+            const float x = __shfl_sync(0xffffffffu, v, src);
+            const float y1 = __shfl_sync(0xffffffffu, v, src + 1);
 #pragma unroll
-        for (int a = 0; a < dots; ++a) {
-            const float2 w = reinterpret_cast<const float2*>(fn + (group * dots + a) * N)[j];
-            dot[a] += w.x * x.x;
-            dot[a] += w.y * x.y;
+            for (int a = 0; a < dots; ++a) {
+                const float2 w = reinterpret_cast<const float2*>(fn + (half * dots + a) * N + c)[pair];
+                dot[a] += w.x * x;
+                dot[a] += w.y * y1;
+            }
         }
     }
+#pragma unroll
+    for (int a = 0; a < dots; ++a) partial[half * dots + a][pair] = dot[a];
+    __syncthreads();
+    // Restore the original 256-thread order before the first XOR sum.
+    const int group = i / 256, thread = i % 256;
 #pragma unroll
     for (int a = 0; a < dots; ++a) {
+        dot[a] = partial[group * dots + a][thread];
 #pragma unroll
         for (int m = 16; m; m >>= 1) dot[a] += __shfl_xor_sync(0xffffffffu, dot[a], m);
         if (!(i & 31)) part[group * dots + a][thread / 32] = dot[a];
@@ -434,10 +417,8 @@ bool hc_transition(const float* y, const float* residual, float* post, const flo
                    float eps, float gate_eps, float magnitude, float* state, float* norm,
                    float* mixes, float* reduced, void* q8, void* stream,
                    const float* output_norm, const float* shared_expert, Cvec cv) {
-    constexpr size_t bytes = 4 * 3072 * sizeof(float);
     auto kernel = cv.basis ? hc_transition_k<true, 8, true> : y ? hc_transition_k<true> : (post ? hc_transition_k<false> : hc_transition_k<false, 4>);
-    if (!ensure_dynamic_smem(kernel, bytes)) return false;
-    kernel<<<tokens, 512, bytes, static_cast<cudaStream_t>(stream)>>>(
+    kernel<<<tokens, 512, 0, static_cast<cudaStream_t>(stream)>>>(
         y, residual, post, fn, scale, base, weight, eps, gate_eps, magnitude, state,
         norm, mixes, reduced, static_cast<char*>(q8), act_size(3072, 1), output_norm, shared_expert, cv);
     check_launch("hc_transition");

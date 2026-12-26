@@ -197,6 +197,31 @@ bool DenseGemm::init_external(void* stream, void* wscratch, std::int64_t wscratc
     return true;
 }
 
+bool DenseGemm::batched(const void* matrix, bool transpose, int pitch, const void* inputs,
+                        int input_stride, float* outputs, int output_stride, int heads,
+                        int rows, int columns, int inner, float scale, int matrix_stride) {
+    if (!p_->h || !matrix || !inputs || !outputs || rows<=0 || columns<=0 || inner<=0 ||
+        heads<=0 || pitch<(transpose ? inner : columns) ||
+        (matrix_stride && matrix_stride<int64_t(pitch)*(transpose ? columns : inner)) ||
+        input_stride<int64_t(rows)*inner || output_stride<int64_t(rows)*columns) return false;
+    const float zero=0.f;
+    return cublasGemmStridedBatchedEx(p_->h,transpose ? CUBLAS_OP_T : CUBLAS_OP_N,CUBLAS_OP_N,
+        columns,rows,inner,&scale,matrix,CUDA_R_16F,pitch,matrix_stride,inputs,CUDA_R_16F,inner,input_stride,
+        &zero,outputs,CUDA_R_32F,columns,output_stride,heads,CUBLAS_COMPUTE_32F,
+        CUBLAS_GEMM_DEFAULT_TENSOR_OP)==CUBLAS_STATUS_SUCCESS;
+}
+
+bool DenseGemm::expand_heads(const void* matrix, bool transpose, const void* shared, int input_pitch,
+                              void* output, int output_pitch, int heads, int rows, int columns, int inner) {
+    if (!p_->h || !matrix || !shared || !output || heads<=0 || rows<=0 || columns<=0 ||
+        inner<=0 || input_pitch<inner || output_pitch<columns) return false;
+    const float one=1.f,zero=0.f;
+    return cublasGemmStridedBatchedEx(p_->h,transpose ? CUBLAS_OP_T : CUBLAS_OP_N,CUBLAS_OP_N,
+        columns,rows,inner,&one,matrix,CUDA_R_16F,transpose ? inner : columns,int64_t(columns)*inner,
+        shared,CUDA_R_16F,input_pitch,0,&zero,output,CUDA_R_16F,output_pitch,int64_t(rows)*output_pitch,
+        heads,CUBLAS_COMPUTE_32F,CUBLAS_GEMM_DEFAULT_TENSOR_OP)==CUBLAS_STATUS_SUCCESS;
+}
+
 bool DenseGemm::joined(const std::uint16_t* x16, int type, const void* a, int na, const void* b, int nb,
                        float* y, int tokens, int width) {
     Impl& s = *p_;

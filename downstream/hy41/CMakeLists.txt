@@ -1,14 +1,17 @@
 # Keep the direct 42-layer engine separate from the upstream pack runtime.
-add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=shuntmod/hy41>"
-  "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=shuntmod/hy41>")
+if(NOT MSVC)
+  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=shuntmod/hy41>"
+    "$<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=shuntmod/hy41>")
+endif()
 include_directories(BEFORE include "${CMAKE_SOURCE_DIR}/include")
 # Strata's own prompt GEMM for the Hy4 GGUF engine (clean-room; no ggml, no llama.cpp kernels).
 add_library(shuntmod_hy41_own STATIC src/hy4flash_gguf/pgemm/prompt_gemm.cu src/hy4flash_gguf/pgemm/dense_gemm.cu src/hy4flash_gguf/own/rms_norm.cu src/hy4flash_gguf/own/router.cu
     src/hy4flash_gguf/own/decode_mv.cu src/hy4flash_gguf/own/decode_misc.cu
-    src/hy4flash_gguf/own/head_screen.cu src/hy4flash_gguf/own/fused_glue.cu src/hy4flash_gguf/profile.cpp)
+    src/hy4flash_gguf/own/fused_glue.cu src/hy4flash_gguf/profile.cpp)
 target_include_directories(shuntmod_hy41_own PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/hy4flash_gguf ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(shuntmod_hy41_own PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-lineinfo>)
-target_link_libraries(shuntmod_hy41_own PUBLIC CUDA::cudart CUDA::cublas)
+target_include_directories(shuntmod_hy41_own PRIVATE "${CMAKE_SOURCE_DIR}/src")
+target_link_libraries(shuntmod_hy41_own PUBLIC CUDA::cudart CUDA::cublas shuntmod_parallel)
 add_library(shuntmod_hy41_cpu STATIC
     src/hy4flash_gguf/host_memory.cpp src/hy4flash_gguf/cpu/expert_layout.cpp
     src/hy4flash_gguf/cpu/native_expert.cpp src/hy4flash_gguf/cpu/own_rows.cpp src/hy4flash_gguf/cpu/pool.cpp)
@@ -51,7 +54,7 @@ if(STRATA_HY41_SM86_MOE)
   target_compile_definitions(shuntmod_hy41_cpu PRIVATE STRATA_HY41_SM86_MOE=1)
   target_compile_definitions(shuntmod_hy41 PRIVATE STRATA_HY41_SM86_MOE=1)
 endif()
-target_include_directories(shuntmod_hy41 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+target_include_directories(shuntmod_hy41 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
                            PRIVATE ${_strata_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/moe)
 target_link_libraries(shuntmod_hy41 PUBLIC strata_engine PRIVATE shuntmod_hy41_cpu shuntmod_hy41_own strata_warnings
                       ${_strata_gpu_runtime_target})
@@ -68,11 +71,13 @@ foreach(program strata ${_strata_hy4_standalone_target})
   target_compile_definitions(${program} PRIVATE SHUNTMOD_HAVE_HY41=1)
 endforeach()
 if(STRATA_BUILD_TESTS)
-  foreach(test hy41_cvec_test.cu peer_plan_test.cpp dfly_tree_test.cpp engram_provider_test.cpp hy4_256k_swa_dsa_test.cu)
+  foreach(test hy41_cvec_test.cu peer_plan_test.cpp dfly_tree_test.cpp engram_provider_test.cpp hy4_256k_swa_dsa_test.cu
+               hy41_tp_prompt_test.cu hy41_prompt_swa_test.cu session_test.cpp)
     get_filename_component(name "${test}" NAME_WE)
     add_executable(direct_${name} EXCLUDE_FROM_ALL tests/hy4flash_gguf/${test})
     target_include_directories(direct_${name} PRIVATE src/hy4flash_gguf)
     target_compile_options(direct_${name} PRIVATE -UNDEBUG)
-    target_link_libraries(direct_${name} PRIVATE shuntmod_hy41 CUDA::cudart)
+    target_compile_definitions(direct_${name} PRIVATE STRATA_HY41_SM86_MOE=1)
+    target_link_libraries(direct_${name} PRIVATE shuntmod_hy41 shuntmod_hy41_own CUDA::cudart)
   endforeach()
 endif()

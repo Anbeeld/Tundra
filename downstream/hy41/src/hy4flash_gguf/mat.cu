@@ -1,3 +1,4 @@
+#include "peer_prompt.hpp"
 #include "compact.hpp"
 // src/hy4flash_gguf/mat.cu - see include/strata/hy41/mat.hpp.
 #include "strata/hy41/mat.hpp"
@@ -195,7 +196,7 @@ MatCtx* mat_ctx(int chunk_max, std::int64_t widest_row, std::int64_t weight_elem
     // Peer admission reserves all eight images for a complete tile. An
     // earlier 129-row chat can fit one 1024-row image in that memory but
     // cannot hold the rest of the attention/FFN images or a 1024-row map.
-    const auto* ep = std::getenv("STRATA_HY4_FLASH_EP");
+    const auto* ep = peer::rank_env();
     if (slot && ep && std::atoi(ep) > 1 &&
         (slot->chunk_max < chunk_max || slot->widest_row < widest_row))
         slot.reset();

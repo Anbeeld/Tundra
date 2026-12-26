@@ -695,7 +695,6 @@ std::size_t ExpertMajor::layout(void* arena) {
         parts = (float*)take(peer_stage);
         latent = (float*)take(4ull * tokens * dim);
         output = (float*)take(4ull * tile * hidden);
-        next = (float*)take(4ull * tile * hidden * hc);
         quant = take(MMQ::q8_bytes(tile, dim));
         return bytes;
     }
@@ -713,7 +712,6 @@ std::size_t ExpertMajor::layout(void* arena) {
     // Projection and HC scratch are dead during grouped GEMMs; reuse the region.
     const auto mark = bytes;
     output = (float*)take(4ull * tile * hidden);
-    next = (float*)take(4ull * tile * hidden * hc);
     quant = take(MMQ::q8_bytes(tile, dim));
     const auto finish_bytes = bytes;
     bytes = mark;

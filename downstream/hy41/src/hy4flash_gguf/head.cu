@@ -24,7 +24,6 @@
 #include <cuda_runtime.h>
 #endif
 
-#include "sharded_head.cuh"
 
 namespace strata::hy41_flash {
 namespace {
@@ -210,7 +209,7 @@ void output_head(const float* x, const void* hc_fn, int hc_fn_type, const float*
     if (eff_logits_rows > n_tok) throw std::invalid_argument("output_head: too many logit rows");
 
     const bool fuse_head_norm_q8 = !teacher_fp32 && own::fused_glue_enabled() && eff_logits_rows == n_tok &&
-                                   eff_logits_rows > 0 && output_type != 30 && (n_embd % 32) == 0;
+                                   eff_logits_rows > 0 && !tp::head_float_input(output_type) && (n_embd % 32) == 0;
     if (fuse_head_norm_q8) {
         hc_pre_fused_norm_q8(x, hc_fn, hc_scale, hc_base, output_norm, n_embd, hc, n_tok, /*n_out=*/hc,
                              rms_eps, hc_eps, /*magnitude=*/0.f, hc_sc, mixes, pre, /*post=*/nullptr,
@@ -236,7 +235,7 @@ void output_head(const float* x, const void* hc_fn, int hc_fn_type, const float*
     reduced += (std::size_t) (n_tok - eff_logits_rows) * n_embd;
     if (teacher_fp32)
         return teacher_product(output_type, output, reduced, logits, n_embd, vocab, eff_logits_rows, 1, stream);
-    if (output_type != 30 && !fuse_head_norm_q8) own::quantize_act(reduced, q8, n_embd, eff_logits_rows, stream);
+    if (!tp::head_float_input(output_type) && !fuse_head_norm_q8) own::quantize_act(reduced, q8, n_embd, eff_logits_rows, stream);
 
     // The peer projection writes disjoint vocabulary ranges into the full
     // score buffer. A team without that capability falls back to dense MMVQ.
@@ -244,7 +243,7 @@ void output_head(const float* x, const void* hc_fn, int hc_fn_type, const float*
                                     n_embd, vocab, eff_logits_rows, stream))
         return;
     if (tp_head) {
-        tp_head->run(q8, logits, eff_logits_rows, tp_candidates, stream);
+        tp_head->run(tp::head_float_input(output_type) ? reduced : q8, logits, eff_logits_rows, tp_candidates, stream);
         return;
     }
     const bool screened = screen != nullptr && screen->mode != own::HeadScreenMode::Off &&
@@ -258,8 +257,11 @@ void output_head(const float* x, const void* hc_fn, int hc_fn_type, const float*
         if (output_type == 30)
             own::bf16_gemv_cols(reduced, static_cast<const uint16_t*>(output), logits,
                                 n_embd, vocab, eff_logits_rows, stream);
-        else
+        else if (own::mmvq_supported(output_type))
             own::mmvq(output_type, output, q8, logits, n_embd, vocab, eff_logits_rows, stream);
+        else
+            tp::head_product(output_type, output, tp::head_float_input(output_type) ? reduced : q8,
+                             logits, n_embd, vocab, eff_logits_rows, stream);
     }
 
     const auto e = cudaGetLastError();

@@ -3,6 +3,7 @@
 namespace imma {
 constexpr int Rows = 64;
 constexpr int HStride = D + B*8;
+static_assert(HStride==tp_input_bytes);
 using Byte = signed char;
 
 __device__ __forceinline__ void encode(float v, Byte* row, int width, int group) {
@@ -31,6 +32,11 @@ __global__ void encode_input(const float* x, Byte* dst, int width) {
     const unsigned i = blockIdx.x*256 + threadIdx.x;
     const unsigned col = i%unsigned(width);
     encode(x[i],dst+row_offset(i,col),width,col/32);
+}
+
+__global__ void encode_tp_input(const float* x, Byte* dst) {
+    const unsigned i=blockIdx.x*256+threadIdx.x;
+    encode(x[i],dst+size_t(i/D)*HStride,D,(i%D)/32);
 }
 
 struct alignas(16) Plane {
@@ -104,37 +110,92 @@ __device__ __forceinline__ int4 dot(int4 a, int2 b) {
     return v;
 }
 
-template<int T, bool GU>
+// Expand sixteen signed bytes at a time. A Q3_K block occupies 110
+// bytes, so consecutive blocks have only two-byte alignment. Q4_K
+// rows have a 16-byte pitch and one vector holds a half-subblock.
+template<int T>
+__device__ __forceinline__ Codes packed_codes(Ptr row, int k) {
+    static_assert(T==11 || T==12);
+    const Ptr p=row+(k/256)*block_bytes(T);
+    const int j=k/16%16, i=j/2, start=16*(j%2);
+    Codes v{};
+    if constexpr (T==11) {
+        // Aligned rows alternate between aligned and two-byte-offset
+        // blocks. Each pair of adjacent codes shares its middle word.
+        // For a sliced row starting at a halfword retain the scalar reader,
+        // so the first sign never reads before the weight plane.
+        if (reinterpret_cast<uintptr_t>(row)&3) return read16<11>(row,k);
+        const int pad=2*((k/256)&1);
+        const auto* words=reinterpret_cast<const unsigned*>(p-pad);
+        int sc=((p[96+j%8]>>(4*(j/8)))&15) | (((p[104+j%4]>>(2*(j/4)))&3)<<4);
+        v.d=fp(p+108)*(sc-32);
+        #pragma unroll
+        for (int a=0;a<4;++a) {
+            const int l=start/4+a,b=l+8+8*(i/4);
+            const unsigned codes=__funnelshift_r(words[b],words[b+1],pad*8);
+            const unsigned signs=__funnelshift_r(words[l],words[l+1],pad*8);
+            const unsigned lo=(codes>>(2*(i%4)))&0x03030303u;
+            const unsigned neg=(~signs>>i)&0x01010101u;
+            v.q[a]=lo | (neg*252u);
+        }
+    } else {
+        const Ptr s=p+4;
+        int sc=i<4 ? s[i]&63 : (s[i+4]&15)|((s[i-4]>>6)<<4);
+        int mn=i<4 ? s[i+4]&63 : (s[i+4]>>4)|((s[i]>>6)<<4);
+        v.d=fp(p)*sc;
+        v.bias=-fp(p+2)*mn;
+        const Ptr q=p+16+32*(i/2)+start;
+        if (reinterpret_cast<uintptr_t>(q)&15) return read16<12>(row,k);
+        const uint4 z=*reinterpret_cast<const uint4*>(q);
+        const int shift=4*(i%2);
+        v.q[0]=(z.x>>shift)&0x0f0f0f0fu;
+        v.q[1]=(z.y>>shift)&0x0f0f0f0fu;
+        v.q[2]=(z.z>>shift)&0x0f0f0f0fu;
+        v.q[3]=(z.w>>shift)&0x0f0f0f0fu;
+    }
+    return v;
+}
+
+template<int T, bool GU, bool TP=false>
 __global__ __launch_bounds__(256,2) void project8(ExpertGroup w, const Tile* tiles, const int* count,
         const int* pairs, const Byte* input, Byte* hidden, float* output, float clamp, bool compact,
         int width = D, int dense_rows = 0, int dense_cols = D) {
     if (count && blockIdx.y >= *count) return;
     const int y = int(blockIdx.y);
-    const Tile tile = tiles ? tiles[y] : Tile{0,y*64,min(64,dense_rows-y*64)};
+    Tile tile = tiles ? tiles[y] : Tile{0,y*64,min(64,dense_rows-y*64)};
     const int t = threadIdx.x, row = t/4, sector = t%4, l = t%32;
     const int r0 = (t/64)*16, c0 = (t/32%2)*32;
     const int base = blockIdx.x*(GU ? 32 : 64);
+    if constexpr (TP) {
+        if (width < 0) {
+            width = (tile.slot & 7)*256;
+            tile.slot >>= 3;
+        }
+        if (GU && base >= width) return;
+        if (GU) width = D;
+    }
     int p = tile.start + (row < tile.count ? row : 0);
     if (tiles && (GU || !compact)) p = pairs[p];
     if (GU) p /= K;
-    const Byte* src = input + size_t(p)*(GU || !tiles ? 2*width : HStride);
+    const Byte* src = input + size_t(p)*(!TP && (GU || !tiles) ? 2*width : HStride);
     Ptr a = GU ? (row<32 ? Ptr(w.gate)+tile.slot*w.gate_stride : Ptr(w.up)+tile.slot*w.up_stride)
                : Ptr(w.down)+tile.slot*w.down_stride;
     a += size_t(base+(GU ? row%32 : row))*(width/256)*(T==8 ? 272 : block_bytes(T));
     __shared__ Storage buf;
     float acc[4][4] = {};
-    issue(buf.s.stage[0],src,width,0);
+    issue(buf.s.stage[0],src,TP ? D : width,0);
     #pragma unroll 1
     for (int k=0; k<width; k+=64) {
         int stage = k/64%2;
-        if (k+64<width) issue(buf.s.stage[stage^1],src,width,k+64);
+        if (k+64<width) issue(buf.s.stage[stage^1],src,TP ? D : width,k+64);
         Codes code{};
         if constexpr (T==8) {
             Ptr q = a + (k/32+sector/2)*34;
             code.d = fp(q);
             #pragma unroll
             for (int j=0;j<4;j++) code.q[j] = u32(q+2+16*(sector%2)+4*j);
-        } else code = read16<T>(a,k+sector*16);
+        } else if constexpr (TP && (T==11 || T==12)) code=packed_codes<T>(a,k+sector*16);
+        else code = read16<T>(a,k+sector*16);
         *buf.s.a.at(row,sector) = make_int4(code.q[0],code.q[1],code.q[2],code.q[3]);
         buf.s.d[sector][row] = code.d;
         if constexpr (T==12 || T==13)
@@ -179,17 +240,23 @@ __global__ __launch_bounds__(256,2) void project8(ExpertGroup w, const Tile* til
     #pragma unroll
     for (int n=0;n<4;n++) {
         #pragma unroll
-        for (int i=0;i<4;i++)
-            buf.result[c0+8*n+2*(l%4)+i%2][r0+l/4+8*(i/2)] = acc[n][i];
+        for (int i=0;i<4;i++) {
+            // The four lanes writing each result row have consecutive
+            // column pairs. Put each pair on a distinct bank octet.
+            const int col=c0+8*n+2*(l%4)+i%2;
+            const int shift=TP ? (col&6)<<2 : 0;
+            buf.result[col][(r0+l/4+8*(i/2))^shift] = acc[n][i];
+        }
     }
     __syncthreads();
     for (int i=t; i<tile.count*(GU?32:64); i+=256) {
         int col = i/(GU?32:64), f = i%(GU?32:64);
         int dst = tile.start+col;
         if (tiles && (!GU || !compact)) dst = pairs[dst];
-        float v = buf.result[col][f];
+        const int at=TP ? f^((col&6)<<2) : f;
+        float v = buf.result[col][at];
         if constexpr (GU) {
-            const float h = activate(v,buf.result[col][f+32],clamp);
+            const float h = activate(v,buf.result[col][at+32],clamp);
             encode(h,hidden+size_t(dst)*HStride,D,base/32);
         } else output[size_t(dst)*dense_cols+base+f] = v;
     }

@@ -973,9 +973,40 @@ void fill_dev(const MlaLatentArgs& a, const Chosen& c, bool direct, bool zero_em
     d->scale = a.scale;
 }
 
+// Convert each visible Q8 row once, in the same half precision as
+// Loader<2>::commit_half. Keeping the original per-query tile boundaries
+// preserves the order of the online softmax and value accumulations.
+__global__ void stage_window(DevArgs a, __half* image, int mask) {
+    const int last=__ldg(a.q_pos+7);
+    const int first=swa_win_lo(a,__ldg(a.q_pos));
+    const int pos=first+int(blockIdx.x);
+    if (pos>last) return;
+    const int src=pos&a.ring_mask, dst=pos&mask;
+    auto* row=image+size_t(dst)*576;
+    const int t=threadIdx.x;
+    const auto* data=static_cast<const int8_t*>(a.lat)+src*a.lat_stride;
+    const __half scale=static_cast<const __half*>(a.scales)[src*a.scale_stride+t/16];
+    const __half2 q=__floats2half2_rn(float(data[t*2]),float(data[t*2+1]));
+    reinterpret_cast<__half2*>(row)[t]=__hmul2(q,__half2half2(scale));
+    if (t<64) row[512+t]=static_cast<const __half*>(a.pe)[src*a.pe_stride+t];
+}
+
 cudaError_t launch_main(const MlaLatentArgs& a, const Chosen& c, bool direct, bool zero_empty, float* part, float* pmd, cudaStream_t st) {
     DevArgs d;
     fill_dev(a, c, direct, zero_empty, part, pmd, &d);
+    if (a.window_image && c.variant==kVarTcFast && a.type==MlaCacheType::kQ8_0 &&
+        a.n_tok==8 && a.q_pos && a.kv_pos_linear && !a.sel && !a.sel_mask && !a.page_table &&
+        !a.tree_mask && a.window>0 && a.window<=1017 && a.ring_mask>=a.window+6 &&
+        a.R==512 && a.P==64 && a.pe && a.window_bytes>=1024*576*sizeof(__half)) {
+        auto* image=static_cast<__half*>(a.window_image);
+        auto err=launch_k(stage_window,dim3(a.window+7),dim3(256),0,st,false,d,image,1023);
+        if (err!=cudaSuccess) return err;
+        d.lat=image; d.pe=image+512;
+        d.lat_stride=d.pe_stride=576;
+        d.ring_mask=1023;
+        return launch_tc(d,MlaCacheType::kF16,false,c.rm==32,
+                         dim3(a.n_tok,ceil_div(a.n_head,c.rm),c.n_split),st,a.use_pdl);
+    }
     if (c.variant == kVarTcFast || c.variant == kVarTcSplit) return launch_tc(d, a.type, c.variant == kVarTcSplit, c.rm == 32, dim3(a.n_tok, ceil_div(a.n_head, c.rm), c.n_split), st, a.use_pdl);
     if (c.variant == kVarWmma) {
         set_smem(mla_wmma_kernel, mw_smem_bytes());
@@ -1020,6 +1051,10 @@ void prepare_kernels(const Chosen& c, const MlaLatentArgs& a) {
         if (ct == 0) prep_tc<0, true, 1>(); else if (ct == 1) prep_tc<1, true, 1>(); else prep_tc<2, true, 1>();
     }
     if (c.variant == kVarTcFast) {
+        if (a.window_image && a.type==MlaCacheType::kQ8_0) {
+            if (c.rm==32) prep_tc<1,false,2>();
+            else prep_tc<1,false,1>();
+        }
         if (c.rm == 32) { if (ct == 0) prep_tc<0, false, 2>(); else if (ct == 1) prep_tc<1, false, 2>(); else prep_tc<2, false, 2>(); }
         else { if (ct == 0) prep_tc<0, false, 1>(); else if (ct == 1) prep_tc<1, false, 1>(); else prep_tc<2, false, 1>(); }
     }

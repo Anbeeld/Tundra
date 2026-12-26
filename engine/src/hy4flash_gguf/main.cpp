@@ -1,5 +1,9 @@
 // Standalone CLI entry point for strata-hy4 (Hy4.1-Flash unified NVIDIA CUDA + CPU GGUF engine).
 #include "strata/hy4flash_gguf/engine.hpp"
+#ifdef SHUNTMOD_HAVE_MODULAR_HY41
+#include "shuntmod/core/adapter_registry.hpp"
+SHUNTMOD_USE_ADAPTER(hy41)
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -15,7 +19,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
-            std::printf("usage: strata-hy4 --native MODEL.gguf [--pack PACK_DIR | --hy41-direct] [--cvec FILE --cvec-scale N --cvec-layers FIRST:LAST] [--context N] [--expert-vram GIB] [--vision-shard MMPROJ.gguf] [--vision-mode cpu|gpu] [--draft dfly2.1 --draft-model DFLY.gguf] [--serve]\n");
+            std::printf("usage: strata-hy4 --native MODEL.gguf [--pack PACK_DIR | --hy41-direct [--tp 1|2|4]] [--cvec FILE --cvec-scale N --cvec-layers FIRST:LAST] [--context N] [--expert-vram GIB] [--vision-shard MMPROJ.gguf] [--vision-mode cpu|gpu] [--draft dfly2.1 --draft-model DFLY.gguf] [--serve]\n");
             return 0;
         }
     }

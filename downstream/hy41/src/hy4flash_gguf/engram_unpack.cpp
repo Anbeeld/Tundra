@@ -116,6 +116,15 @@ float engram_bf16_to_f32(uint16_t bits) {
     return f;
 }
 
+void engram_dequant_bf16_row(const uint8_t* src, int n, float* dst) {
+    // Page and hook offsets need not be aligned. Preserve every payload bit.
+    for (int i = 0; i < n; ++i) {
+        uint16_t bits;
+        std::memcpy(&bits, src + 2 * i, sizeof(bits));
+        dst[i] = engram_bf16_to_f32(bits);
+    }
+}
+
 void engram_dequant_f8_e4m3_row(const uint8_t* src, int n, float* dst) {
     const float* values = f8_values().data();
     for (int i = 0; i < n; ++i) dst[i] = values[src[i]];

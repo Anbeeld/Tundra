@@ -1,3 +1,4 @@
+#include "strata/tp/config.hpp"
 #include "strata/hy41/indexer.hpp"
 #include "strata/hy41/tree_rows.cuh"
 #include "peer_team.hpp"
@@ -1079,7 +1080,7 @@ bool fast_indexer_enabled() {
 bool peer::indexer_enabled(int rows) {
     static const bool enabled = [] {
         const auto* flag = std::getenv("STRATA_HY4_FLASH_EP_INDEXER");
-        return flag && std::atoi(flag) && fast_indexer_enabled();
+        return (flag ? std::atoi(flag)!=0 : strata::tp::enabled()) && fast_indexer_enabled();
     }();
     return enabled && rows >= 256;
 }

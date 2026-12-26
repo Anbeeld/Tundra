@@ -1,4 +1,5 @@
 #include "peer_prompt.hpp"
+#include "strata/tp/superblock_prefill.hpp"
 #include "profile.hpp"
 #include "teacher_fp32.hpp"
 #include "pgemm/prompt_gemm.hpp"
@@ -160,9 +161,10 @@ void engram_read_cost(double& secs, long& steps, long& requests, long& recur, lo
 }
 
 namespace {
-__global__ void mark_session_rows(const int32_t* positions, int count, int limit, unsigned* bits) {
-    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < count; i += blockDim.x * gridDim.x) {
-        const int pos = positions[i];
+__global__ void mark_session_rows(const int32_t* positions, int count, int limit, unsigned* bits,
+                                  const int32_t* slots = nullptr, int n_slots = 0) {
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < count + n_slots; i += blockDim.x * gridDim.x) {
+        const int pos = i < count ? positions[i] : slots[i - count];
         if (unsigned(pos) < unsigned(limit)) atomicOr(bits + (pos >> 5), 1u << (pos & 31));
     }
 }
@@ -173,11 +175,13 @@ __global__ void copy_session_rows(const unsigned* bits, int limit,
                                   const uint4* host_lat, const uint4* host_pe,
                                   const uint4* ring_lat, const uint4* ring_pe, int recent,
                                   const uint4* prefix_lat, const uint4* prefix_pe, int prefix,
-                                  int lat, int pe, uint4* dst_lat, uint4* dst_pe) {
+                                  int lat, int pe, uint4* dst_lat, uint4* dst_pe,
+                                  const int32_t* length = nullptr) {
+    if (length) limit = min(limit,*length);
     const int lane = threadIdx.x & 31;
     const int start = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
     for (int p = start; p < limit; p += gridDim.x * blockDim.x / 32) {
-        if (!(bits[p >> 5] & (1u << (p & 31)))) continue;
+        if (bits && !(bits[p >> 5] & (1u << (p & 31)))) continue;
         // Leave the same rollback guard as the decode gather.
         const bool fixed = p < prefix;
         const bool hot = !fixed && p >= limit - recent + 64;
@@ -305,7 +309,7 @@ thread_local LayerMajorCall* g_layer_major=nullptr;
 thread_local const ForwardOptions* g_prompt_plan = nullptr;
 bool ep_pair() {
     static const bool on=[]{
-        const char* v=std::getenv("STRATA_HY4_FLASH_EP");
+        const char* v=peer::rank_env();
         return v && std::atoi(v)==2;
     }();
     return on;
@@ -341,7 +345,7 @@ bool layer_major_state_device(){
 }
 bool prefill_borrow_on() {
     if (g_prompt_plan) return g_prompt_plan->prompt_loan;
-    if (smart::enabled() || ep_pair()) return false;
+    if (smart::enabled() || ep_pair() || strata::tp::enabled()) return false;
     const char* v = std::getenv("STRATA_HY4_FLASH_PREFILL_BORROW");
     return v ? std::atoi(v) != 0 : expert_major_on();
 }
@@ -376,13 +380,16 @@ public:
             const cudaError_t rc = cudaFree(dense_arena_.release());
             std::fprintf(stderr, "HY4_FLASH_DENSE_ARENA free bytes=%zu rc=%d\n", dense_arena_bytes_, (int) rc);
         }
+        for (auto& entry:dense_fallback_) if (entry.second.host) cudaFreeHost(entry.second.host);
         // DenseResidency destroys its Work (and joins the copy/CPU workers) before this mapping.
         for (const auto& range : registered_expert_ranges_)
             (void) cudaHostUnregister(reinterpret_cast<void*>(range.first));
     }
     bool ok() const { return true; } // ModelFile construction either maps all shards or throws.
     bool mapped() const { return true; }
-    size_t peer_weights(int trunk, int rank, int ranks) const { return meta_.peer_weights(trunk, rank, ranks); }
+    size_t peer_weights(int trunk, int rank, int ranks, bool draft = true) const {
+        return meta_.peer_weights(trunk, rank, ranks, draft);
+    }
 
     /// A stable pointer to `bytes` at `file_offset`, or nullptr when there is no mapping or it would run off
     /// the end. Stable is the point: a device copy may read it after this returns.
@@ -511,17 +518,22 @@ public:
             throw DenseArenaError("dense arena injected take failure");
         }
     }
-    bool prepare_dense_arena(const std::vector<std::string>& names, std::string& err) {
+    using Extents=std::unordered_map<std::string,size_t>;
+    bool prepare_dense_arena(const std::vector<std::string>& names, std::string& err,
+                             Extents local={}) {
         if (dense_arena_ready()) return true;
         const auto start = std::chrono::steady_clock::now();
         std::unordered_map<std::string, std::size_t> offsets;
         std::unordered_map<std::string, std::size_t> guards;
-        std::size_t total = 0, payload = 0, guard_total = 0;
+        std::size_t total = 0, payload = 0, guard_total = 0, released=0;
         for (const auto& name : names) {
             if (offsets.find(name) != offsets.end()) continue;
             const TensorInfo* t = info(name);
             if (!t) continue; // Preserve the existing absent-name negative cache.
-            const uint64_t raw = tensor_payload_bytes(*t);
+            const auto full=tensor_payload_bytes(*t);
+            const uint64_t raw=local.count(name) ? local.at(name) : full;
+            if (raw>full) { err="invalid TP dense extent"; return false; }
+            released+=full-raw;
             const std::size_t max = std::numeric_limits<std::size_t>::max();
             if (raw > max || total > max - 255 || payload > max - (std::size_t) raw) {
                 err = "dense arena size overflow"; return false;
@@ -566,7 +578,8 @@ public:
             if (it == offsets.end()) continue;
             // The input list is unique; duplicate names were removed by the caller.
             const TensorInfo* t = info(name);
-            const std::size_t bytes = (std::size_t) tensor_payload_bytes(*t);
+            const size_t bytes=local.count(name) ? local.at(name) : tensor_payload_bytes(*t);
+            if (!bytes) continue;
             const uint64_t file_offset = data_start() + t->offset;
             if (file_offset < data_start()) return fail("dense arena GGUF offset overflow");
             auto* dst = static_cast<uint8_t*>(candidate.p) + it->second;
@@ -601,6 +614,10 @@ public:
         if (fail_stage == 3) return fail("dense arena injected failure before publication");
         // Publish only after every synchronous upload succeeded. No Slot yet contains an arena pointer.
         dense_offsets_.swap(offsets);
+        dense_local_=std::move(local);
+        dense_released_=released;
+        if (released) std::fprintf(stderr,"HY41_TP_PRIMARY cropped=%zu released=%zu\n",
+                                  dense_local_.size(),released);
         dense_arena_bytes_ = total;
         dense_payload_ = payload;
         dense_arena_ = std::move(candidate);
@@ -618,7 +635,45 @@ public:
             }
             return nullptr;
         }
+        if (dense_local_.count(name) && !dense_local_.at(name)) return nullptr;
         return static_cast<uint8_t*>(dense_arena_.p) + it->second;
+    }
+
+    size_t dense_accounted() const { return dense_payload_+dense_released_; }
+    bool cropped(const std::string& name) const { return dense_local_.count(name)!=0; }
+    size_t resident_size(const std::string& name,const TensorInfo& t) const {
+        return cropped(name) ? dense_local_.at(name) : tensor_payload_bytes(t);
+    }
+    const void* host_plane(const std::string& name) const {
+        if (!cropped(name)) return nullptr;
+        const auto& t=*info(name);
+        const auto* src=at(data_start()+t.offset,tensor_payload_bytes(t));
+        if (!src) throw DenseArenaError("missing TP host plane: "+name);
+        return src;
+    }
+    // Irregular batches, pictures and full-row probes can bypass the TP
+    // kernels. Give them a stable full view without reserving a second GPU
+    // matrix. Only create this host image when a full consumer requests it.
+    void expand(const std::string& name,void*& ptr) {
+        if (!cropped(name)) return;
+        auto& fb=dense_fallback_[name];
+        if (!fb.device) {
+            const auto& t=*info(name);
+            const auto bytes=tensor_payload_bytes(t);
+            const auto guard=pgemm::overread_bytes(int(t.type),int64_t(t.shape[0]));
+            const auto* src=host_plane(name);
+            if (cudaHostAlloc(&fb.host,bytes+guard,own::host_alloc_flags(cudaHostAllocMapped))!=cudaSuccess)
+                throw DenseArenaError("cannot map full TP fallback: "+name);
+            if (cudaHostGetDevicePointer(&fb.device,fb.host,0)!=cudaSuccess) {
+                cudaFreeHost(fb.host);
+                fb={};
+                throw DenseArenaError("cannot address full TP fallback: "+name);
+            }
+            std::memcpy(fb.host,src,bytes);
+            if (guard) std::memset(static_cast<char*>(fb.host)+bytes,0,guard);
+            std::fprintf(stderr,"HY41_TP_FULL_VIEW name=%s bytes=%zu\n",name.c_str(),size_t(bytes));
+        }
+        ptr=fb.device;
     }
 
     /// Upload `name`; an empty Buf when it is absent or does not fit.
@@ -666,7 +721,10 @@ private:
     int dense_take_count_ = 0;
     Buf dense_arena_;
     std::size_t dense_arena_bytes_ = 0, dense_payload_ = 0;
-    std::unordered_map<std::string, std::size_t> dense_offsets_;
+    struct FullPlane { void *host{}, *device{}; };
+    std::unordered_map<std::string,FullPlane> dense_fallback_;
+    size_t dense_released_=0;
+    Extents dense_offsets_,dense_local_;
     ModelFile meta_;
     std::vector<uint8_t> chunk_;
     std::vector<std::pair<uintptr_t, uintptr_t>> registered_expert_ranges_;
@@ -2483,7 +2541,7 @@ struct ExpertSlices {
     static bool compact_loan() {
         static const bool on = [] {
             const char* v = std::getenv("STRATA_HY4_FLASH_PREFILL_BORROW");
-            return v && std::atoi(v)==2;
+            return v && (std::atoi(v)==2 || std::atoi(v)==3);
         }();
         return on;
     }
@@ -3381,12 +3439,6 @@ struct Scratch {
     }
 };
 
-// Tiered DSA reserves a gather buffer even for short contexts. Use its
-// physical row count for MLA scratch only. Indexer rows use logical KV.
-int attention_stride(int kv_stride, const KvCache* cache) {
-    return cache ? std::max(kv_stride, cache->dsa_gather_max_rows) : kv_stride;
-}
-
 // All attention tiles finish before run_sorted writes the routed FP32
 // results. Keep the layer's tiered KV image at the start of that storage
 // and put short-lived, disjoint attention workspaces in its unused tail.
@@ -3456,7 +3508,7 @@ std::array<std::size_t,Scratch::kCount> prefill_workspace_plan(Gguf& gg, const G
         take(Scratch::kAbsorbSc,mla_absorb_scratch_bytes(qh-rot,nt,h));
         take(Scratch::kAbsorbed,4ull*kr*nt*h);
         const int win=l.attention==Attention::Sliding?g.sliding_window:0;
-        take(Scratch::kAttnSc,mla_attention_scratch_bytes(kr,vh,h,nt,attention_stride(kv_stride, cache),sel,false,win));
+        take(Scratch::kAttnSc,mla_cache_scratch_bytes(kr,vh,h,nt,kv_stride,cache ? cache->dsa_gather_max_rows : 0,sel,false,win));
         take(Scratch::kKqv,4ull*vh*h*nt);take(Scratch::kOutSc,mla_output_scratch_bytes(d,vh*h,nt));
         if(sel>0 && g.idx_kpool>0){
             const int max_nsel=g.idx_top_k+g.idx_kpool;
@@ -3756,7 +3808,7 @@ W take(Gguf& gg, DenseResidency::Slot* r, std::size_t* bytes, const std::string&
             if (const TensorInfo* t = gg.info(name)) {
                 e.type = (int)t->type;
                 for (uint64_t d : t->shape) e.shape.push_back((int64_t)d);
-                if (e.p != nullptr && bytes != nullptr) *bytes += (std::size_t)tensor_payload_bytes(*t);
+                if (e.p != nullptr && bytes != nullptr) *bytes += gg.resident_size(name,*t);
             }
         } else {
             Buf b = gg.upload(name, &e.type, &e.shape);
@@ -3806,9 +3858,11 @@ std::size_t warm_range(const void* p, std::size_t bytes) {
 
 /// Limit prefill width independently of the single-launch matvec limit.
 int prefill_compute_chunk() {
+    if (g_prompt_plan && g_prompt_plan->prompt_tile) return g_prompt_plan->prompt_tile;
     if(g_auto_chunk>0)return g_auto_chunk;
     const char* v = std::getenv("STRATA_HY4_FLASH_PREFILL_CHUNK");
-    const int rows = v && std::atoi(v) > 0 ? std::atoi(v) : ((expert_major_on() || smart::enabled()) ? 2048 : 512);
+    const int fallback = strata::tp::world_size()==4 ? 512 : ((expert_major_on() || smart::enabled()) ? 2048 : 512);
+    const int rows = v && std::atoi(v) > 0 ? std::atoi(v) : fallback;
     return peer::fixed_tiles() ? std::min(rows, peer::canonical_rows(peer::canonical_prompt())) : rows;
 }
 
@@ -3817,16 +3871,78 @@ int prefill_chunk_max() {
     const int chunk=prefill_compute_chunk();
     if(!layer_major_on() || peer::fixed_tiles())return chunk;
     const char* v=std::getenv("STRATA_HY4_FLASH_PREFILL_SUPERCHUNK");
-    const int cap=v?std::atoi(v):(expert_major_on()?32768:8192);
+    const int cap=v?std::atoi(v):(strata::tp::world_size()==4 ? 2048 : (expert_major_on()?32768:8192));
     if (expert_major_on()) return std::min(65536, std::max(chunk, cap));
     return std::max(chunk,cap);
 }
 
+static void open_expert_tier(ExpertSlices&,Gguf&,const Geometry&,const ForwardOptions&);
+
+static size_t smart_reserve(DenseResidency& res,const Geometry& g,const ForwardOptions& opt) {
+    auto& gg=res.file->gg;
+    auto& wk=*res.work;
+    auto& es=wk.slices;
+    // External draft weights are already charged in memGetInfo. Only the
+    // native drafter can require a further allocation for the draft block.
+    size_t reserve=size_t(512)<<20;
+    if (!es.smart_cache && !res.bytes) {
+        const int blocks=int(g.layers.size())-g.n_mtp_blocks;
+        size_t dense=gg.peer_weights(blocks,0,1,!opt.prompt_tile || opt.native_draft);
+        // The grouped prompt can upload the packed trunk after planning but
+        // before the first Slot is bound. Free VRAM already reflects that
+        // allocation. Keep the reserve for any unbound native draft weights.
+        if (opt.prompt_tile && gg.dense_arena_ready())
+            dense-=std::min(dense,gg.dense_accounted());
+        int sparse=0;
+        for (int i=0;i<blocks;++i)
+            sparse+=g.layers[i].attention!=Attention::Sliding;
+        const auto index=wk.idx || !sparse || g.idx_kpool<=0 ? 0 :
+            indexer_cache_bytes(sparse,g.idx_key_dim,g.idx_kpool,
+                                opt.cache->max_tokens,indexer_format_default());
+        // Leave room for transient matmul and verification buffers,
+        // CUDA modules and the decode graphs after the first pass.
+        reserve=dense+index+(size_t(1664)<<20);
+    }
+    return reserve;
+}
+
+static AttentionLoan::Plan smart_plan(Gguf& gg,const Geometry& g,const KvCache& cache,int rows,int tile) {
+    auto plan=prefill_workspace_plan(gg,g,tile,cache.max_tokens,cache.len,
+                                     kGemmT,g.n_experts,true,kGemmT,&cache,true);
+    // Split counts depend on the tile shape. A shorter remainder may need
+    // more attention scratch than the full tile.
+    if (const int tail=rows%tile) {
+        const auto last=prefill_workspace_plan(gg,g,tail,cache.max_tokens,cache.len,
+                                               kGemmT,g.n_experts,true,kGemmT,&cache,true);
+        for (int i=0;i<Scratch::kCount;++i) plan[i]=std::max(plan[i],last[i]);
+    }
+    plan[Scratch::kPos]=std::max(plan[Scratch::kPos],size_t(cache.max_tokens)*4);
+    return plan;
+}
+
+struct SmartPrice {
+    Gguf& gg;
+    const Geometry& g;
+    const KvCache& cache;
+    size_t banks;
+    static size_t bytes(int rows,int tile,void* context) {
+        auto& p=*static_cast<SmartPrice*>(context);
+        const auto& g=p.g;
+        ExpertMajor block{rows,tile,g.hidden_dim,g.hc_mult,g.expert_dim,g.expert_ff,g.n_experts,g.top_k};
+        auto plan=smart_plan(p.gg,g,p.cache,rows,tile);
+        AttentionLoan reuse(block,g,p.cache,plan);
+        size_t total=p.banks+block.layout();
+        for (auto n:plan) total+=(n+255)&~size_t(255);
+        return total;
+    }
+};
+
 int prefill_prompt_chunk(const Geometry& g, ForwardOptions& opt, std::size_t tokens) {
+    opt.prompt_tile = 0;
     opt.prompt_bank_width = 0;
     opt.prompt_loan = false;
     const int ordinary = prefill_chunk_max();
-    const char* ep = std::getenv("STRATA_HY4_FLASH_EP");
+    const char* ep = peer::rank_env();
     const char* automatic = std::getenv("STRATA_HY4_FLASH_PREFILL_AUTO");
 #ifdef STRATA_HY41_SM86_MOE
     const char* major=std::getenv("STRATA_HY4_FLASH_PREFILL_EXPERT_MAJOR");
@@ -3856,6 +3972,26 @@ int prefill_prompt_chunk(const Geometry& g, ForwardOptions& opt, std::size_t tok
         const int max_block=gib>=14 ? 65536 : gib>=8 ? 32768 : gib>=6 ? 16384 : 4096;
         opt.prompt_bank_width=tokens<=512 ? std::min(16,expert_major_width()) : expert_major_width();
         opt.prompt_loan=true;
+        if (borrow_flag && std::atoi(borrow_flag)==3 && opt.dense->file) {
+            auto& es=opt.dense->work->slices;
+            auto& gg=opt.dense->file->gg;
+            if (!es.slot_bytes) open_expert_tier(es,gg,g,opt);
+            opt.prompt_tile=tile;
+            const auto reserve=smart_reserve(*opt.dense,g,opt);
+            const auto available=own::device_budget(own::engine_device(),reserve).usable();
+            const auto budget=es.smart_budget>es.tier_capacity ? es.smart_budget-es.tier_capacity : 0;
+            const auto capacity=bytes ? bytes : std::min(available,budget);
+            SmartPrice price{gg,g,*opt.cache,2*es.prefill_bank_size(opt.prompt_bank_width)};
+            const auto block=tp::SuperblockPrefill::plan(int(tokens),cap ? std::clamp(std::atoi(cap),tile,65536) : 57600,
+                                                        tile,256,capacity,SmartPrice::bytes,&price);
+            if (block.logical_rows) {
+                opt.prompt_tile=block.tile_rows;
+                std::fprintf(stderr,"HY41_SUPERBLOCK rows=%d tile=%d loan=%zu capacity=%zu reserve=%zu\n",
+                             block.logical_rows,block.tile_rows,block.loan_bytes,capacity,reserve);
+                return block.logical_rows;
+            }
+            opt.prompt_tile=0;
+        }
         return cap ? std::clamp(std::atoi(cap),tile,max_block) : std::min(max_block,32768);
     }
 #endif
@@ -4067,17 +4203,7 @@ static bool grouped_phase_transition(DenseResidency& res,const Geometry& g,const
     } else if (phase) {
         auto& gg=res.file->gg;
         auto& lm=*g_layer_major;
-        auto plan=prefill_workspace_plan(gg,g,lm.super.tile,opt.cache->max_tokens,opt.cache->len,
-                                         kGemmT,g.n_experts,true,kGemmT,opt.cache,true);
-        // Split counts depend on the tile shape. For example, a 1792-row
-        // remainder can need more MLA scratch than the preceding 2048 rows.
-        // Both shapes use this loan, including its aliases in deferred parts.
-        if (const int tail=lm.super.tokens%lm.super.tile) {
-            const auto last=prefill_workspace_plan(gg,g,tail,opt.cache->max_tokens,opt.cache->len,
-                                                   kGemmT,g.n_experts,true,kGemmT,opt.cache,true);
-            for (int i=0;i<Scratch::kCount;++i) plan[i]=std::max(plan[i],last[i]);
-        }
-        plan[Scratch::kPos]=std::max(plan[Scratch::kPos],size_t(opt.cache->max_tokens)*4);
+        auto plan=smart_plan(gg,g,*opt.cache,lm.super.tokens,lm.super.tile);
         const AttentionLoan reuse(lm.super,g,*opt.cache,plan);
         const bool compact=es.smart_cache && !wk.team && lm.super.tokens<=512;
         if (compact) compact_scratch(plan);
@@ -4106,23 +4232,13 @@ static bool grouped_phase_transition(DenseResidency& res,const Geometry& g,const
             // The split files have different trunk sizes. Reserve the
             // unmaterialized dense weights and sparse index on this card.
             // An already loaded drafter and the KV ring are in memGetInfo.
-            size_t reserve=size_t(512)<<20;
-            if (!es.smart_cache && !res.bytes) {
-                const int blocks=int(g.layers.size())-g.n_mtp_blocks;
-                const size_t dense=gg.peer_weights(blocks,0,1);
-                int sparse=0;
-                for (int i=0;i<blocks;++i)
-                    sparse+=g.layers[i].attention!=Attention::Sliding;
-                const auto index=wk.idx || !sparse || g.idx_kpool<=0 ? 0 :
-                    indexer_cache_bytes(sparse,g.idx_key_dim,g.idx_kpool,
-                                        opt.cache->max_tokens,indexer_format_default());
-                // Leave room for transient matmul and verification buffers,
-                // CUDA modules and the decode graphs after the first pass.
-                reserve=dense+index+(size_t(1664)<<20);
-            }
+            const auto reserve=smart_reserve(res,g,opt);
             if (!es.prepare_smart(gg,g,err,bytes,reserve)) return false;
             if (base) es.smart_cache->lend_prompt(0,true);
-            else base=static_cast<char*>(es.smart_tier.p)+es.smart_capacity-bytes;
+            else {
+                const tp::SuperblockPrefill loan{lm.super.tokens,lm.super.tile,bytes};
+                base=static_cast<char*>(es.smart_tier.p)+loan.resident_bytes(es.smart_capacity);
+            }
             es.prefill_banks=staged ? static_cast<char*>(es.tier.p) : base+work;
             es.prefill_bank_bytes=bank;
         }
@@ -4476,12 +4592,12 @@ bool prefill_phase_transition(DenseResidency* res,const Geometry& g,const Forwar
 static int dense_arena_policy() {
     static const int mode = [] {
         const char* v = std::getenv("STRATA_HY4_FLASH_DENSE_ARENA");
-        return v ? std::atoi(v) : 0;
+        return v ? std::atoi(v) : (strata::tp::world_size()==4 ? 2 : 0);
     }();
     return mode;
 }
 
-static bool prepare_dense_layers(Gguf& gg, int n_blocks, std::string& err) {
+static bool prepare_dense_layers(Gguf& gg, int n_blocks, std::string& err,const Geometry* compact=nullptr) {
     static const char* const suffixes[] = {
         "attn_gate.weight",
         "attn_k_b.weight",
@@ -4534,7 +4650,43 @@ static bool prepare_dense_layers(Gguf& gg, int n_blocks, std::string& err) {
         for (const char* suffix : suffixes) names.push_back(blk(il) + suffix);
     std::sort(names.begin(), names.end());
     names.erase(std::unique(names.begin(), names.end()), names.end());
-    return gg.prepare_dense_arena(names,err);
+    Gguf::Extents local;
+    if (compact) {
+        const int ranks=tp::world_size();
+        auto prefix=[&](const std::string& name,bool omit=false) {
+            const auto* t=gg.info(name);
+            if (!t || t->shape.empty() || t->shape.back()%ranks ||
+                tensor_payload_bytes(*t)%(ranks*16)) throw DenseArenaError("invalid TP slice: "+name);
+            local.emplace(name,omit ? 0 : tensor_payload_bytes(*t)/ranks);
+        };
+        for (int il=0;il<n_blocks;++il) {
+            const auto b=blk(il);
+            const auto& layer=compact->layers[il];
+            // Position stripes use every QB and KB head on every rank.
+            if (layer.n_heads!=32 || !(peer::attention_mode() & (64|256))) {
+                prefix(b+"attn_q_b.weight");
+                prefix(b+"attn_k_b.weight");
+            }
+            if (!(peer::attention_mode() & 64) || layer.n_heads!=32)
+                prefix(b+"attn_v_b.weight");
+            if (layer.attention!=Attention::Sliding || !(peer::attention_mode() & 128)) continue;
+            const auto* gate=gg.info(b+"attn_gate.weight");
+            const auto* out=gg.info(b+"attn_output.weight");
+            if (gate && out && own::mmvq_supported(int(gate->type)) && own::mmvq_supported(int(out->type))) {
+                prefix(b+"attn_gate.weight");
+                // load_attention packs a separate input-column WO slice for rank zero.
+                prefix(b+"attn_output.weight",true);
+            }
+        }
+        const auto* head=gg.info("output.weight");
+        // The optional DFly shortlist is built and rescored from full rows.
+        // The regular vocabulary projection reads the separate rank images.
+        const char* fast=std::getenv("STRATA_HY41_DFLY_FAST_HEAD");
+        if ((!fast || !std::atoi(fast)) && own::ShardedHead::mode()==1 &&
+            head && tp::head_supported(int(head->type)) &&
+            compact->vocab_size%(4*ranks)==0) prefix("output.weight");
+    }
+    return gg.prepare_dense_arena(names,err,std::move(local));
 }
 
 static void open_expert_tier(ExpertSlices& slices, Gguf& gg, const Geometry& g, const ForwardOptions& opt) {
@@ -4582,7 +4734,7 @@ bool prepare_experts(const std::string& path, const Geometry& g, const ForwardOp
     const char* roles[] = {"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"};
     res.work = new DenseResidency::Work();
     auto& s = res.work->slices;
-    const char* ep = std::getenv("STRATA_HY4_FLASH_EP");
+    const char* ep = peer::rank_env();
     if (ep && *ep && std::strcmp(ep, "0") != 0) {
         if (opt.host_reference) throw std::invalid_argument("EP and the CPU-only reference are exclusive");
         if (std::strcmp(ep, "2") && std::strcmp(ep, "4"))
@@ -4609,16 +4761,27 @@ bool prepare_experts(const std::string& path, const Geometry& g, const ForwardOp
         }
         const int ranks = std::atoi(ep);
         std::array<size_t,4> reserve{};
+        // DFly uses its own weights. Charging the file's unused native
+        // draft block as well shrinks the hot tier or the resident KV plan.
+        const bool include_draft = !strata::tp::enabled() || opt.native_draft;
         for (int r = 0; r < ranks; ++r)
-            reserve[r] = file.peer_weights(blocks,r,ranks);
+            reserve[r] = file.peer_weights(blocks,r,ranks,include_draft);
         if (own::ShardedHead::mode()) {
             const auto* t = file.info("output.weight");
-            if (t && own::mmvq_supported(int(t->type)) && g.vocab_size % (4 * ranks) == 0) {
-                const int rows = own::ShardedHead::mode() == 1 ? own::ShardedHead::kMaxRows : 8;
-                const size_t scores = size_t(g.vocab_size / ranks) * rows * sizeof(float);
-                reserve[0] += scores;
-                for (int r = 1; r < ranks; ++r)
-                    reserve[r] += scores + tensor_payload_bytes(*t) / ranks + own::act_size(g.hidden_dim, rows);
+            if (t && tp::head_supported(int(t->type)) && g.vocab_size % (4 * ranks) == 0) {
+                const int rows = own::ShardedHead::kMaxRows;
+                const int cols = g.vocab_size / ranks;
+                const int type = int(t->type);
+                const size_t scores = size_t(cols) * rows * sizeof(float);
+                const bool cert = own::head_screen_env_mode() != own::HeadScreenMode::Off &&
+                                  (type == 30 || type == 8 || type == 14);
+                // At most one byte per weight plus row norms, eight
+                // histogram and candidate workspaces, and ranked tiles.
+                const size_t screen = cert ? size_t(cols) * (g.hidden_dim + 44) +
+                    8 * (65536ull + own::head_screen_env_cap()) * 4 + (1ull << 18) : 0;
+                for (int r = 0; r < ranks; ++r)
+                    reserve[r] += scores + screen + (1ull << 18) + (r ? tensor_payload_bytes(*t) / ranks +
+                                   tp::head_input_bytes(type, g.hidden_dim) * rows : 0);
             }
         }
         // Dense tensors are uploaded lazily. Account for the prompt's high
@@ -4650,18 +4813,44 @@ bool prepare_experts(const std::string& path, const Geometry& g, const ForwardOp
             // with the other cards' uploads and include both in startup.
             // Join before publishing either the KV plan or the team.
             std::future<bool> upload;
-            if (dense_arena_policy()==2 && std::getenv("STRATA_HY4_FLASH_EP_SLOTS")) {
+            const bool explicit_slots=std::getenv("STRATA_HY4_FLASH_EP_SLOTS")!=nullptr;
+            const bool compact=ranks==4 && strata::tp::enabled() && (peer::attention_mode()&512) &&
+                               !peer::sequence_parallel() && opt.cache->q8;
+            if (dense_arena_policy()==2 && explicit_slots) {
                 upload = std::async(std::launch::async,[&] {
                     if (cudaSetDevice(0)!=cudaSuccess) { err="EP dense upload device"; return false; }
-                    return prepare_dense_layers(file,blocks,err);
+                    return prepare_dense_layers(file,blocks,err,compact ? &g : nullptr);
                 });
+            } else if (dense_arena_policy()==2 && compact) {
+                // Fit against the actual local arena. Counting peer slices
+                // again in the estimate can reject an otherwise resident model.
+                if (!prepare_dense_layers(file,blocks,err,&g)) return false;
+                reserve[0]-=std::min(reserve[0],file.dense_accounted());
             }
-            auto team = peer::Team::create(ranks, layers, opt.expert_vram_bytes, reserve, expert_rows, work);
+            auto team = peer::Team::create(ranks, layers, opt.expert_vram_bytes, reserve, expert_rows, work, ct);
+            if (strata::tp::enabled()) {
+                for (int il=0; il<blocks; ++il) {
+                    const bool shared=g.layers[il].expert_ordinal>=0;
+                    const int width=shared ? g.expert_ff : g.dense_ff;
+                    int types[3]{};
+                    const void* planes[3]{};
+                    const char* names[]={"ffn_gate","ffn_up","ffn_down"};
+                    for (int k=0;k<3;++k) {
+                        const auto* t=file.info(blk(il)+names[k]+(shared?"_shexp.weight":".weight"));
+                        if (!t || t->shape.size()!=2 || t->shape[0]!=uint64_t(k==2?width:3072) ||
+                            t->shape[1]!=uint64_t(k==2?3072:width))
+                            throw std::invalid_argument("malformed tensor-parallel FFN");
+                        types[k]=int(t->type);
+                        planes[k]=file.at(file.data_start()+t->offset,tensor_payload_bytes(*t));
+                    }
+                    team->load_ffn(il,width,types,planes);
+                }
+            }
             if (peer::sequence_parallel()) team->limit_projection(elems);
             const auto stats = team->finish();
             if (upload.valid()) {
                 if (!upload.get()) return false;
-                reserve[0] -= std::min(reserve[0],file.dense_payload());
+                reserve[0] -= std::min(reserve[0],file.dense_accounted());
                 std::fprintf(stderr,"HY4_FLASH_EP_DENSE loaded=%zu reserve=%zu\n",
                              file.dense_payload(),reserve[0]);
             }
@@ -4681,6 +4870,50 @@ bool prepare_experts(const std::string& path, const Geometry& g, const ForwardOp
             const size_t draft_bytes = draft_graph && std::atoi(draft_graph) ? 1ull<<30 : 0;
             std::fprintf(stderr,"HY4_FLASH_EP_RESERVE prompt=%zu draft=%zu\n",super_bytes,draft_bytes);
             if (!peer::plan_cache(*opt.cache,work+super_bytes+draft_bytes,reserve[0],err)) return false;
+            if (!opt.cache->peer_owner.empty()) {
+                const auto& c=*opt.cache;
+                const auto width=kv_cache_lat_row_bytes(c.kv_lora,kKvQ8)+kv_cache_pe_row_bytes(c.n_rot,kKvQ8);
+                auto& wk=*res.work;
+                wk.peer_dsa_bytes=width*c.max_tokens+(size_t(c.max_tokens)+31)/32*sizeof(unsigned);
+                wk.peer_dsa=Buf(wk.peer_dsa_bytes);
+                if (!wk.peer_dsa.p) { err="TP DSA staging allocation failed"; return false; }
+            }
+            if (strata::tp::enabled() && !peer::sequence_parallel() && opt.cache->q8 &&
+                size_t(stats.slots) == layers.size()*512) {
+                std::vector<peer::AttentionWeights> weights;
+                for (int il=0; il<blocks; ++il) {
+                    peer::AttentionWeights layer{};
+                    layer.block=il;
+                    layer.position_shard=(peer::attention_mode() & (64|256)) && g.layers[il].n_heads==32;
+                    const char* names[]={"attn_q_b.weight","attn_k_b.weight",
+                                         "attn_v_b.weight","attn_output.weight"};
+                    for (int k=0;k<4;++k) {
+                        const auto* t=file.info(blk(il)+names[k]);
+                        if (!t || t->shape.empty() || t->shape.back()%ranks ||
+                            t->shape.back() != uint64_t(k==3 ? g.hidden_dim :
+                                g.layers[il].n_heads*(k==0 ? g.qk_head_dim : 1)))
+                            throw std::invalid_argument("malformed tensor-parallel attention plane");
+                        layer.bytes[k]=tensor_payload_bytes(*t);
+                        layer.plane[k]=static_cast<const uint8_t*>(
+                            file.at(file.data_start()+t->offset,layer.bytes[k]));
+                    }
+                    if ((peer::attention_mode() & 128) && g.layers[il].attention == Attention::Sliding) {
+                        const auto* gate=file.info(blk(il)+"attn_gate.weight");
+                        const auto* out=file.info(blk(il)+"attn_output.weight");
+                        if (gate && out && own::mmvq_supported(int(gate->type)) &&
+                            own::mmvq_supported(int(out->type))) {
+                            layer.width=g.layers[il].n_heads*g.v_head_dim;
+                            layer.gate_type=int(gate->type);
+                            layer.out_type=int(out->type);
+                            layer.gate_bytes=tensor_payload_bytes(*gate);
+                            layer.gate=static_cast<const uint8_t*>(
+                                file.at(file.data_start()+gate->offset,layer.gate_bytes));
+                        }
+                    }
+                    weights.push_back(layer);
+                }
+                team->load_attention(weights);
+            }
             res.peer_ranks = ranks;
             res.peer_full = size_t(stats.slots) == layers.size()*512;
             res.work->team = std::move(team);
@@ -4689,6 +4922,10 @@ bool prepare_experts(const std::string& path, const Geometry& g, const ForwardOp
         } catch (const peer::MeshUnavailable& e) {
             // Never continue after a runtime fault in a poisoned CUDA context.
             // Only a clean capability/data mismatch can use the ordinary tier.
+            if (strata::tp::enabled()) {
+                err = std::string("requested tensor parallel mesh unavailable: ") + e.what();
+                return false;
+            }
             std::fprintf(stderr, "HY4_FLASH_EP_FALLBACK ranks=1 reason=%s\n", e.what());
         }
     }
@@ -4917,7 +5154,10 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
     if (expert_major_on() && auto_chunk_on()) {
         err="expert-major requires a fixed attention tile, not PREFILL_CHUNK=auto";return false;
     }
-    if (!g_layer_major && g_prompt_plan && smart::enabled() && opt.want_logits &&
+    // A priced superblock includes its tail. Running another layer sweep for
+    // just 256 rows reloads most cold experts a second time. Restore only
+    // displaced cache slots at the phase boundary instead.
+    if (!opt.prompt_tile && !g_layer_major && g_prompt_plan && smart::enabled() && opt.want_logits &&
         opt.logits_last_only && !opt.prompt_rows && tokens.size()>=16384) {
         // Return most of the workspace while there is still a full pass
         // through the trunk to hide its refill. Only the tail owns DFly's
@@ -5312,14 +5552,19 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
     }
     // A partially resident peer tier needs a host join at every MoE layer.
     // Stop those graphs at attention and execute the live split every pass.
+    const bool resident_tp = wk.team && res && res->peer_full && strata::tp::enabled();
     const bool peer_verify = wk.team && res &&
-                             std::getenv("STRATA_HY4_FLASH_DFLY_GRAPH") != nullptr;
+                             (resident_tp || std::getenv("STRATA_HY4_FLASH_DFLY_GRAPH") != nullptr);
     const bool verify_prepare = (!wk.team || peer_verify) && !observe_routes && dfly_graph_option && graphs_enabled() && opt.exact_columns &&
         opt.dfly != nullptr && opt.dfly->mode == DflyCapture::Mode::verify_window && nt >= 1 && nt <= DflyDrafter::kMaxK + 1 && nt <= opt.dfly->capacity_rows &&
         res != nullptr && opt.cache != nullptr && kv_format(*opt.cache) != kKvF32 && !g_layer_major &&
         !opt.on_block && !opt.on_attn && !opt.on_routing && !opt.teacher_state && !pt && !opt.poison_scratch;
+    // A single ordinary token uses device positions just like a verifier
+    // column. Reuse the resident TP streams and immutable shard maps. Keep
+    // tree windows on their own graph family with separate carry metadata.
+    const bool resident_token = resident_tp && nt==1 && !opt.dfly && !opt.ragged && !opt.speculative;
     const bool persistent_prepare = !opt.isolated_slot && persistent_graph_enabled() && graphs_enabled() &&
-        !wk.team && !observe_routes && wk.slices.complete && (!opt.dfly || verify_prepare) &&
+        (resident_token || (!wk.team && wk.slices.complete)) && !observe_routes && (!opt.dfly || verify_prepare) &&
         nt >= 1 && nt <= DenseResidency::Work::kPersistentMaxM &&
         res != nullptr && opt.cache != nullptr && kv_format(*opt.cache) != kKvF32 && !g_layer_major &&
         !opt.picture && (opt.dfly == nullptr || opt.dfly->mode == DflyCapture::Mode::verify_window) &&
@@ -5769,11 +6014,18 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         lm.state=lm.state_storage.as<float>()+lm.state_offset;
     }
     // ---- the embedding, broadcast into all hc streams
-    S state = sc_pool.get(Scratch::kState, (std::size_t) n_embd * hc * nt * 4);
+    // A device-resident superblock owns a disjoint state slice per tile.
+    // Use that slice as the first ping-pong buffer for the entire layer.
+    const bool local_state=g_layer_major && g_layer_major->state_device;
+    S state = local_state ? S{g_layer_major->state} :
+        sc_pool.get(Scratch::kState, (std::size_t) n_embd * hc * nt * 4);
     W te_persistent;
     bool defer_embed_to_graph = false;
     if(g_layer_major && g_layer_major->layer>0){
-        if(cudaMemcpyAsync(state.p,g_layer_major->state,(std::size_t)n_embd*hc*nt*4,g_layer_major->state_device?cudaMemcpyDeviceToDevice:cudaMemcpyHostToDevice,stream)!=cudaSuccess){err="layer-major: state upload failed";return false;}
+        if(!local_state && cudaMemcpyAsync(state.p,g_layer_major->state,(std::size_t)n_embd*hc*nt*4,
+                                          cudaMemcpyHostToDevice,stream)!=cudaSuccess){
+            err="layer-major: state upload failed";return false;
+        }
     } else {
         W te = take(gg, head_slot, budget, "token_embd.weight");
         if (te.p == nullptr) {
@@ -5810,9 +6062,13 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         return false;
     }
     const uint64_t table_base = gg.data_start() + table->offset;
-    const int row_bytes = table->type == 43 ? g.engram_head_dim : g.engram_head_dim / 32 * 34;
-    if (table->type != 8 && table->type != 43) {
-        err = "forward_prefill: unsupported Engram encoding"; return false;
+    EngramRowFormat format;
+    int row_bytes;
+    switch (table->type) {
+        case 43: format = EngramRowFormat::F8_E4M3; row_bytes = g.engram_head_dim; break;
+        case 30: format = EngramRowFormat::BF16; row_bytes = g.engram_head_dim * 2; break;
+        case 8: format = EngramRowFormat::Q8_0; row_bytes = g.engram_head_dim / 32 * 34; break;
+        default: err = "forward_prefill: unsupported Engram encoding"; return false;
     }
     const int head_dim = g.engram_head_dim, columns = g.engram_heads;
     const uint64_t table_rows = table->shape.size() > 1 ? (uint64_t) table->shape[1] : 0;
@@ -5838,7 +6094,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
                     tf.row_base = 0;
                     tf.n_rows = table_rows;
                     tf.row_bytes = (uint32_t) row_bytes;
-                    tf.format = table->type == 43 ? EngramRowFormat::F8_E4M3 : EngramRowFormat::Q8_0;
+                    tf.format = format;
                     EngramProviderOptions po;
                     po.mode = pm;
                     if (table->type == 43 && opt.engram_scales != nullptr) {
@@ -6013,13 +6269,15 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         }
         const auto t_pf = std::chrono::steady_clock::now();
         std::atomic<bool> failed{false};
-        // One row's 102 bytes -> `head_dim` floats, wherever the bytes came from.
+        // Hook, direct and mapped rows use the same stored encoding.
         const auto dequant_job = [&](std::size_t i, const uint8_t* src) {
             const Job& j = jobs[i];
             float* dst = engram_rows[(std::size_t) j.il].data() +
                 (std::size_t) (j.t * columns + j.c) * head_dim;
-            if (table->type == 43) {
+            if (format == EngramRowFormat::F8_E4M3) {
                 engram_fp8_row(src, head_dim, dst, opt.engram_scales, j.id);
+            } else if (format == EngramRowFormat::BF16) {
+                engram_dequant_bf16_row(src, head_dim, dst);
             } else dequant_q8_0_row(src, head_dim, dst);
         };
 
@@ -6209,7 +6467,14 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         !opt.teacher_state && !pt && !opt.poison_scratch;
     const bool smart_decode=smart_option && window_decode;
     const bool legacy_window=window_decode && !smart_decode;
-    if(smart_decode && !wk.slices.prepare_smart(gg,g,err)) return false;
+    if (smart_decode && !wk.slices.smart_cache) {
+        // A short first turn skips the grouped prefill loan. If that turn
+        // disables drafting, the next one still needs room to bind the
+        // drafter (145 MiB at 256K) and grow verify scratch to eight rows.
+        const char* adaptive=std::getenv("STRATA_HY41_OFFLOAD_K");
+        const size_t reserve=size_t(adaptive && std::atoi(adaptive) && !opt.speculative ? 896 : 512)<<20;
+        if (!wk.slices.prepare_smart(gg,g,err,0,reserve)) return false;
+    } else if (smart_decode && !wk.slices.smart_cache->check(err)) return false;
     if(legacy_window && !wk.slices.prepare_window(gg,nt,g.expert_dim,g.expert_ff,g.swiglu_clamp)) {
         err="window supply initialization failed (requires 32 staging slots per pool)";return false;
     }
@@ -6460,13 +6725,14 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
     peer::Team* tp_team = nullptr;
     if (wk.team && res && head_slot && own::ShardedHead::mode() && !teacher_fp32 &&
         opt.want_logits && logit_rows > 0 &&
-        logit_rows <= (own::ShardedHead::mode() == 1 ? own::ShardedHead::kMaxRows : 8)) {
+        logit_rows <= own::ShardedHead::kMaxRows) {
         W full = take(gg, head_slot, budget, "output.weight");
-        if (full.p && !full.own.p && own::ShardedHead::mode() == 2 &&
+        if (full.p && !full.own.p && own::ShardedHead::mode() == 2 && logit_rows <= 8 &&
             n_embd == 3072 && vocab == 120832 && own::mmvq_supported(full.type))
             tp_team = wk.team.get();
-        else if (full.p && !full.own.p && own::ShardedHead::mode() == 1 &&
-                 wk.sharded_head.prepare(res->peer_ranks, full.p, full.type, n_embd, vocab, stream))
+        else if (full.p && !full.own.p &&
+                 wk.sharded_head.prepare(res->peer_ranks, full.p, full.type, n_embd, vocab, stream,
+                                         gg.host_plane("output.weight")))
             active_tp = &wk.sharded_head;
     }
     // A caller consuming complete logit rows must never see a candidate mask.
@@ -6476,6 +6742,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
     if (!active_tp && !tp_team && screen_greedy && res && opt.want_logits &&
         logit_rows >= 1 && logit_rows <= DenseResidency::Work::kPersistentMaxM) {
         W ow_pre = take(gg, head_slot, budget, "output.weight");
+        gg.expand("output.weight",ow_pre.p);
         if (ow_pre.p != nullptr &&
             (ow_pre.type == own::kTypeBF16 || ow_pre.type == own::kTypeQ8_0 || ow_pre.type == own::kTypeQ6_K)) {
             if (!wk.head_screen.matches(head_screen_mode, ow_pre.type, ow_pre.p, n_embd, vocab)) {
@@ -6523,7 +6790,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
             }
         }
     }
-    const bool persistent_path = persistent_geometry && wk.warm && wk.slices.complete &&
+    const bool persistent_path = persistent_geometry && wk.warm && (wk.slices.complete || resident_token) &&
                                  !async_decode && !window_decode && opt.want_logits &&
                                  (!opt.logits_last_only || nt == 1);
     DenseResidency::Work::VerifyGraph* persistent_entry = nullptr;
@@ -6655,9 +6922,10 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
     const bool segment_replay = segment && std::all_of(verify_entry->attention.begin(), verify_entry->attention.end(),
                                                        [](cudaGraphExec_t layer) { return layer != nullptr; });
     DenseResidency::Work::VerifyGraph* whole_entry = persistent_entry ? persistent_entry : segmented ? nullptr : verify_entry;
-    if (wk.team && (peer::attention_mode() & 16))
-        wk.team->verifier_prefix(verify_path && !tree_mask && !opt.picture && !opt.ragged,
-                                  base_pos,stream);
+    if (wk.team && (strata::tp::enabled() || (peer::attention_mode() & 16)))
+        wk.team->verifier_prefix((verify_path || ((peer::attention_mode() & 64) && nt <= kWindowTokens)) &&
+                                  (!tree_mask || (strata::tp::enabled() && (peer::attention_mode() & 64))) &&
+                                  !opt.picture && !opt.ragged,base_pos,stream);
     const bool verify_replay = whole_entry && whole_entry->exec;
     const bool verify_capturing = whole_entry && whole_entry->warm && !verify_replay;
     const bool token_replay = (token_path && pass_graph != nullptr) || verify_replay;
@@ -6739,7 +7007,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         pending_norm = pending_shared = nullptr;
         if (fn.type == 0 && own::hc_transition(y, next.as<float>(), post.as<float>(), fn.as<float>(),
                 scale.as<float>(), base.as<float>(), weight.as<float>(), nt, rms_eps, hc_eps, magnitude,
-                state.as<float>(), scratch_hc.as<float>(), mixes.as<float>(), reduced.as<float>(), q8, stream,
+                state.as<float>(), nullptr, mixes.as<float>(), reduced.as<float>(), q8, stream,
                 output_norm, shared, pending_cv))
             return true;
         if (output_norm) finish_output(y, shared, output_norm, n_embd, nt, rms_eps, stream);
@@ -6864,7 +7132,8 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
             ix_cn = take(gg, rs, budget, blk(il) + "indexer_compressor_norm.weight");
             ix_ape = take(gg, rs, budget, blk(il) + "indexer_compressor_ape.weight");
         }
-        if (!hcfn.p || !qa.p || !qb.p || !kvm.p || !kb.p || !vb.p || !agate.p || !wo.p || !pan.p) {
+        if (!hcfn.p || !qa.p || !qb.p || !kvm.p || !kb.p || !vb.p || !agate.p ||
+            (!wo.p && !gg.cropped(blk(il)+"attn_output.weight")) || !pan.p) {
             // Include available VRAM when reporting allocation failures.
             std::size_t mfree = 0, mtot = 0;
             strata::hy41_flash::own::mem_info(&mfree, &mtot);
@@ -6982,12 +7251,9 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
 
         S p_sc = sc_pool.get(Scratch::kProjSc,
                              mla_project_scratch_bytes(n_embd, q_lora, kv_lora, qk_head, n_rot, n_head, nt));
-        S a_sc = sc_pool.get(Scratch::kAbsorbSc, mla_absorb_scratch_bytes(nope, nt, n_head));
         const bool grouped_slots = opt.ragged && pq_meta.head_of && !teacher_fp32 &&
             mla_per_query_supported(kv_lora, n_rot, n_head, opt.cache->fp16, kb.type, vb.type);
         const size_t latent_count = size_t(kv_lora) * nt * n_head;
-        S absorbed = sc_pool.get(Scratch::kAbsorbed, latent_count * sizeof(float) * (grouped_slots ? 2 : 1));
-        float* deferred = grouped_slots ? absorbed.as<float>() + latent_count : nullptr;
         // Per-query verification uses each token's decode key count, window floor and
         // attention split to match the single-token reduction order.
         static const bool per_query_env = [] {
@@ -7008,15 +7274,10 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
                                              nt >= 2 && nt <= kGemmT);
         // Sized by the RESERVED context, not by how long the sequence is now: a buffer that grows every
         // token is a buffer that moves, and a captured graph holds the pointer it saw.
-        const int attn_stride = attention_stride(kv_stride, opt.cache);
-        S at_sc = sc_pool.get(Scratch::kAttnSc,
-                              std::max(mla_attention_scratch_bytes(kv_lora, v_head, n_head, nt, attn_stride,
-                                                                   max_sel, false, window),
-                                       pq_merged ? mla_attention_scratch_bytes(kv_lora, v_head, n_head, nt,
-                                                                               attn_stride, max_sel, true, window)
-                                       : per_query ? mla_attention_scratch_bytes(kv_lora, v_head, n_head, 1,
-                                                                                 attn_stride, max_sel, false, window)
-                                                   : (std::size_t) 0));
+        const auto attn_bytes = [&](int rows, bool pq) {
+            return mla_cache_scratch_bytes(kv_lora, v_head, n_head, rows, kv_stride,
+                                          opt.cache ? opt.cache->dsa_gather_max_rows : 0, max_sel, pq, window);
+        };
         S kqv = sc_pool.get(Scratch::kKqv, (std::size_t) v_head * n_head * nt * 4);
         S o_sc = sc_pool.get(Scratch::kOutSc, mla_output_scratch_bytes(n_embd, v_head * n_head, nt));
         // Compute the attention gate concurrently with the exact verification path.
@@ -7064,9 +7325,13 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         };
         static thread_local GateForkStream gate_fs;
         cudaEvent_t gate_join = nullptr;
-        const bool gate_fork = gate_fork_env && opt.exact_columns && nt > 1 && cur_in.q8 != nullptr &&
-                               !mat_gemm_path(cur_in.mc, nt);
+        // A sharded SWA gate consumes the local projection. Forking a
+        // second full gate here would also fault in the host fallback.
+        const bool local_gate = sliding && strata::tp::enabled() && (peer::attention_mode() & 128);
+        const bool gate_fork = gate_fork_env && !local_gate && opt.exact_columns && nt > 1 &&
+                               cur_in.q8 != nullptr && !mat_gemm_path(cur_in.mc, nt);
         if (gate_fork) {
+            gg.expand(blk(il)+"attn_gate.weight",agate.p);
             if (!gate_fs.ensure()) {
                 err = "forward_prefill: the gate fork's stream and events could not be created";
                 return false;
@@ -7092,8 +7357,11 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
                                    1. * n_head * (q_lora * qk_head + nope * kv_lora);
             profile::start("qkv_a_proj", stream, 2. * nt * weights);
         }
-        // Peer staging uses physical positions and cannot convey per-query ancestor masks.
-        const bool peer_geometry = !teacher_fp32 && !opt.ragged && !tree_mask && wk.team && opt.cache &&
+        // A branch uses its logical depth for RoPE and its physical
+        // packet row for KV. Both paths must use the same head layout.
+        const bool tree_heads = strata::tp::enabled() && (peer::attention_mode() & 64) &&
+                                (nt==1 || pq_merged);
+        const bool peer_geometry = !teacher_fp32 && !opt.ragged && (!tree_mask || tree_heads) && wk.team && opt.cache &&
             kv_format(*opt.cache) == kKvQ8 && !opt.picture &&
             (n_head == 32 || n_head == 64) && kv_lora == 512 && n_rot == 64 &&
             qk_head == 256 && nope == 192 && v_head == 256 &&
@@ -7109,12 +7377,37 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
             own::mmvq_supported(qb.type) && wk.team->plan_sequence({il,n_head,nt,kv_stride,
                 window ? opt.cache->swa_ring_cap-1 : 0,window,max_sel,qb.type,kb.type,vb.type,agate.type,wo.type,
                 split_latent ? qa.type : -1, split_latent ? kvm.type : -1});
+        bool local_output = false;
         const bool shard_heads = sequence ||
             (peer_geometry && (peer::attention_mode() & (nt > kWindowTokens ? 1 : 2)));
+        // A sharded pass uses the rank-local query and attention workspaces.
+        // Keep the full-width fallback on demand for images and ragged rows.
+        S a_sc{}, absorbed{}, at_sc{};
+        if (!shard_heads) {
+            a_sc = sc_pool.get(Scratch::kAbsorbSc, mla_absorb_scratch_bytes(nope, nt, n_head));
+            absorbed = sc_pool.get(Scratch::kAbsorbed, latent_count * sizeof(float) * (grouped_slots ? 2 : 1));
+            at_sc = sc_pool.get(Scratch::kAttnSc, std::max(attn_bytes(nt, false),
+                        pq_merged ? attn_bytes(nt, true) : per_query ? attn_bytes(1, false) : std::size_t(0)));
+        }
+        float* deferred = grouped_slots ? absorbed.as<float>() + latent_count : nullptr;
         MlaProjected pj{};
         pj.peer_query = shard_heads && (sequence || (peer::attention_mode() & 4)) && q_lora == 1024 &&
-            (nt <= kGemmT || nt >= 128) && (qb.type == 8 || qb.type == 12 || qb.type == 14) &&
+            (nt <= kGemmT || nt >= 128 || (strata::tp::enabled() && cur_in.f16 &&
+                mat_gemm_path(mc,nt,kSiteQB))) && (qb.type == 8 || qb.type == 12 || qb.type == 14) &&
             own::mmvq_supported(qb.type);
+        // A failed FP16 staging allocation must never send a cropped
+        // matrix into a full projection. Handle known fallback shapes
+        // before projection and fail closed on an unexpected overflow.
+        const bool cropped_query=gg.cropped(blk(il)+"attn_q_b.weight");
+        if (cropped_query) {
+            pj.peer_query &= nt>kGemmT ? cur_in.f16 && mat_gemm_path(mc,nt,kSiteQB) :
+                                        cur_in.q8 && !mat_gemm_path(mc,nt,kSiteQB);
+            if (!pj.peer_query) gg.expand(blk(il)+"attn_q_b.weight",qb.p);
+        }
+        if (!shard_heads) {
+            gg.expand(blk(il)+"attn_k_b.weight",kb.p);
+            gg.expand(blk(il)+"attn_v_b.weight",vb.p);
+        }
         if (profile) profile->project.mark(stream);
         if (sequence && split_latent) {
             // The indexer is the only primary-side residual consumer. The
@@ -7125,7 +7418,8 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
             pj.q_resid_q8 = q8;
             wk.team->project_sequence({il,nt,base_pos,qa.type,kvm.type,cur_in.f16,qa.p,kvm.p,
                 qan.as<float>(),kvn.as<float>(),query_pos,rms_eps,rope_base,opt.cache,pj.q_resid,q8},stream);
-        } else mla_project(reduced.as<float>(), qa.p, qa.type, qan.as<float>(), qb.p, qb.type, kvm.p, kvm.type,
+        } else mla_project(reduced.as<float>(), qa.p, qa.type, qan.as<float>(),
+                    cropped_query && pj.peer_query ? nullptr : qb.p, qb.type, kvm.p, kvm.type,
                     kvn.as<float>(), n_embd, q_lora, kv_lora, qk_head, n_rot, n_head, nt,
                     query_pos, rms_eps, rope_base, p_sc.p, pj, cur_in, stream, opt.picture ? opt.picture->rope : ImageRope{},
                     opt.ragged ? nullptr : opt.cache, il, d_len.as<int32_t>(),
@@ -7330,6 +7624,65 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
                                        attn_d_n_kv,
                                        sel, n_sel, kv_view, err, stream, tree_mask, query_pos))
                 return false;
+            // A nonlocal DSA layer supplies a single shared latent per
+            // position. Materialize it once locally before heads reread it.
+            // Absolute positions keep PQ masks and RoPE indices unchanged.
+            // Position shards append the full committed suffix directly from
+            // its owner. A sparse staging view contains holes: another step
+            // may select a previously omitted row of exactly this prefix.
+            const bool owner_view = shard_heads &&
+                ((nt<=kGemmT && (peer::attention_mode() & 64)) ||
+                 (nt>kWindowTokens && (peer::attention_mode() & 256) && !sequence)) &&
+                !window && kv_view.kv_pos_linear && !kv_view.gathered &&
+                !opt.picture && !opt.ragged;
+            if (wk.team && !owner_view && !opt.cache->peer_owner.empty() && opt.cache->peer_owner[il]) {
+                const auto& c=*opt.cache;
+                const auto lat=kv_cache_lat_row_bytes(kv_lora,keys_format);
+                const auto pe=kv_cache_pe_row_bytes(n_rot,keys_format);
+                auto* dst=wk.peer_dsa.as<char>();
+                auto* rot=dst+c.max_tokens*lat;
+                if (nt<=kWindowTokens+1) {
+                    // The graph's host-side base position is stale on replay.
+                    // Read the live device count for dense spans. Once sparse,
+                    // the device selection is authoritative for all columns.
+                    unsigned* mask=nullptr;
+                    if (sel && n_sel>0) {
+                        mask=reinterpret_cast<unsigned*>(rot+c.max_tokens*pe);
+                        if (cudaMemsetAsync(mask,0,(c.max_tokens+31)/32*sizeof(unsigned),stream)!=cudaSuccess) {
+                            err="TP DSA mark reset failed";
+                            return false;
+                        }
+                        // A selection contains logical positions. For a tree, the
+                        // reader resolves the current depths to physical branch
+                        // slots. Include all appended slots, even siblings whose
+                        // indices are absent from the logical selection.
+                        const int extra = tree_mask ? nt : 0;
+                        mark_session_rows<<<(nt*n_sel+extra+255)/256,256,0,stream>>>(
+                            sel, nt*n_sel, c.max_tokens, mask, d_pos.as<int32_t>(), extra);
+                    }
+                    copy_session_rows<<<std::min(1024,(c.max_tokens+7)/8),256,0,stream>>>(
+                        mask,c.max_tokens,static_cast<const uint4*>(kv_view.kv_cmpr),
+                        static_cast<const uint4*>(kv_view.k_pe),nullptr,nullptr,0,nullptr,nullptr,0,
+                        int(lat/16),int(pe/16),reinterpret_cast<uint4*>(dst),reinterpret_cast<uint4*>(rot),
+                        mask ? nullptr : attn_d_n_kv);
+                    if (cudaPeekAtLastError()!=cudaSuccess) { err="TP DSA staging failed"; return false; }
+                    if (g_layer_major) g_layer_major->peer_dsa_end=0;
+                } else {
+                    const int begin=g_layer_major && g_layer_major->peer_dsa_end==base_pos ? base_pos : 0;
+                    const int end=base_pos+nt;
+                    auto copy=[&](char* to,const void* from,size_t width) {
+                        return cudaMemcpyAsync(to+begin*width,static_cast<const char*>(from)+begin*width,
+                                               (end-begin)*width,cudaMemcpyDefault,stream);
+                    };
+                    if (copy(dst,kv_view.kv_cmpr,lat)!=cudaSuccess || copy(rot,kv_view.k_pe,pe)!=cudaSuccess) {
+                        err="TP DSA prefix DMA failed";
+                        return false;
+                    }
+                    if (g_layer_major) g_layer_major->peer_dsa_end=end;
+                }
+                kv_view.kv_cmpr=dst;
+                kv_view.k_pe=rot;
+            }
             // A large sparse tile would otherwise reread the mapped host
             // backing for every query and every group of heads. The recent
             // ring is a complete linear prefix until its first wrap. After
@@ -7499,22 +7852,27 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         if (shard_heads) {
             // The same layer owns the peer KV scratch until the next layer
             // starts. No offset from a previous request survives this scope.
-            const bool append = g_layer_major && nt > kWindowTokens && !window &&
-                !attn_ring_mask && !attn_sel_is_slots && !pq_merged && attn_n_kv == base_pos + nt;
+            const bool linear_append = !window && !attn_ring_mask && attn_n_kv == base_pos + nt;
+            const bool ring_append = window && attn_ring_mask && attn_kv_pos_linear &&
+                window + nt - 1 <= attn_ring_mask + 1 && !opt.ragged && !tree_mask;
+            const bool append = g_layer_major && !sequence && nt > kWindowTokens &&
+                !attn_sel_is_slots && !pq_merged && (linear_append || ring_append);
             const int resident = append && g_layer_major->peer_head_end == base_pos ? base_pos : 0;
             const peer::AttentionTile tile{il, n_head, nt, pq_merged ? base_pos + nt : attn_n_kv, attn_kv_stride,
                              window, attn_ring_mask, pj.q, pj.q_pe, sinks.as<float>(), kb.p, vb.p,
-                             keys, keys_pe, kb.type, vb.type, d_pos.as<int32_t>(), attn_kv_pos,
+                             keys, keys_pe, kb.type, vb.type, query_pos, attn_kv_pos,
                              attn_d_n_kv, attn_sel, n_sel, max_sel, attn_kv_pos_linear,
                              attn_sel_is_slots, pq_merged ? &pq_meta : nullptr, kqv.as<float>(), resident,
                              pj.peer_query ? qb.p : nullptr, pj.peer_query_f16 ?
                                  static_cast<const void*>(pj.peer_query_f16) : pj.q_resid_q8,
-                             qb.type, rope_base};
+                             qb.type, rope_base, nt > kWindowTokens && !opt.ragged && !tree_mask ? base_pos : -1,
+                             nt>kGemmT ? static_cast<const void*>(cur_in.f16) : cur_in.q8,
+                             gate_join ? nullptr : agate.p,attn_out.as<float>(),&local_output};
             if (sequence) {
                 wk.team->sequence(tile, {cur_in.f16,agate.p,wo.p,agate.type,wo.type,attn_out.as<float>(),
                                           split_latent},stream);
             } else wk.team->attend(tile, stream);
-            if (g_layer_major) g_layer_major->peer_head_end = append ? attn_n_kv : 0;
+            if (g_layer_major) g_layer_major->peer_head_end = append ? base_pos + nt : 0;
         } else if (pq_merged) {
             // Every query's own count comes from pq_meta; n_kv is the largest of them.
             mla_attention(absorbed.as<float>(), pj.q_pe, keys, keys_pe, keys_format, sinks.as<float>(), vb.p,
@@ -7600,12 +7958,16 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         if (profile) profile->out.mark(stream);
         if (profile::active) profile::start("wv_b_wo", stream, 4. * n_embd * n_head * v_head * nt);
         const bool defer_attn_norm = transition && !partial_attn_graph;
-        if (sequence) {
+        if (sequence || local_output) {
             if (!defer_attn_norm)
                 own::rms_norm_weighted_wide(attn_out.as<float>(),pan.as<float>(),nt,n_embd,rms_eps,stream);
-        } else mla_output(kqv.as<float>(), reduced.as<float>(), agate.p, agate.type, wo.p, wo.type, pan.as<float>(), n_embd,
-                   v_head * n_head, nt, rms_eps, attn_out.as<float>(), o_sc.p, stream, cur_in, gate_join,
-                   wk.team.get(), il, defer_attn_norm);
+        } else {
+            gg.expand(blk(il)+"attn_gate.weight",agate.p);
+            gg.expand(blk(il)+"attn_output.weight",wo.p);
+            mla_output(kqv.as<float>(), reduced.as<float>(), agate.p, agate.type, wo.p, wo.type, pan.as<float>(), n_embd,
+                       v_head * n_head, nt, rms_eps, attn_out.as<float>(), o_sc.p, stream, cur_in, gate_join,
+                       wk.team.get(), il, defer_attn_norm);
+        }
         if (profile) profile->out.mark(stream);
         probe("mla_output");
         if (profile::active) {
@@ -7731,7 +8093,9 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         if (pt != nullptr) tick(pt->weights, t_fw);
 
         const auto t_ff = std::chrono::steady_clock::now();
-        const bool stage_next_blk = own::fused_glue_enabled() && !can_capture && !segment && !opt.on_block &&
+        auto* control = opt.hooks ? opt.hooks->control : nullptr;
+        const bool project = control && control->covers(il);
+        const bool stage_next_blk = !project && own::fused_glue_enabled() && !can_capture && !segment && !opt.on_block &&
                                     !opt.teacher_state && (il + 1 < end_layer) &&
                                     g.layers[(std::size_t) (il + 1)].engram_table < 0 &&
                                     hc <= 16 && ((n_embd * hc) % 32) == 0;
@@ -7749,8 +8113,12 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
             }
             // UNCLAMPED: this architecture never reads swiglu_clamp_shexp, so only the routed experts are
             // clamped.
-            dense_ffn(reduced.as<float>(), fg.p, fg.type, fu.p, fu.type, fd.p, fd.type, pfn.as<float>(), n_embd, n_ff,
-                      nt, rms_eps, ffn_out.as<float>(), f_sc.p, stream, f_cur_in);
+            if (!teacher_fp32 && wk.team && wk.team->ffn(il,reduced.as<float>(),f_cur_in.q8,nt,
+                                                        ffn_out.as<float>(),stream))
+                own::rms_norm_weighted_wide(ffn_out.as<float>(),pfn.as<float>(),nt,n_embd,rms_eps,stream);
+            else
+                dense_ffn(reduced.as<float>(), fg.p, fg.type, fu.p, fu.type, fd.p, fd.type, pfn.as<float>(), n_embd, n_ff,
+                          nt, rms_eps, ffn_out.as<float>(), f_sc.p, stream, f_cur_in);
             if (trace_dumper != nullptr) {
                 const uint32_t phase = (base_pos == 0) ? 0u : (nt == 1 ? 1u : 2u);
                 trace_dumper->record_block(il, base_pos, tokens.data(), nt, phase,
@@ -8165,8 +8533,8 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
                             }
                         }
                     }
-                    // Earlier tiles saved post-attention residuals. Finish them in place
-                    // via a separate destination, then let the ordinary tail run HC/head.
+                    // Each output stream reads only its own residual. Update
+                    // the saved rows in place before HC processes the tail.
                     for (int t = 0; t <= at; t += block.tile) {
                         const bool last = t == at;
                         const int rows = last ? nt : block.tile;
@@ -8176,11 +8544,8 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
                             last ? ffn_out.as<float>() : block.output, block.quant, mc, stream);
                         if (last) break;
                         float* prior = block.state + (std::size_t)t * n_embd * hc;
-                        post_block(block.output, prior, block.post + (std::size_t)t * hc, rows, block.next, cv);
-                        if (cudaMemcpyAsync(prior, block.next, 4ull * rows * n_embd * hc,
-                                            cudaMemcpyDeviceToDevice, stream) != cudaSuccess) {
-                            err="expert-major: HC update failed";return false;
-                        }
+                        post_block(block.output, prior, block.post + (std::size_t)t * hc, rows, prior, cv);
+                        if (project) control->apply(il, prior, rows * hc, stream);
                     }
                 }
             }
@@ -8214,6 +8579,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
             hc_pre_staged = true;
         } else {
             post_block(ffn_out.as<float>(), state.as<float>(), post.as<float>(), nt, next.as<float>(), cv);
+            if (project) control->apply(il, next.as<float>(), nt * hc, stream);
             hc_pre_staged = false;
         }
         if (profile::active && !pending_experts) profile::stop(stream);
@@ -8307,6 +8673,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         W hcb = take(gg, head_slot, budget, "output_hc_base.weight");
         W on = take(gg, head_slot, budget, "output_norm.weight");
         W ow = take(gg, head_slot, budget, "output.weight");
+        if (opt.prompt_rows || (!active_tp && logit_rows)) gg.expand("output.weight",ow.p);
         S sc = sc_pool.get(Scratch::kHeadSc, output_head_scratch_bytes(n_embd, hc, vocab, head_rows));
         if (!hfn.p || !ow.p || !sc.p) {
             // Include the failing allocation in the error report.
@@ -8516,6 +8883,14 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
        cudaMemcpyAsync(opt.hidden_out,wk.window_hidden.p,(std::size_t)n_embd*head_rows*4,cudaMemcpyDeviceToDevice,stream)!=cudaSuccess) {
         err="window hidden result copy failed";return false;
     }
+    // An odd number of swaps leaves the result in kNext. Queue that
+    // copy on the compute stream before the ordinary completion fence.
+    if (local_state && state.p!=g_layer_major->state &&
+        cudaMemcpyAsync(g_layer_major->state,state.p,(std::size_t)n_embd*hc*nt*4,
+                        cudaMemcpyDeviceToDevice,stream)!=cudaSuccess) {
+        err="layer-major: device state store failed";
+        return false;
+    }
     if (cudaStreamSynchronize(stream) != cudaSuccess || cudaGetLastError() != cudaSuccess) {
         err = "forward_prefill: the pass did not complete on the device";
         return false;
@@ -8541,13 +8916,9 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
     if(smart_decode && !slices.smart_cache->check(err)){logits_out.clear();return false;}
     if(legacy_window && !slices.drain_window()){err="window supply failed; output not committed";logits_out.clear();return false;}
     window_guard.complete=true;
-    if(g_layer_major){
+    if(g_layer_major && !local_state){
         auto& lm=*g_layer_major;
-        // Copy the FINAL state, not the initial kState pointer: Engram adds one ping-pong swap.
-        if(lm.state_device){
-            if(cudaMemcpyAsync(lm.state,state.p,(std::size_t)n_embd*hc*nt*4,cudaMemcpyDeviceToDevice,stream)!=cudaSuccess ||
-               cudaStreamSynchronize(stream)!=cudaSuccess){err="layer-major: device state store failed";return false;}
-        } else if(cudaMemcpy(lm.state,state.p,(std::size_t)n_embd*hc*nt*4,cudaMemcpyDeviceToHost)!=cudaSuccess){
+        if(cudaMemcpy(lm.state,state.p,(std::size_t)n_embd*hc*nt*4,cudaMemcpyDeviceToHost)!=cudaSuccess){
             err="layer-major: state download failed";return false;}
     }
     if (opt.want_logits) {
@@ -8611,7 +8982,13 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
     // Mark the verification width warm only after a full window completes.
     if(!g_layer_major && opt.speculative && opt.decode_equivalent && nt>1 && base_pos>0)wk.spec_warm_nt=nt;
 
-    const bool returned_loan = allow_borrow && opt.want_logits && wk.borrow_phase==1;
+    // A short follow-up can borrow directly in grouped_phase_transition
+    // without a superblock plan. Its device logits live in prefill_device_logits.
+    // Return the loan before DFly binds scratch, not on the first verify pass.
+    const char* short_loan = smart_option && !g_layer_major && opt.dfly &&
+        opt.dfly->mode == DflyCapture::Mode::prefill_tail ? std::getenv("STRATA_HY4_FLASH_PREFILL_BORROW") : nullptr;
+    const bool short_draft = short_loan && std::atoi(short_loan) == 3;
+    const bool returned_loan = (allow_borrow || short_draft) && opt.want_logits && wk.borrow_phase==1;
     if (smart_option && !g_layer_major && nt>1 && !opt.speculative && !opt.decode_equivalent)
         wk.release_short_prompt=true;
     if(returned_loan){
@@ -8801,6 +9178,7 @@ const void* forward_weight(DenseResidency& dense, const std::string& name, int& 
     if (!dense.file || dense.slots.empty()) throw std::runtime_error("target weights are not initialized");
     W weight = take(dense.file->gg, dense.slots.back(), &dense.bytes, name);
     type = weight.type;
+    dense.file->gg.expand(name,weight.p);
     return weight.p;
 }
 void forward_exchange_indexer(DenseResidency& dense, std::unique_ptr<IndexerCache>& slot) {
@@ -8913,6 +9291,12 @@ bool dfly_target_weights(const DenseResidency& res, DflyTargetWeights& out, std:
     out.output = o->second.p;
     out.output_type = o->second.type;
     out.output_shape = o->second.shape;
+    if (res.work->sharded_head.ready()) out.shards = &res.work->sharded_head;
+    else if (res.file && res.file->gg.cropped("output.weight")) {
+        void* full=o->second.p;
+        res.file->gg.expand("output.weight",full);
+        out.output=full;
+    }
     return true;
 }
 

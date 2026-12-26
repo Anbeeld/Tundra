@@ -1,15 +1,24 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <cstdlib>
+#include "strata/tp/config.hpp"
 #include <initializer_list>
 
 namespace strata::hy41_flash::peer {
+
+inline const char* rank_env() {
+    switch (strata::tp::world_size()) {
+        case 2: return "2";
+        case 4: return "4";
+        default: return std::getenv("STRATA_HY4_FLASH_EP");
+    }
+}
 
 // The end of a generated turn does not have the same arithmetic as a prompt.
 // A common prefix is reusable only through a complete, identically shaped tile.
 inline int canonical_prompt() {
     static const int enabled = [] {
-        const char* ranks = std::getenv("STRATA_HY4_FLASH_EP");
+        const char* ranks = rank_env();
         const char* flag = std::getenv("STRATA_HY4_FLASH_EP_CANONICAL");
         if (!ranks || std::atoi(ranks) <= 1 || !flag) return 0;
         const int mode = std::atoi(flag);

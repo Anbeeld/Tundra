@@ -299,9 +299,9 @@ struct Engine {
     unsigned depth=2;
     cudaEvent_t ready[2*max_fills]={};
     size_t stage_stride=0;
-    // Single producer. Keep up to two candidates private until the last
+    // Single producer. Keep at most depth candidates private until the last
     // routed layer, and count queued and in-flight fills together.
-    Move deferred[2];
+    Move deferred[2*max_fills];
     unsigned pending=0;
     std::atomic<unsigned> outstanding{0};
 
@@ -622,7 +622,8 @@ struct SmartExpertCache::Impl {
             const double target=double(total)*double(bytes)/(double(bytes)+cfg.peer_bytes);
             while (split<count-1 && a+src[split].fmt.bytes*.5<target) a+=src[split++].fmt.bytes;
         }
-        const int local_slots=int(std::min<size_t>(experts,bytes/a));
+        const int cap=env_int("STRATA_HY4_FLASH_SMART_SLOTS",experts,experts);
+        const int local_slots=int(std::min<size_t>(cap,bytes/a));
         const int remote_slots=split==count?0:int(std::min<size_t>(experts,cfg.peer_bytes/(total-a)));
         if (local_slots<2 || (cfg.peer>=0 && remote_slots<2))
             throw std::runtime_error("smart cache needs at least two physical slots per layer");
@@ -648,6 +649,13 @@ struct SmartExpertCache::Impl {
         cuda_ok(cudaHostAlloc(&host,sizeof(Mail),cudaHostAllocMapped|cudaHostAllocPortable));
         std::memset(host,0,sizeof(Mail));
         cuda_ok(cudaMalloc(&map,max_blocks*experts*sizeof(Slot)));
+        // Reactive moves used to be capped at two even when the caller
+        // requested more. Keep the spare-slot handshake and bound the queue
+        // by the same event and staging limits as the lookahead path.
+        if (!lookahead && cfg.canonical && !cfg.freeze && cfg.peer<0 && cfg.moves>2) {
+            const int depth=env_int("STRATA_HY4_FLASH_SMART_REACTIVE_DEPTH",2,2*max_fills);
+            primary.depth=std::clamp(depth,2,std::min(2*max_fills,cfg.moves));
+        }
         if (fill_width>1) {
             primary.depth=2*fill_width;
             cuda_ok(cudaHostAlloc(&batch,max_blocks*sizeof(BatchNote),cudaHostAllocMapped|cudaHostAllocPortable));
@@ -874,7 +882,7 @@ struct SmartExpertCache::Impl {
             }
             auto& owner=l.peer?peer:primary;
             // Rotate reactive admissions over layers.
-            const int quota=std::min(count,cfg.canonical ? std::min(2,cfg.moves) : cfg.moves*nt);
+            const int quota=std::min(count,cfg.canonical ? std::min(lookahead ? 2 : int(owner.depth),cfg.moves) : cfg.moves*nt);
             const bool admit=!cfg.freeze && (l.ordinal+round*quota)%count < unsigned(quota)
                              && (!cfg.canonical || owner.can_defer());
             const uint64_t hints=cfg.hints && b<cfg.hint_blocks ? cfg.hints[b].take() : 0;
