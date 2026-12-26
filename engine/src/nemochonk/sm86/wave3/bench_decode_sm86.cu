@@ -92,7 +92,7 @@ static __global__ void compact(const B *x, Pool pool, const int *ids, const floa
     }
 }
 template <int T, bool Q, int Down, int Threads = 128>
-inline void small(const B *x, Pool pool, const int *ids, const float *wt, Work z, float *y, cudaStream_t stream,
+inline void small_decode(const B *x, Pool pool, const int *ids, const float *wt, Work z, float *y, cudaStream_t stream,
                   float clamp = 16.f) {
     if (T > 1) nc_mxfp4_coalesce_v4<<<1, 64, 0, stream>>>(ids, z.tiles, 10 * T);
     if (Q) quant<<<T * 6, 128, 0, stream>>>(x, z.q, z.scales, T * 24);
@@ -263,7 +263,7 @@ template <int T> int test(int mode) {
 #undef TRY
 #define SMALL(Q, D, BLOCK)                                                                                       \
     trial("compact_" #D "_" #BLOCK, Q,                                                                           \
-          [&](cudaStream_t s) { decode::small<T, Q, D, BLOCK>(x, pool, ids, wt, z, out, s); })
+          [&](cudaStream_t s) { decode::small_decode<T, Q, D, BLOCK>(x, pool, ids, wt, z, out, s); })
     SMALL(0, 32, 128);
     SMALL(0, 32, 64);
     SMALL(0, 32, 256);
@@ -319,7 +319,7 @@ template <int T> int test(int mode) {
     auto stage = [&](const char *name, auto f) { printf("part %d %d %s %.5f\n", T, mode, name, median(f)); };
     if (T == 4)
         stage("coalesce", [&](cudaStream_t s) { mx::nc_mxfp4_coalesce_v4<<<1, 64, 0, s>>>(ids, tiles, P); });
-    constexpr int M = T == 1 ? 1 : 4;
+    enum : int { M = T == 1 ? 1 : 4 };
     static_assert(stride % 4096 == 0);
     Array<unsigned> checksums(unique * stride / 512);
     stage("read_control", [&](cudaStream_t s) {

@@ -90,8 +90,8 @@ weights. Use `--no-draft` instead of `--draft-gguf draft.gguf` for Base.
 
 
 Open Developer PowerShell for Visual Studio 2022 with the x64 C++ toolchain.
-Select CUDA 12.8 as `CUDA_PATH`. The Windows workflow is a build recipe.
-Hardware qualification is pending.
+Select CUDA 12.8 as `CUDA_PATH`. Keep the x64 developer shell open for
+the MSVC compiler, the OpenMP redistributable and the symbol tools.
 
 ```powershell
 python -m venv .venv
@@ -104,6 +104,32 @@ cmake --build --preset ampere-first -j 10
 Set-Location ..
 .\engine\build\ampere-first\bin\shuntmod.cmd --version
 ```
+
+To check and package the seven default programs, run from the repository root.
+Use an unused output directory.
+
+```powershell
+python -m pip install -r terminal/requirements-dev.txt
+python -m pytest -q tools/ampere_gate downstream
+cmake --build engine/build/ampere-first --target SpillGate
+python downstream/ci/package.py engine/build/ampere-first --version 0.2.43 --out dist
+```
+
+The Windows ZIP includes the CUDA 12 runtime, cuBLAS, cuBLASLt and Microsoft
+OpenMP. The machine running it needs an NVIDIA driver, Python and the packages
+in requirements.txt. The CUDA toolkit and Visual Studio are build dependencies.
+For a paired build, use the ampere-pair preset and `--arch pair`.
+
+Use `strata-glimmer.exe` with GGUF, DFlash-2 and CPU vision on Windows.
+The separate `STRATA_GLIMMER_SM86` runner still requires Linux. Its weight
+loader verifies mapped files with OpenSSL. Its tensor parallel probe needs
+POSIX process creation, timeout handling and /proc/self/exe.
+
+For the optional Nano safetensors program, add `-DSTRATA_NANO_SM86=ON`
+when configuring ampere-first. Build `strata-nemochonk-sm86` and keep
+`nc_tp_probe.exe` beside it. Start with one GPU. The four-GPU peer probe
+and CPU affinity code are Linux-only. A kernel benchmark does not establish
+full-model throughput or memory requirements.
 
 ## Serve a model with a run config
 

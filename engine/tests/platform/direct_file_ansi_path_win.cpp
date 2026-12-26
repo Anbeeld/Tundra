@@ -39,7 +39,11 @@ int main() {
         std::wstring cand = std::wstring(tmp) + L"strata-8132-" + std::to_wstring(GetCurrentProcessId()) + L"-x" + c + L"y";
         bool lossless = false;
         const std::string a = narrow(cand, CP_ACP, &lossless);
-        if (lossless && a.find('?') == std::string::npos) {
+        // Best-fit conversion can silently map e-acute to ASCII e on CP1251.
+        std::wstring roundtrip(cand.size(), L'\0');
+        if (lossless && a.find('?') == std::string::npos &&
+            MultiByteToWideChar(CP_ACP, 0, a.data(), (int)a.size(), roundtrip.data(), (int)roundtrip.size()) == (int)cand.size() &&
+            roundtrip == cand) {
             dir = cand;
             ansi_dir = a;
             have_ansi = true;

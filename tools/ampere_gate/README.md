@@ -23,6 +23,17 @@ The build preset produces strata, strata-hy4, strata-nemochonk, strata-glimmer, 
 
 The frozen baseline in downstream/gates/upstream-0243-sm86.json describes the 0.2.43 CUDA sources at 5a390ff9c9b4091b4dfa290328e0588fcdf18537 with CUDA 12.8.93, Release, q4_lite, real sm_86 and line info. SpillGate allows an inactive upstream entry only when its full demangled signature, architecture, TU and transitive project source hashes match. The list cannot grow. For unchanged signatures the report displays changes to either byte counter. The additional SpillGateBytes target treats every increase as a failure, even for unchanged upstream code. Changed headers invalidate all affected TUs. Unseen instantiations and other architectures start at zero. A toolkit change can fail this check. Review the actual diagnostics before changing the frozen data. There is no automatic baseline update.
 
+Windows ampere-first uses downstream/gates/upstream-0243-windows-sm86.json.
+The control uses the same upstream revision, CUDA 12.8.93 and x64 MSVC
+19.44.35230. Rebuild the listed sources in a clean upstream checkout with
+the ampere-first flags and q4_lite geometry. Read the nvcc dependency files,
+hash the project inputs with LF endings, and compare the full ptxas entries.
+Windows keeps Itanium signatures encoded and normalizes only the checkout
+hash in anonymous namespaces. MSVC names use undname when available.
+One native_mmvq specialization varied across builds. Its recorded alias
+also requires matching source hashes and spill counts in the original
+SM86 reference. All other allowances come from the Windows control.
+
 To demand zero for every object including upstream, build the SpillGateStrict target. All three targets write the same report paths, so archive the first pair before running the second. The separate SpillGate target must succeed before shipping. Require the SpillGate job for main and merge queues in repository settings. Each CUDA object carries its nvcc log and hash receipt. The gate reads the Ninja product closure, checks every architecture, compares symbols and resources with cuobjdump, then checks the final images. Files with zero entries must have global resource records. Static archive entries count even when discarded at link time. STACK and LOCAL are not register spill counters. See spills.json and spills.md in the binary directory. Missing, malformed and stale receipts fail. Rebuild cleanly to regenerate missing logs.
 
 ### Active profiles

@@ -1,6 +1,6 @@
 # Mistral 5 Nano on Ampere
 
-This optional Linux x86-64 backend loads the original Nano MXFP4 safetensors and Tekken vocabulary. The stock Nano, NCX and GGUF targets stay available. From the repository root, with a CUDA toolkit providing nvcc and cuBLAS:
+This optional Linux and Windows x86-64 backend loads the original Nano MXFP4 safetensors and Tekken vocabulary. The stock Nano, NCX and GGUF targets stay available. From the repository root, with a CUDA toolkit providing nvcc and cuBLAS:
 
 ```sh
 cmake -S engine -B build/ampere -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -8,6 +8,8 @@ cmake -S engine -B build/ampere -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DSTRATA_BUILD_NEMOCHONK=ON -DSTRATA_NANO_SM86=ON
 cmake --build build/ampere --target strata-nemochonk-sm86 nc86_vision_test nc86_unit
 ```
+
+On Windows use the x64 Visual Studio developer shell and start with one GPU. The TP4 peer probe and affinity controls require Linux.
 
 Run under an exclusive GPU reservation, with only the allocated devices visible. The GPU arguments always refer to the visible list. The probe executable must be next to the engine.
 

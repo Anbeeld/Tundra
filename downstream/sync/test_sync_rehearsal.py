@@ -46,6 +46,7 @@ else:
 """)
     gh.chmod(0o755)
 
+
     def run(*cmd, ok=True):
         proc = subprocess.run(
             cmd,
@@ -83,6 +84,10 @@ else:
     shutil.copytree(
         SYNC, "downstream/sync", ignore=shutil.ignore_patterns("__pycache__")
     )
+    if sys.platform == "win32":
+        # CreateProcess does not resolve shebangs. Always use the fixture here.
+        script = Path("downstream/sync/disable_upstream_workflows.py")
+        script.write_text(script.read_text().replace('["gh",', f'[{sys.executable!r}, {str(gh)!r},'))
     Path("downstream/sync/upstream.rev").write_text(git("rev-parse", "v0.2.42"))
     Path("README.md").write_text("shuntmod")
     Path("engine").mkdir()
@@ -111,7 +116,8 @@ add_custom_target(SpillGate COMMAND ${CMAKE_COMMAND} -E touch ran-gate)
     return run, git, states
 
 
-DISABLE = ("python3", "downstream/sync/disable_upstream_workflows.py")
+DISABLE = (sys.executable, "downstream/sync/disable_upstream_workflows.py")
+bash_only = pytest.mark.skipif(sys.platform == "win32", reason="sync.sh requires Bash and POSIX tools")
 SYNC_CMD = ("downstream/sync/sync.sh", "v0.2.43")
 
 
@@ -125,6 +131,7 @@ def test_workflow_target(repo):
     assert json.loads(states.read_text()) == dict.fromkeys(DISABLED, "disabled_manually")
 
 
+@bash_only
 def test_sync(repo):
     run, git, states = repo
     assert "Dry run" in run(*DISABLE, "--dry-run")
@@ -153,6 +160,7 @@ def test_sync(repo):
     assert "already" in run(*SYNC_CMD)
 
 
+@bash_only
 def test_dirty_and_resume(repo):
     run, git, _ = repo
     Path("extra").write_text("untracked")
@@ -171,10 +179,11 @@ def test_fail_closed(repo):
     Path("README.md").write_text("more\n" * 2501)
     git("add", "README.md")
     assert "budget exceeded" in run(
-        "python3", "downstream/sync/diff_budget.py", "main", ok=False
+        sys.executable, "downstream/sync/diff_budget.py", "main", ok=False
     )
 
 
+@bash_only
 def test_upstream_workflow_change_blocks_commit(repo):
     run, git, _ = repo
     run(*DISABLE, "--apply")
@@ -188,6 +197,7 @@ def test_upstream_workflow_change_blocks_commit(repo):
     git("merge", "--abort")
 
 
+@bash_only
 def test_register_drift(repo):
     run, git, _ = repo
     run(*DISABLE, "--apply")
@@ -208,6 +218,7 @@ def test_register_drift(repo):
 
 
 @pytest.mark.parametrize("explicit", [False, True])
+@bash_only
 def test_offline_sync_with_product_branch(repo, explicit):
     run, git, states = repo
     git("branch", "-m", "shuntmod/main")
@@ -226,6 +237,7 @@ def test_offline_sync_with_product_branch(repo, explicit):
         assert f"STRATA_{family}_SM86:UNINITIALIZED=ON" in cache
 
 
+@bash_only
 def test_offline_still_checks_local_inventory(repo):
     run, git, _ = repo
     Path(".github/workflows/unreviewed.yml").write_text("name: new")
@@ -236,7 +248,7 @@ def test_offline_still_checks_local_inventory(repo):
 
 def test_budget_tracks_new_files_and_charges_upstream_edits(repo):
     run, git, _ = repo
-    cmd = ("python3", "downstream/sync/diff_budget.py", "main")
+    cmd = (sys.executable, "downstream/sync/diff_budget.py", "main")
     nano = Path("engine/src/nemochonk")
     (nano / "sm86").mkdir(parents=True)
     (nano / "nc_main.cpp").write_text("upstream\n")

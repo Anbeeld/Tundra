@@ -30,3 +30,17 @@ source archives, binary packages and containers. Paths start at the repository r
 
 Check the final package for extra runtime dependencies, model files and
 platform notices under tools/packaging. This list does not relicense them.
+
+## Windows CUDA package
+
+The following unmodified runtime libraries remain under their own licenses.
+The MIT grant for the application does not cover them.
+
+- NVIDIA Corporation, CUDA Toolkit 12.8.1 runtime (cudart64_12.dll) and
+  cuBLAS (cublas64_12.dll and cublasLt64_12.dll). For use only with this
+  application. See the [CUDA Toolkit EULA](https://docs.nvidia.com/cuda/archive/12.8.1/eula/index.html),
+  distribution requirements and Attachment A.
+- Microsoft Corporation, Visual C++ 2022 x64 OpenMP runtime (VCOMP140.DLL).
+  Redistribution with the application requires a valid Visual Studio license
+  and compliance with its Distributable Code terms. See the
+  [Visual Studio 2022 redistribution list](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).

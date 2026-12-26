@@ -94,7 +94,7 @@ def problems(name, data, files, changed=True, added=None):
         if "://" in target:
             continue
         dest = target.split("#")[0]
-        ref = posixpath.normpath(dest[1:] if dest.startswith("/") else str(path.parent / dest))
+        ref = posixpath.normpath(dest[1:] if dest.startswith("/") else (path.parent / dest).as_posix())
         if ref not in files and not any(item.startswith(ref + "/") for item in files):
             yield "missing link " + target
     refs = set(REF.findall(data))

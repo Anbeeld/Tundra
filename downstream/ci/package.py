@@ -36,11 +36,11 @@ SUFFIX = ".exe" if WIN else ""
 def programs(build):
     paths = [build / (name + SUFFIX) for name in PROGRAMS]
     cache = build / "CMakeCache.txt"
-    if not WIN and cache.is_file():
+    if cache.is_file():
         flags = set(cache.read_text(encoding="utf-8").splitlines())
         if "STRATA_NANO_SM86:BOOL=ON" in flags:
-            paths.extend(build / "nemochonk" / name for name in ("strata-nemochonk-sm86", "nc_tp_probe"))
-        if "STRATA_GLIMMER_SM86:BOOL=ON" in flags:
+            paths.extend(build / "nemochonk" / (name + SUFFIX) for name in ("strata-nemochonk-sm86", "nc_tp_probe"))
+        if not WIN and "STRATA_GLIMMER_SM86:BOOL=ON" in flags:
             paths.extend(build / "glimmer/sm86" / name for name in ("strata-glimmer-sm86", "tp_probe"))
     return paths
 
@@ -101,11 +101,28 @@ def stage_guides(folder, revision):
         shutil.copy2(ROOT / icons / name, folder / icons / name)
 
 
+def stage_windows_runtime(folder):
+    cuda = os.environ.get("CUDAToolkit_ROOT") or os.environ.get("CUDA_PATH")
+    redist = os.environ.get("VCToolsRedistDir")
+    if not cuda or not redist:
+        raise ValueError("Set CUDA_PATH or CUDAToolkit_ROOT and run from the x64 VS developer shell")
+    for name in ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll"):
+        shutil.copy2(Path(cuda) / "bin" / name, folder / name)
+    eula = Path(cuda) / "EULA.txt"
+    if not eula.is_file():
+        eula = Path(cuda) / "LICENSE"
+    shutil.copy2(eula, folder / "CUDA-EULA.txt")
+    omp = Path(redist) / "x64/Microsoft.VC143.OpenMP/vcomp140.dll"
+    shutil.copy2(omp, folder / "VCOMP140.DLL")
+
+
 def stage(build, folder, version, archs):
     folder.mkdir()
     for program in programs(build):
         shutil.copy2(program, folder / program.name)
-    if not WIN:
+    if WIN:
+        stage_windows_runtime(folder)
+    else:
         subprocess.run(
             ["cmake", "-P", Path(__file__).with_name("strip_rpath.cmake")],
             check=True,
@@ -156,6 +173,9 @@ def stage(build, folder, version, archs):
         "engine/third_party/zstd-dec/LICENSE",
         "engine/third_party/stb/LICENSE",
     ):
+        if WIN and file.endswith("/nvidia-cuda-runtime.txt"):
+            # The generic notice contains the terms for other toolkit versions.
+            continue
         dest = folder / "licenses" / file
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / file, dest)
@@ -212,7 +232,8 @@ def stage(build, folder, version, archs):
         "files": files,
         "signature": None,
         "build_id": revision,
-        "notes": "Requires CUDA 12.8 runtime libraries, Python and requirements.txt.",
+        "notes": "Includes CUDA and OpenMP runtimes. Requires NVIDIA driver, Python and requirements.txt."
+        if WIN else "Requires CUDA 12.8 runtime libraries, Python and requirements.txt.",
     }
     write_json(folder / ec.MANIFEST, manifest)
     ec.verify(ec.read_manifest(folder), full=True)
@@ -265,8 +286,14 @@ if __name__ == "__main__":
     p.add_argument("build", type=Path)
     p.add_argument("--out", type=Path, default=Path("dist"))
     p.add_argument("--version", required=True)
-    p.add_argument("--arch", choices=["pair", "86"], default="pair")
+    p.add_argument("--arch", choices=["pair", "86"], default=None)
     a = p.parse_args()
+    if a.arch is None:
+        a.arch = "pair"
+        if WIN:
+            cache = (a.build / "CMakeCache.txt").read_text(encoding="utf-8")
+            if not re.search(r"^AMPERE_PROFILE:\w+=AMPERE_PAIR$", cache, re.MULTILINE):
+                a.arch = "86"
     package(
         a.build, a.out, a.version, ["sm_86", "sm_80"] if a.arch == "pair" else ["sm_86"]
     )

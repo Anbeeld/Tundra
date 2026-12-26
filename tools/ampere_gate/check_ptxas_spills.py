@@ -105,10 +105,14 @@ def dump(tool, path, sms, empty=False):
 def objects(commands):
     found = {}
     for line in commands.splitlines():
-        args = shlex.split(line)
-        if not any(Path(x).name == "nvcc" for x in args):
+        if sys.platform == "win32":
+            # Ninja uses Windows paths. POSIX splitting consumes backslashes.
+            args = [x.strip('"') for x in shlex.split(line, posix=False)]
+        else:
+            args = shlex.split(line)
+        if not any(Path(x).name.lower() in ("nvcc", "nvcc.exe") for x in args):
             continue
-        if "-c" not in args or not any(x.endswith("/capture.py") for x in args):
+        if "-c" not in args or not any(Path(x).name == "capture.py" for x in args):
             raise ValueError("untracked nvcc invocation")
         obj = Path(args[args.index("-o") + 1])
         found[obj] = args[args.index("-c") + 1]
@@ -128,13 +132,15 @@ def verify(obj, tu, sms, tool):
         raise ValueError("stale object or truncated log")
     # A TU with no device entries still has ptxas global-memory diagnostics
     # and a resource section for each requested architecture.
+    # nvcc can interleave localized MSVC diagnostics with ASCII ptxas output.
+    diagnostics = log.decode("mbcs" if sys.platform == "win32" else "utf-8")
     empty = (
-        not ENTRY.search(log.decode())
+        not ENTRY.search(diagnostics)
         and len(re.findall(rb"ptxas info\s+: \d+ bytes gmem", log)) == len(sms)
         and b"Function properties" not in log
         and b"spill" not in log
     )
-    rows = [] if empty else parse_ptxas(log.decode(), tu)
+    rows = [] if empty else parse_ptxas(diagnostics, tu)
     actual = dump(tool, obj, sms, empty)
     expected = Counter((r["sm"], r["entry_function"], r["regs"], r["smem_bytes"]) for r in rows)
     observed = Counter()

@@ -1,3 +1,4 @@
+import sys
 import copy
 import json
 import math
@@ -98,6 +99,7 @@ class Battle(unittest.TestCase):
             b.compare([row, mismatch])
             self.assertFalse(mismatch["text_parity"])
 
+    @unittest.skipIf(sys.platform == "win32", "benchmark lock uses Linux abstract AF_UNIX")
     def test_conversion_block(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

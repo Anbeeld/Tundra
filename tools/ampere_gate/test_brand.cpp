@@ -3,6 +3,11 @@
 #include <cassert>
 #include <cstring>
 
+#ifdef _WIN32
+#define unsetenv(name) _putenv_s(name, "")
+#define setenv(name, value, overwrite) _putenv_s(name, value)
+#endif
+
 static const char* early_setting = std::getenv("STRATA_EARLY");
 
 int main() {

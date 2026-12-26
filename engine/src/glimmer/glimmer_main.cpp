@@ -957,6 +957,34 @@ int run_serve_line_proto(GlimmerEngine& engine, int capacity, int gpus) {
                 prep_ms = req_elapsed_ms();
 #endif
             }
+#if defined(_WIN32) && !defined(STRATA_GLIMMER_SYCL) && !defined(__HIP_PLATFORM_AMD__)
+            // Exact cache hits re-evaluate one token. Use that same decode shape
+            // for the final greedy logits on a miss, including the draft taps.
+            if (r.images.empty() && gen_pos0 < 0 && r.cache_prompt && r.ids.size() > 1 &&
+                r.smp.temperature <= 0 && !to_sample_options(r.smp).penalties_active()) {
+                const int tail = static_cast<int>(r.ids.size()) - 1;
+                const int cached = engine.match_cached_prefix(r.ids, true);
+                if (cached < tail) {
+                    img_inv_guard.arm();
+                    if (cached) std::printf("RESUME %d\n", cached);
+                    engine.prefill_tokens(r.ids.data() + cached, tail - cached, cached,
+                        [&](int done, int) {
+                            emit_pp_line(cached + done, tail + 1, cached);
+                            return !control();
+                        });
+                    if (cancelled) {
+                        emit_done8(0, r.ids.size(), req_elapsed_ms(), 0.0, "cancel", 0, 0, cached);
+                        std::fflush(stdout);
+                        continue;
+                    }
+                    gen_ids.assign(1, r.ids.back());
+                    prior_pp_done = gen_pos0 = tail;
+                    reported_cached_tokens = cached;
+                    pen_prompt_ptr = cache_prefix_ptr = &r.ids;
+                    prep_ms = req_elapsed_ms();
+                }
+            }
+#endif
             bool emitted_resume = (reported_cached_tokens > 0);
             auto on_delta_cb = [&](const std::vector<int32_t>& delta) -> bool {
                 if (control()) return false;
@@ -1015,9 +1043,7 @@ int run_serve_line_proto(GlimmerEngine& engine, int capacity, int gpus) {
                 emitted_resume = true;
             }
             const char* finish = cancelled ? "cancel" : (hit_eos ? "stop" : "length");
-            const double prompt_ms = !r.images.empty()
-                                         ? (prep_ms + stats.pp_s * 1000.0)
-                                         : (stats.pp_s * 1000.0);
+            const double prompt_ms = prep_ms + stats.pp_s * 1000.0;
             const double decode_ms = stats.decode_s * 1000.0;
             emit_done8(produced, reported_prompt_tokens, prompt_ms, decode_ms, finish,
                        stats.drafts_accepted, stats.drafts_offered, final_cached);

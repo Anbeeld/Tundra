@@ -6,7 +6,8 @@ __attribute__((constructor(101))) static void initialize_brand_env() {
     strata::platform::import_brand_env();
 }
 #else
-#if defined(_MSC_VER)
+#ifdef _MSC_VER
+// Import before ordinary user initializers, independent of object link order.
 #pragma warning(disable : 4073)
 #pragma init_seg(lib)
 #endif

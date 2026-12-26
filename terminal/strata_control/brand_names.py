@@ -140,6 +140,11 @@ def stage_package(root, launchers):
         original = root / "bin" / launcher
         public = original.with_name(launcher.replace("strata", CLI_PROG, 1))
         shutil.copy2(original, public)
+        if launcher == "strata.cmd":
+            text = public.read_text(encoding="utf-8")
+            override = ENV_PREFIX + "PYTHON"
+            public.write_text(text.replace("setlocal\n", "setlocal\n" +
+                              f'if defined {override} set "STRATA_PYTHON=%{override}%"\n', 1), encoding="utf-8")
         if launcher == "strata":
             text = public.read_text(encoding="utf-8")
             override = ENV_PREFIX + "PYTHON"

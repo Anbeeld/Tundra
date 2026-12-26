@@ -1,0 +1,2277 @@
+{
+  "files": {
+    "engine/src/dsv41/ds4_iq.cu": {
+      "deps_sha256": "e30cf96066146ea5c3e49e219c20d0742367dbddf1592272d5993da26f6d3e87",
+      "entries": {
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f410set_kernelILi12ELb1ELi16EEEvNS2_7SetArgsE": [
+          4,
+          4
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f410set_kernelILi17ELb0ELi64EEEvNS2_7SetArgsE": [
+          4,
+          4
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f410set_kernelILi18ELb1ELi16EEEvNS2_7SetArgsE": [
+          4,
+          4
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f410set_kernelILi19ELb0ELi64EEEvNS2_7SetArgsE": [
+          4,
+          4
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f410set_kernelILi22ELb0ELi64EEEvNS2_7SetArgsE": [
+          4,
+          4
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f410set_kernelILi29ELb0ELi64EEEvNS2_7SetArgsE": [
+          4,
+          4
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f410set_kernelILi29ELb1ELi64EEEvNS2_7SetArgsE": [
+          8,
+          8
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f411down_kernelILi10ELi16ELi2EEEvNS2_4ArgsEi": [
+          12,
+          12
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f411down_kernelILi12ELi8ELi2EEEvNS2_4ArgsEi": [
+          12,
+          12
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f411down_kernelILi17ELi16ELi2EEEvNS2_4ArgsEi": [
+          8,
+          8
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f411down_kernelILi21ELi8ELi2EEEvNS2_4ArgsEi": [
+          4,
+          4
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f411down_kernelILi23ELi16ELi2EEEvNS2_4ArgsEi": [
+          12,
+          12
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f414gate_up_kernelILi16ELi8ELi1EEEvNS2_4ArgsEi": [
+          8,
+          8
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f414gate_up_kernelILi41ELi16ELi1EEEvNS2_4ArgsEi": [
+          16,
+          24
+        ],
+        "_ZN6strata3ds44gguf2iq41_GLOBAL__N__00000000_9_ds4_iq_cu_859370f414gate_up_kernelILi41ELi8ELi1EEEvNS2_4ArgsEi": [
+          8,
+          8
+        ]
+      }
+    },
+    "engine/src/dsv41/ds4_kernels.cu": {
+      "deps_sha256": "96f8951bd8e34c2631a3ef2fba06203959259335fcc034221e66ff790713e259",
+      "entries": {
+        "_ZN6strata3ds447_GLOBAL__N__00000000_14_ds4_kernels_cu_c9d6ba5225sparse_attn_packed_kernelILi1EEEvPKfPKtPKhPKiiNS0_8AttnRowsES4_ifPf": [
+          8,
+          4
+        ]
+      }
+    },
+    "engine/src/dsv41/vendor/exl3.cu": {
+      "deps_sha256": "b45419857d94b1429d0a97db1daecff0cdd8ad751666167e763915ff5e9ddffe",
+      "entries": {
+        "_ZN6strata6dsv41k4exl339_GLOBAL__N__00000000_7_exl3_cu_67caa5012tc11gemm_kernelILi7ELi0EEEvNS3_5GArgsE": [
+          4,
+          4
+        ],
+        "_ZN6strata6dsv41k4exl339_GLOBAL__N__00000000_7_exl3_cu_67caa5012tc11gemm_kernelILi7ELi1EEEvNS3_5GArgsE": [
+          4,
+          4
+        ],
+        "_ZN6strata6dsv41k4exl339_GLOBAL__N__00000000_7_exl3_cu_67caa5012tc11gemm_kernelILi7ELi2EEEvNS3_5GArgsE": [
+          4,
+          4
+        ]
+      }
+    },
+    "engine/src/dsv41/vendor/exl3_legacy.cu": {
+      "deps_sha256": "c7ffbe0490e9d53e1e5b116e387e03b3078e4ea51592998c7fbc047935a8ea6e",
+      "entries": {
+        "_ZN6strata6dsv41k4exl36legacy47_GLOBAL__N__00000000_14_exl3_legacy_cu_0d14f22a9mv_kernelILi3ELi0EEEvNS3_6KBatchE": [
+          4,
+          4
+        ],
+        "_ZN6strata6dsv41k4exl36legacy47_GLOBAL__N__00000000_14_exl3_legacy_cu_0d14f22a9mv_kernelILi3ELi2EEEvNS3_6KBatchE": [
+          4,
+          4
+        ],
+        "_ZN6strata6dsv41k4exl36legacy47_GLOBAL__N__00000000_14_exl3_legacy_cu_0d14f22a9mv_kernelILi6ELi0EEEvNS3_6KBatchE": [
+          4,
+          4
+        ]
+      }
+    },
+    "engine/src/glimmer/glimmer_engine.cu": {
+      "deps_sha256": "9eeb5aa567b39f20ab78e6411fb6fe4a8c8ef8e69914d9436234949dde059dd3",
+      "entries": {
+        "_ZN6strata7glimmer7kernels36k_gqa_flash_tc_prefill_kvq_q8t_asyncILb0EEEvPKfPKhS6_PfPKiiiiiiif": [
+          44,
+          40
+        ],
+        "_ZN6strata7glimmer7kernels36k_gqa_flash_tc_prefill_kvq_q8t_asyncILb1EEEvPKfPKhS6_PfPKiiiiiiif": [
+          44,
+          40
+        ],
+        "_ZN6strata7glimmer9dp4a_sm616detail26k_dp4a_prefill_q4k_bk64_v2ILi64ELi64ELi4ELi4ELi2ELb0EEEvPKhPKNS2_8Q81BlockEPfiiiii": [
+          4,
+          4
+        ]
+      }
+    },
+    "engine/src/glimmer/glimmer_tiles70.cu": {
+      "deps_sha256": "2829feee70b25cefd0a89def0b2be33e093df454ada115b118be15f27ce52f6b",
+      "entries": {
+        "_ZN6strata7glimmer7tiles7051_GLOBAL__N__00000000_18_glimmer_tiles70_cu_c1c0e8479k_dequantILNS1_4KindE2EEEvPKhP6__halfiiPKj": [
+          2,
+          6
+        ]
+      }
+    },
+    "engine/src/hy4flash_gguf/attention.cu": {
+      "deps_sha256": "843d55885c1868f97fc11d6854cb9d4ef397e4430ff02c1324c0dbc7f3e835ae",
+      "entries": {
+        "_ZN6strata9hy4_flash45_GLOBAL__N__00000000_12_attention_cu_11cdf3a318mla_attend_group_kINS1_4KvQ8ELi64ELi8EEEvPKfS5_PKT_PKNS1_5kv_peIS6_E4typeEiiiiiiPKiSF_SF_ifPfSG_PKji": [
+          12,
+          20
+        ],
+        "_ZN6strata9hy4_flash45_GLOBAL__N__00000000_12_attention_cu_11cdf3a318mla_attend_group_kIfLi64ELi8EEEvPKfS4_PKT_PKNS1_5kv_peIS5_E4typeEiiiiiiPKiSE_SE_ifPfSF_PKji": [
+          20,
+          28
+        ]
+      }
+    },
+    "engine/src/hy4flash_gguf/own/decode_mv.cu": {
+      "deps_sha256": "95f68810f13d4509e5e2186abd956a777442ba4110a0eaefdc946d09d8cdc89f",
+      "entries": {
+        "_ZN6strata9hy4_flash3own45_GLOBAL__N__00000000_12_decode_mv_cu_1e4338679mv_kernelILi11ELi4ELb1ELi0ELi1EEEvNS2_5DArgsE": [
+          8,
+          4
+        ],
+        "_ZN6strata9hy4_flash3own45_GLOBAL__N__00000000_12_decode_mv_cu_1e4338679mv_kernelILi11ELi8ELb1ELi0ELi1EEEvNS2_5DArgsE": [
+          364,
+          424
+        ],
+        "_ZN6strata9hy4_flash3own45_GLOBAL__N__00000000_12_decode_mv_cu_1e4338679mv_kernelILi11ELi8ELb1ELi1ELi1EEEvNS2_5DArgsE": [
+          308,
+          380
+        ],
+        "_ZN6strata9hy4_flash3own45_GLOBAL__N__00000000_12_decode_mv_cu_1e4338679mv_kernelILi16ELi8ELb1ELi0ELi1EEEvNS2_5DArgsE": [
+          228,
+          272
+        ],
+        "_ZN6strata9hy4_flash3own45_GLOBAL__N__00000000_12_decode_mv_cu_1e4338679mv_kernelILi16ELi8ELb1ELi1ELi1EEEvNS2_5DArgsE": [
+          236,
+          308
+        ],
+        "_ZN6strata9hy4_flash3own45_GLOBAL__N__00000000_12_decode_mv_cu_1e4338679mv_kernelILi18ELi8ELb1ELi0ELi1EEEvNS2_5DArgsE": [
+          204,
+          256
+        ],
+        "_ZN6strata9hy4_flash3own45_GLOBAL__N__00000000_12_decode_mv_cu_1e4338679mv_kernelILi18ELi8ELb1ELi1ELi1EEEvNS2_5DArgsE": [
+          248,
+          320
+        ],
+        "_ZN6strata9hy4_flash3own45_GLOBAL__N__00000000_12_decode_mv_cu_1e4338679mv_kernelILi8ELi8ELb1ELi0ELi1EEEvNS2_5DArgsE": [
+          272,
+          304
+        ],
+        "_ZN6strata9hy4_flash3own45_GLOBAL__N__00000000_12_decode_mv_cu_1e4338679mv_kernelILi8ELi8ELb1ELi1ELi1EEEvNS2_5DArgsE": [
+          248,
+          280
+        ]
+      }
+    },
+    "engine/src/hy4flash_gguf/pgemm/prompt_gemm.cu": {
+      "deps_sha256": "f5515546b4543f19fbbd7e3b3b362cd7aea265d3179bf1d45b34a9b70d5fa661",
+      "entries": {
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi11ELi128ELi128ELi64ELi32ELb0EEEvNS2_6ParamsE": [
+          4,
+          8
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi11ELi128ELi128ELi64ELi32ELb1EEEvNS2_6ParamsE": [
+          16,
+          32
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi11ELi64ELi16ELi16ELi16ELb0EEEvNS2_6ParamsE": [
+          8,
+          8
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi11ELi64ELi16ELi16ELi16ELb1EEEvNS2_6ParamsE": [
+          16,
+          16
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi11ELi64ELi32ELi16ELi32ELb1EEEvNS2_6ParamsE": [
+          8,
+          12
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi12ELi128ELi128ELi64ELi32ELb0EEEvNS2_6ParamsE": [
+          32,
+          64
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi12ELi128ELi128ELi64ELi32ELb1EEEvNS2_6ParamsE": [
+          48,
+          96
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi12ELi64ELi16ELi16ELi16ELb0EEEvNS2_6ParamsE": [
+          16,
+          16
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi12ELi64ELi16ELi16ELi16ELb1EEEvNS2_6ParamsE": [
+          12,
+          12
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi12ELi64ELi64ELi32ELi32ELb1EEEvNS2_6ParamsE": [
+          8,
+          12
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi14ELi128ELi128ELi64ELi32ELb0EEEvNS2_6ParamsE": [
+          132,
+          152
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi14ELi128ELi128ELi64ELi32ELb1EEEvNS2_6ParamsE": [
+          216,
+          176
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi14ELi64ELi16ELi16ELi16ELb1EEEvNS2_6ParamsE": [
+          24,
+          24
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi14ELi64ELi64ELi32ELi32ELb0EEEvNS2_6ParamsE": [
+          44,
+          80
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi14ELi64ELi64ELi32ELi32ELb1EEEvNS2_6ParamsE": [
+          4,
+          4
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi18ELi128ELi128ELi64ELi32ELb0EEEvNS2_6ParamsE": [
+          68,
+          112
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi8ELi128ELi128ELi64ELi32ELb0EEEvNS2_6ParamsE": [
+          240,
+          456
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi8ELi128ELi128ELi64ELi32ELb1EEEvNS2_6ParamsE": [
+          104,
+          184
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi8ELi64ELi16ELi16ELi16ELb0EEEvNS2_6ParamsE": [
+          12,
+          12
+        ],
+        "_ZN6strata9hy4_flash5pgemm47_GLOBAL__N__00000000_14_prompt_gemm_cu_1decfe949pg_kernelILi8ELi64ELi64ELi32ELi32ELb0EEEvNS2_6ParamsE": [
+          20,
+          20
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/dense_i8_tc.cu": {
+      "deps_sha256": "c816bcec318dadaae336eb25f78f8c0557106090eb57edcf65df183fbbe41b9e",
+      "entries": {
+        "_ZN6strata7kernels32dense_i8_tc_q8_exact_swiz_kernelILi2ELi4ELi1EEEvPKhPKNS0_47_GLOBAL__N__00000000_14_dense_i8_tc_cu_22ce7b308Q81BlockEPfiii": [
+          168,
+          128
+        ],
+        "_ZN6strata7kernels32dense_i8_tc_q8_exact_swiz_kernelILi2ELi4ELi2EEEvPKhPKNS0_47_GLOBAL__N__00000000_14_dense_i8_tc_cu_22ce7b308Q81BlockEPfiii": [
+          212,
+          212
+        ],
+        "_ZN6strata7kernels34dense_i8_tc_q6k_exact_k2048_kernelILi2ELi4ELi4ELi8EEEvPKhPKNS0_47_GLOBAL__N__00000000_14_dense_i8_tc_cu_22ce7b308Q81BlockEPfii": [
+          32,
+          44
+        ],
+        "_ZN6strata7kernels34dense_i8_tc_q6k_exact_k2048_kernelILi4ELi2ELi4ELi8EEEvPKhPKNS0_47_GLOBAL__N__00000000_14_dense_i8_tc_cu_22ce7b308Q81BlockEPfii": [
+          32,
+          44
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/fused_gr.cu": {
+      "deps_sha256": "226426c93b0ec9c533015b2c5066f1f89e6edd71be082ab805d3551dfad4bf17",
+      "entries": {
+        "_ZN6strata7kernels44_GLOBAL__N__00000000_11_fused_gr_cu_ba228eea11_GLOBAL__N_24gr_down_q8_soa128_kernelILi5EEEvNS1_7GrMultiEPfS5_": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels44_GLOBAL__N__00000000_11_fused_gr_cu_ba228eea11_GLOBAL__N_24gr_down_q8_soa128_kernelILi6EEEvNS1_7GrMultiEPfS5_": [
+          8,
+          8
+        ],
+        "_ZN6strata7kernels44_GLOBAL__N__00000000_11_fused_gr_cu_ba228eea11_GLOBAL__N_24gr_down_q8_soa128_kernelILi7EEEvNS1_7GrMultiEPfS5_": [
+          8,
+          8
+        ],
+        "_ZN6strata7kernels44_GLOBAL__N__00000000_11_fused_gr_cu_ba228eea11_GLOBAL__N_24gr_down_q8_soa128_kernelILi8EEEvNS1_7GrMultiEPfS5_": [
+          8,
+          8
+        ],
+        "_ZN6strata7kernels44_GLOBAL__N__00000000_11_fused_gr_cu_ba228eea15gr_up_v3_kernelILi1ELi8ELb1ELi0EEEvNS1_7GrMultiEPKfS5_": [
+          8,
+          36
+        ],
+        "_ZN6strata7kernels44_GLOBAL__N__00000000_11_fused_gr_cu_ba228eea17gr_down_v3_kernelILi2ELi8ELb0ELi1ELi0ELb0EEEvNS1_7GrMultiEPfS4_": [
+          8,
+          4
+        ],
+        "_ZN6strata7kernels44_GLOBAL__N__00000000_11_fused_gr_cu_ba228eea25gr_wide_exact_down_kernelENS1_15GrWideExactArgsEPfS3_": [
+          796,
+          968
+        ],
+        "_ZN6strata7kernels44_GLOBAL__N__00000000_11_fused_gr_cu_ba228eea28gr_wide_exact_down_xn_kernelENS1_15GrWideExactArgsEPKfPf": [
+          312,
+          268
+        ],
+        "_ZN6strata7kernels44_GLOBAL__N__00000000_11_fused_gr_cu_ba228eea3hcp14persist_kernelILi5ELb0EEEvNS2_5PArgsE": [
+          12,
+          12
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/iq_kernels.cu": {
+      "deps_sha256": "8baced1af39558326136b31d0d6fb4153b56bf3c17d24dfaa42c67e88eb86725",
+      "entries": {
+        "_ZN6strata7kernels20native_gu_lds_kernelILi21ELi0ELb0EEEvPKyPKiS5_S5_PK10block_q8_1NS0_18NativeExpertLayoutEPfSA_": [
+          8,
+          4
+        ],
+        "_ZN6strata7kernels20native_gu_lds_kernelILi21ELi1ELb1EEEvPKyPKiS5_S5_PK10block_q8_1NS0_18NativeExpertLayoutEPfSA_": [
+          8,
+          8
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f15s27_down_kernelILi7ELb1ELi4ELb1EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          12,
+          12
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16expdec_gu_kernelILi16ELi1ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_i": [
+          4,
+          8
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16expdec_gu_kernelILi16ELi2ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_i": [
+          56,
+          72
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16expdec_gu_kernelILi17ELi1ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_i": [
+          4,
+          8
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16expdec_gu_kernelILi17ELi2ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_i": [
+          60,
+          84
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16expdec_gu_kernelILi18ELi1ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_i": [
+          4,
+          8
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16expdec_gu_kernelILi18ELi2ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_i": [
+          48,
+          64
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16expdec_gu_kernelILi21ELi1ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_i": [
+          4,
+          8
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16expdec_gu_kernelILi21ELi2ELi2EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_i": [
+          4,
+          8
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16expdec_gu_kernelILi21ELi2ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_i": [
+          48,
+          64
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16expdec_gu_kernelILi22ELi1ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_i": [
+          4,
+          8
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16expdec_gu_kernelILi22ELi2ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_i": [
+          52,
+          68
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16native_gu_kernelILi144EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16native_gu_kernelILi16EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16native_gu_kernelILi20EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16native_gu_kernelILi2EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          12,
+          12
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16native_gu_kernelILi40EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f16native_gu_kernelILi42EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          12,
+          12
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f18expdec_down_kernelILi18ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfi": [
+          164,
+          188
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f18expdec_down_kernelILi20ELi2EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfi": [
+          88,
+          124
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f18expdec_down_kernelILi20ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfi": [
+          444,
+          644
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f18expdec_down_kernelILi21ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfi": [
+          176,
+          200
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f18expdec_down_kernelILi22ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfi": [
+          76,
+          104
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f18expdec_down_kernelILi42ELi4EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfi": [
+          52,
+          76
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f18native_down_kernelILi21EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f18native_down_kernelILi22EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f18native_down_kernelILi40EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f22native_gu_multi_kernelILi12ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          24,
+          24
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f22native_gu_multi_kernelILi13ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          28,
+          28
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f22native_gu_multi_kernelILi144ELb1ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          28,
+          32
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f22native_gu_multi_kernelILi144ELb1ELb1ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          32,
+          44
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f22native_gu_multi_kernelILi145ELb1ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          28,
+          32
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f22native_gu_multi_kernelILi18ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          24,
+          24
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f22native_gu_multi_kernelILi21ELb1ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f22native_gu_multi_kernelILi21ELb1ELb1ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          36,
+          52
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f22native_gu_multi_kernelILi29ELb1ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPfSB_": [
+          20,
+          20
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f23native_gu_swiglu_kernelILi19ELb1ELi64EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPS7_": [
+          8,
+          12
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f23native_gu_swiglu_kernelILi19ELb1ELi80EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPS7_": [
+          8,
+          12
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi12ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi12ELb1ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi144ELb1ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi147ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi148ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi149ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi14ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi16ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi17ELb1ELb0ELb1EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          32
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi17ELb1ELb1ELb1EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          20,
+          40
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi18ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi20ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi23ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi23ELb1ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          12,
+          12
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi29ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi42ELb0ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f24native_down_multi_kernelILi8ELb1ELb0ELb0EEEvPKyPKiS6_S6_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          32,
+          32
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f28sm86_down_iq4nl_clean_kernelEPKyPKiS5_S5_PK10block_q8_1NS0_18NativeExpertLayoutEPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f9i8_kernelILi17ELb0ELi4ELb1ELb1EEEvPKyPKiS6_S6_S6_PK10block_q8_1PS7_PfNS0_18NativeExpertLayoutEi": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_iq_kernels_cu_8289e10f9i8_kernelILi23ELb1ELi4ELb1ELb0EEEvPKyPKiS6_S6_S6_PK10block_q8_1PS7_PfNS0_18NativeExpertLayoutEi": [
+          8,
+          36
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/kv_stream.cu": {
+      "deps_sha256": "bdc263d90ebad1eba93cbf526fbfa3f1c1af89fdfe128cd9bff553f175ec68c2",
+      "entries": {
+        "_ZN6strata7kernels45_GLOBAL__N__00000000_12_kv_stream_cu_7ba2778d16copy_fast_kernelILi2ELi128EEEvPKiS4_S4_NS1_8FlatRunsIXT_EEE": [
+          4,
+          12
+        ],
+        "_ZN6strata7kernels45_GLOBAL__N__00000000_12_kv_stream_cu_7ba2778d16copy_fast_kernelILi2ELi256EEEvPKiS4_S4_NS1_8FlatRunsIXT_EEE": [
+          4,
+          12
+        ],
+        "_ZN6strata7kernels45_GLOBAL__N__00000000_12_kv_stream_cu_7ba2778d16copy_fast_kernelILi3ELi256EEEvPKiS4_S4_NS1_8FlatRunsIXT_EEE": [
+          4,
+          12
+        ],
+        "_ZN6strata7kernels45_GLOBAL__N__00000000_12_kv_stream_cu_7ba2778d16copy_fast_kernelILi4ELi256EEEvPKiS4_S4_NS1_8FlatRunsIXT_EEE": [
+          4,
+          12
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/mla_latent_attn.cu": {
+      "deps_sha256": "41388b9feb3ac0a01d338d7d19ee84102e8381ea9fbd6c8e6d67da9ee2b5e47e",
+      "entries": {
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_mla_latent_attn_cu_9bc397d813mla_tc_kernelILi0ELb0ELi1EEEvNS1_7DevArgsE": [
+          32,
+          32
+        ],
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_mla_latent_attn_cu_9bc397d813mla_tc_kernelILi0ELb1ELi2EEEvNS1_7DevArgsE": [
+          244,
+          272
+        ],
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_mla_latent_attn_cu_9bc397d813mla_tc_kernelILi1ELb0ELi1EEEvNS1_7DevArgsE": [
+          8,
+          8
+        ],
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_mla_latent_attn_cu_9bc397d813mla_tc_kernelILi1ELb1ELi2EEEvNS1_7DevArgsE": [
+          4,
+          8
+        ],
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_mla_latent_attn_cu_9bc397d813mla_tc_kernelILi2ELb1ELi2EEEvNS1_7DevArgsE": [
+          172,
+          160
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/native_mmvq.cu": {
+      "deps_sha256": "d29384f70d5c492f082a643630facf40c3c7cc9e05fd4384c2917c175c4ad8f2",
+      "entries": {
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi1ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          276,
+          276
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi1ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          44,
+          40
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi1ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          288,
+          284
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi1ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          984,
+          1108
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi1ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1444,
+          1564
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi2ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          88,
+          100
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi2ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          312,
+          328
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi2ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          128,
+          124
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi2ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          132,
+          128
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi2ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          496,
+          492
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi2ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1044,
+          1168
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi2ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1436,
+          1480
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          28
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          20,
+          40
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          8,
+          4
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          72,
+          68
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          164,
+          228
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          560,
+          588
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          528,
+          524
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          640,
+          636
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1024,
+          1056
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1308,
+          1416
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1600,
+          1616
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi4ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          60,
+          108
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi4ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          8,
+          4
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi4ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          20,
+          16
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi4ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          304,
+          300
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi4ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          360,
+          404
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi4ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          700,
+          744
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi4ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          628,
+          624
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi4ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          676,
+          672
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi4ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1148,
+          1284
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi4ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1540,
+          1612
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi4ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1804,
+          1784
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi5ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          28
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi5ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          28
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi5ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          92,
+          136
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi5ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          104,
+          100
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi5ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          104,
+          100
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi5ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          352,
+          348
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi5ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          520,
+          572
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi5ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          844,
+          864
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi6ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          28
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi6ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          44,
+          56
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi6ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          36,
+          64
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi6ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          116,
+          172
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi6ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          116,
+          112
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi6ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          192,
+          188
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi6ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          576,
+          572
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi6ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          628,
+          624
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi6ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          904,
+          868
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi7ELi1ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          16,
+          48
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi7ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          28
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi7ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          116,
+          124
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi7ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          36,
+          48
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi7ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          196,
+          224
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi7ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          252,
+          248
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi7ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          436,
+          432
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi7ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          728,
+          724
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi7ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          772,
+          768
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi7ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1048,
+          988
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi8ELi1ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          44,
+          72
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi8ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          44,
+          76
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi8ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          24,
+          40
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi8ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          220,
+          248
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi8ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          408,
+          404
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi8ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          604,
+          600
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi8ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          864,
+          892
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi8ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          836,
+          832
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi8ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1124,
+          1096
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi1ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          244,
+          244
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi1ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          564,
+          632
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi1ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          252,
+          248
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi1ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          280,
+          276
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi1ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          408,
+          404
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi1ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1872,
+          2020
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi1ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          2220,
+          2232
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi2ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          52,
+          48
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi2ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          360,
+          376
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi2ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          696,
+          768
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi2ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          392,
+          388
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi2ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          408,
+          404
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi2ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          700,
+          692
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi2ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1748,
+          1780
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi2ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          2128,
+          2080
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          28
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          44,
+          84
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          164,
+          196
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          8,
+          4
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          188,
+          184
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          540,
+          560
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          824,
+          800
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          604,
+          600
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          708,
+          704
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1320,
+          1496
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1932,
+          1960
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi3ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          2296,
+          2196
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          20,
+          48
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          112,
+          160
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          20,
+          16
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          120,
+          116
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          420,
+          416
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          668,
+          696
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          972,
+          968
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          892,
+          888
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          888,
+          884
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1368,
+          1540
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          2108,
+          2080
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi4ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          2556,
+          2444
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi5ELi1ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          24,
+          52
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi5ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          16,
+          36
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi5ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          20,
+          32
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi5ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          28
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi5ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          180,
+          232
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi5ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          124,
+          120
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi5ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          144,
+          140
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi5ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          448,
+          444
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi5ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          812,
+          888
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi5ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1064,
+          1028
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi6ELi1ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          8,
+          20
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi6ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          80,
+          84
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi6ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          12
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi6ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          316,
+          332
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi6ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          224,
+          220
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi6ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          296,
+          292
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi6ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          652,
+          648
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi6ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          964,
+          1008
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi6ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1216,
+          1148
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi7ELi1ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          28
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi7ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          92,
+          104
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi7ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          128,
+          144
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi7ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          88,
+          112
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi7ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          392,
+          408
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi7ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          368,
+          364
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi7ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          496,
+          492
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi7ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          832,
+          856
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi7ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1088,
+          1140
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi7ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1328,
+          1276
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi8ELi1ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          8,
+          20
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi8ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          116,
+          124
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi8ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          68,
+          84
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi8ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          52,
+          72
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi8ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          380,
+          400
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi8ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          508,
+          504
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi8ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          704,
+          700
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi8ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          968,
+          1056
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi8ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1076,
+          1040
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ5KELi8ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1316,
+          1204
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi1ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          264,
+          288
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi1ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          20,
+          20
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi1ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          24,
+          24
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi1ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          192,
+          188
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi1ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          984,
+          884
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi1ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1444,
+          1276
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi2ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          76,
+          72
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi2ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          400,
+          356
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi2ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          48,
+          44
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi2ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          36,
+          32
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi2ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          420,
+          424
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi2ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1292,
+          1220
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi2ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1616,
+          1436
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi3ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          52,
+          48
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi3ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          20,
+          36
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi3ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          24,
+          44
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi3ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          180,
+          212
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi3ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          652,
+          636
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi3ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          244,
+          248
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi3ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          408,
+          412
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi3ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          948,
+          1232
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi3ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1728,
+          1632
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi3ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          2304,
+          2324
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi4ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          8,
+          24
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi4ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          24,
+          20
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi4ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          20,
+          16
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi4ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          8,
+          4
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi4ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          308,
+          276
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi4ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          796,
+          780
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi4ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          512,
+          516
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi4ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          548,
+          552
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi4ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1012,
+          1248
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi4ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1964,
+          1852
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi4ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          2696,
+          2724
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi5ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          28
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi5ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          24,
+          36
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi5ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          24,
+          52
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi5ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          180,
+          176
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi5ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          376,
+          352
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi5ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          700,
+          660
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi6ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          24
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi6ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          80,
+          80
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi6ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          8,
+          8
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi6ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi6ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          280,
+          276
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi6ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          436,
+          396
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi6ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          832,
+          804
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi7ELi1ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          48,
+          88
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi7ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          28,
+          60
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi7ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          8,
+          20
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi7ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          64,
+          64
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi7ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          88,
+          104
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi7ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          84,
+          80
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi7ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          60,
+          56
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi7ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          424,
+          420
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi7ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          540,
+          504
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi7ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          960,
+          920
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi8ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          16,
+          52
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi8ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          44,
+          72
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi8ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          8,
+          8
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi8ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          124,
+          124
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi8ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          304,
+          340
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi8ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          276,
+          312
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi8ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          692,
+          732
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi8ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          676,
+          640
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ6KELi8ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1104,
+          1064
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi1ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          60,
+          68
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi1ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          528,
+          580
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi1ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          108,
+          104
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi1ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          108,
+          104
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi1ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          240,
+          236
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi1ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1372,
+          1296
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi1ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1692,
+          1512
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi2ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          216,
+          184
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi2ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          688,
+          704
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi2ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          180,
+          184
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi2ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          168,
+          164
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi2ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          472,
+          468
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi2ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1500,
+          1344
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi2ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1784,
+          1496
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          28
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          24
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          20,
+          20
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          8
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          8
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          120,
+          116
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          544,
+          496
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          864,
+          880
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          464,
+          460
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          476,
+          472
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          820,
+          808
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1764,
+          1560
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi3ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          2036,
+          1708
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi4ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          60,
+          92
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi4ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          16,
+          16
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi4ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          236,
+          232
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi4ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          632,
+          628
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi4ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          984,
+          1008
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi4ELi4ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          716,
+          712
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi4ELi4ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          712,
+          708
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi4ELi4ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1196,
+          1332
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi4ELi4ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1924,
+          1680
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi4ELi4ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          2292,
+          1968
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi5ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          24
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi5ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          132,
+          148
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi5ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          360,
+          348
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi5ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          340,
+          328
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi5ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          504,
+          516
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi5ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          824,
+          820
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi5ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1116,
+          1164
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi6ELi1ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi6ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi6ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi6ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi6ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          208,
+          216
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi6ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          308,
+          292
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi6ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          320,
+          304
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi6ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          644,
+          672
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi6ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          896,
+          896
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi6ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1192,
+          1204
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi7ELi1ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          156,
+          164
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi7ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          108,
+          116
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi7ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          132,
+          140
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi7ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          76,
+          80
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi7ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          460,
+          444
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi7ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          420,
+          412
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi7ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          444,
+          428
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi7ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          720,
+          744
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi7ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1080,
+          1092
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi7ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1380,
+          1404
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi8ELi1ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi8ELi1ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          12,
+          28
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi8ELi1ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          20,
+          36
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi8ELi1ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          308,
+          324
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi8ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          588,
+          568
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi8ELi2ELi0ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          604,
+          592
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi8ELi2ELi0ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          896,
+          972
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi8ELi2ELi2ELi4ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1244,
+          1232
+        ],
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_7IlIQ4XSELi8ELi2ELi2ELi5ELb1EEEvPKNT_1F5BlockEPKiPKfPfii": [
+          1496,
+          1548
+        ]
+      },
+      "upstream_sm86_aliases": {
+        "_ZN6strata7kernels47_GLOBAL__N__00000000_14_native_mmvq_cu_02b5bc2824native_mmvq_il_pf_kernelINS1_5IlQ4KELi3ELi2ELi0ELi4ELb0EEEvPKNT_1F5BlockEPKiPKfPfii": "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)"
+      }
+    },
+    "engine/src/kernels/cuda/qsa_decode_attn.cu": {
+      "deps_sha256": "54b2de52337997f6060a2851541a2b506dfa3f0092da007e18488474a2967784",
+      "entries": {
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_qsa_decode_attn_cu_1052447223attn_chunk_kernel_pre75ILi1ELi8ELb0ELb0ELi16EEEvPKfNS0_12QsaAttnPoolsEPKiS7_iifPfS8_S8_iix": [
+          8,
+          8
+        ],
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_qsa_decode_attn_cu_1052447223attn_chunk_kernel_pre75ILi2ELi2ELb0ELb0ELi4EEEvPKfNS0_12QsaAttnPoolsEPKiS7_iifPfS8_S8_iix": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_qsa_decode_attn_cu_1052447231attn_verify_shared_chunk_kernelILi0EEEvPKfNS0_12QsaAttnPoolsEPKiS7_S7_iifPfS8_S8_iix": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_qsa_decode_attn_cu_1052447231attn_verify_shared_chunk_kernelILi1EEEvPKfNS0_12QsaAttnPoolsEPKiS7_S7_iifPfS8_S8_iix": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_qsa_decode_attn_cu_1052447231attn_verify_shared_chunk_kernelILi2EEEvPKfNS0_12QsaAttnPoolsEPKiS7_S7_iifPfS8_S8_iix": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_qsa_decode_attn_cu_1052447231attn_verify_shared_chunk_kernelILi3EEEvPKfNS0_12QsaAttnPoolsEPKiS7_S7_iifPfS8_S8_iix": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_qsa_decode_attn_cu_1052447231attn_verify_shared_chunk_kernelILi5EEEvPKfNS0_12QsaAttnPoolsEPKiS7_S7_iifPfS8_S8_iix": [
+          4,
+          4
+        ],
+        "_ZN6strata7kernels51_GLOBAL__N__00000000_18_qsa_decode_attn_cu_1052447232attn_cascade_suffix_chunk_kernelILi3EEEvPKfNS1_18QsaAttnLegacySlotsEPKiS7_PKNS0_14QsaCascadeDescEiifPfSB_SB_iiix": [
+          4,
+          4
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/qsa_select.cu": {
+      "deps_sha256": "49b1f8fbac6e05207d9a7fd381531ee235a6f3a38ecd1385503de9eb653f1d12",
+      "entries": {
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_qsa_select_cu_3fed58be21block_topk_reg_kernelILi33EEEvPKfPKixxPi": [
+          92,
+          288
+        ],
+        "_ZN6strata7kernels46_GLOBAL__N__00000000_13_qsa_select_cu_3fed58be22block_scores_dx_kernelILi2EEEvPKfS4_PKixPf": [
+          20,
+          20
+        ]
+      }
+    },
+    "engine/src/kernels/cuda/verify_kernels.cu": {
+      "deps_sha256": "b9d4581f3a37d8922e09bcbe550e8a1d7ddb8280873e516725e786743180a88e",
+      "entries": {
+        "_ZN6strata7kernels50_GLOBAL__N__00000000_17_verify_kernels_cu_2aa73ed619gdn_deferred_kernelENS0_17GdnDeferredGroupsEPKfiS4_S4_S4_S4_fPfii": [
+          28,
+          28
+        ]
+      }
+    },
+    "engine/src/prefill/kernels.cu": {
+      "deps_sha256": "aff366dc763690d95ee1cf6abe2c16a6d81cb45517761b8db6b2c0d20bec29d1",
+      "entries": {
+        "_ZN6strata7prefill43_GLOBAL__N__00000000_10_kernels_cu_3f6a4b8818gdn_tc_prep_kernelILi1EEEvPKfS4_S4_PtPfP6float4S5_S5_xx": [
+          8,
+          4
+        ],
+        "_ZN6strata7prefill43_GLOBAL__N__00000000_10_kernels_cu_3f6a4b8818gdn_tc_scan_kernelILb0ELb0ELi3ELi1EEEvPfPKfPKtS5_PK6float4S7_S7_S3_xixS5_S5_fPtx": [
+          104,
+          104
+        ],
+        "_ZN6strata7prefill43_GLOBAL__N__00000000_10_kernels_cu_3f6a4b8818gdn_tc_scan_kernelILb0ELb1ELi3ELi1EEEvPfPKfPKtS5_PK6float4S7_S7_S3_xixS5_S5_fPtx": [
+          136,
+          128
+        ],
+        "_ZN6strata7prefill43_GLOBAL__N__00000000_10_kernels_cu_3f6a4b8818gdn_tc_scan_kernelILb0ELb1ELi3ELi2EEEvPfPKfPKtS5_PK6float4S7_S7_S3_xixS5_S5_fPtx": [
+          116,
+          116
+        ]
+      }
+    },
+    "engine/src/prefill/moe_fused_iq.cu": {
+      "deps_sha256": "b48508ff4db555b23686bfbdbb469bc099ec79116a6821b862534ccc4256961a",
+      "entries": {
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi12ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          84,
+          96
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi12ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          68,
+          76
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi12ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          68,
+          80
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi12ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          68,
+          72
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi13ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          72,
+          68
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi13ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          104,
+          108
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi13ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          64,
+          72
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi13ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          76,
+          84
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi144ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          12,
+          12
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi144ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          12,
+          12
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi14ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi14ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          40,
+          40
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi14ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          104,
+          120
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi14ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          84,
+          104
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi16ELb1ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi16ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi16ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi17ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          36,
+          36
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi17ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          36,
+          36
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi17ELb1ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          36,
+          32
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi17ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          44,
+          40
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi17ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          44,
+          40
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi18ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          12,
+          12
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi20ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi21ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi21ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi21ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi21ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi22ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          36,
+          36
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi22ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          36,
+          36
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi22ELb1ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          40,
+          36
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi22ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          56,
+          96
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi22ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          44,
+          40
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi23ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi23ELb1ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi40ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          28,
+          28
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi40ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          28,
+          28
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi40ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          44,
+          36
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi40ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          44,
+          36
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi42ELb0ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi42ELb1ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi42ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi42ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi6ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi7ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          64,
+          68
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13native_kernelILi7ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          64,
+          68
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13queued_kernelILi13ELb0EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          24,
+          24
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13queued_kernelILi13ELb1EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          32,
+          32
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd13queued_kernelILi14ELb0EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          36,
+          36
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd18native_kernel_dm16ILi12ELi2EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          84,
+          96
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd18native_kernel_dm16ILi12ELi4EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          68,
+          76
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd18native_kernel_dm16ILi13ELi2EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          72,
+          68
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd18native_kernel_dm16ILi13ELi4EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          104,
+          108
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd18native_kernel_dm16ILi14ELi2EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd18native_kernel_dm16ILi14ELi4EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          40,
+          40
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd18whole_stage_kernelILi13ELb0ELi2ELi2ELi512ELb0EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          44,
+          48
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd18whole_stage_kernelILi13ELb1ELi2ELi2ELi512ELb0EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7prefill5fused48_GLOBAL__N__00000000_15_moe_fused_iq_cu_2ba75fdd18whole_stage_kernelILi14ELb0ELi2ELi2ELi512ELb0EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          60,
+          72
+        ]
+      }
+    },
+    "engine/src/prefill/moe_fused_iq_q36.cu": {
+      "deps_sha256": "6a1a4af6ac43139e592e81c9736a1092e1ec70bd5c80a93199521a389a38858b",
+      "entries": {
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi11ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          32,
+          32
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi12ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          84,
+          96
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi12ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          68,
+          76
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi12ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          68,
+          80
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi12ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          68,
+          72
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi13ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          72,
+          68
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi13ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          104,
+          108
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi13ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          64,
+          72
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi13ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          76,
+          84
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi144ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi144ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi14ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi14ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          40,
+          40
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi14ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          64,
+          76
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi14ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          64,
+          64
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi16ELb1ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          32,
+          32
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi17ELb1ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          48,
+          52
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi17ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          36,
+          52
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi17ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          36,
+          52
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi20ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi21ELb1ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi22ELb1ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          44,
+          48
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi22ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          56,
+          60
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi22ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          36,
+          52
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi23ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi23ELb1ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi40ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          28,
+          28
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi40ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          28,
+          28
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi40ELb1ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          44,
+          60
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi40ELb1ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          44,
+          60
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi42ELb0ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi42ELb1ELi2ELi256ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          16,
+          16
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi6ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          4,
+          4
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi7ELb0ELi2ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          64,
+          68
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d013native_kernelILi7ELb0ELi4ELi512ELb0EEEvNSt11conditionalIXeqT2_Li512EENS1_5BatchENS1_9WideBatchEE4typeENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          64,
+          68
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d018native_kernel_dm16ILi12ELi2EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          84,
+          96
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d018native_kernel_dm16ILi12ELi4EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          68,
+          76
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d018native_kernel_dm16ILi13ELi2EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          72,
+          68
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d018native_kernel_dm16ILi13ELi4EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          104,
+          108
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d018native_kernel_dm16ILi14ELi2EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          8,
+          8
+        ],
+        "_ZN6strata7prefill9fused_q3652_GLOBAL__N__00000000_19_moe_fused_iq_q36_cu_3cea77d018native_kernel_dm16ILi14ELi4EEEvNS1_5BatchENS1_10NativeGeomENS2_6TablesEPKhPKiPhPf": [
+          40,
+          40
+        ]
+      }
+    }
+  },
+  "geometry": "q4_lite",
+  "host": "MSVC 19.44.35230 x64",
+  "sm": "sm_86",
+  "toolkit": "12.8.93",
+  "upstream": "5a390ff9c9b4091b4dfa290328e0588fcdf18537"
+}

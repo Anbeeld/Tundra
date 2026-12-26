@@ -99,6 +99,8 @@ python -m pip install -r requirements.txt
 bin/shuntmod --version
 ```
 
+The Windows x64 CUDA 12.8 archive targets SM 8.6. Install the NVIDIA driver, Python and the packages in requirements.txt. Run `bin\shuntmod.cmd --version`. Use `strata-glimmer.exe` for Glimmer. The separate Glimmer SM86 runner requires Linux.
+
 Want to compile yourself (Linux or Windows)? See [Building from source](BUILDING.md).
 
 ## Hardware

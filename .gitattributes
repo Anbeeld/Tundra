@@ -37,3 +37,15 @@ engine/third_party/strata-gguf-py/** text eol=lf
 # the image gate's recorded data (merges with their ranks, expected token ids, table hashes) is read byte for byte by the test programs
 # (terminal/tools/test_te_tokenizer.py: a CR at a line end made every merge unknown on a Windows checkout); never convert its line endings
 terminal/tools/image/gate/data/** -text
+
+# Signed references, license exceptions and source audits compare exact bytes.
+downstream/gates/*.json text eol=lf
+downstream/legal/** text eol=lf
+NOTICE text eol=lf
+THIRD_PARTY_LICENSES.md text eol=lf
+third_party/project-maya/** text eol=lf
+tools/check_no_*.py text eol=lf
+docs/bench-results/2026-10-0[2-7]-community-*/README.md text eol=lf
+docs/history/apps/host/audit-fixes/README.md text eol=lf
+docs/lang/README.*.md text eol=lf
+engine/sycl/include/dpct/** text eol=lf

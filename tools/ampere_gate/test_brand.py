@@ -59,6 +59,10 @@ for line in sys.stdin:
     if line.strip() == 'QUIT': break
 """)
     exe.chmod(0o700)
+    if sys.platform == "win32":
+        script = exe
+        exe = script.with_suffix(".cmd")
+        exe.write_text(f'@"{sys.executable}" "{script}" %*\n')
     env = {k: v for k, v in (("STRATA_TEST_SETTING", legacy), (key, current)) if v is not None}
     config = tmp_path / "config.json"
     config.write_text(
@@ -112,23 +116,23 @@ for line in sys.stdin:
         cli._serve_foreground(server._main, server_args, plan, output=args.output, quiet=False)
 
 
-def test_cpp(tmp_path):
-    exe = tmp_path / "brand"
-    subprocess.run(
-        [
-            "c++",
-            "-std=c++17",
-            "-I",
-            ROOT / "engine/include",
-            f'-DSTRATA_BRAND_PREFIX="{brand.ENV_PREFIX}"',
-            Path(__file__).with_name("test_brand.cpp"),
-            ROOT / "downstream/brand/env_alias.cpp",
-            "-o",
-            exe,
-        ],
-        check=True,
-    )
-    env = {"STRATA_EARLY": "old", brand.ENV_PREFIX + "EARLY": "current"}
+@pytest.mark.parametrize("alias_first", [False, True])
+def test_cpp(tmp_path, alias_first):
+    win = sys.platform == "win32"
+    exe = tmp_path / ("brand.exe" if win else "brand")
+    sources = [Path(__file__).with_name("test_brand.cpp"), ROOT / "downstream/brand/env_alias.cpp"]
+    if alias_first:
+        sources.reverse()
+    prefix = f'STRATA_BRAND_PREFIX="{brand.ENV_PREFIX}"'
+    if win:
+        cmd = ["cl", "/EHsc", "/std:c++17", "/I", ROOT / "engine/include", "/D" + prefix,
+               *sources, "/Fe:" + str(exe)]
+    else:
+        cmd = ["c++", "-std=c++17", "-I", ROOT / "engine/include", "-D" + prefix, *sources, "-o", exe]
+    subprocess.run(cmd, check=True, cwd=tmp_path)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("STRATA_", brand.ENV_PREFIX))}
+    env["STRATA_EARLY"] = "old"
+    env[brand.ENV_PREFIX + "EARLY"] = "current"
     proc = subprocess.run([exe], env=env, capture_output=True, text=True, check=True)
     assert proc.stderr.count("deprecated") == 1
 
@@ -136,7 +140,7 @@ def test_cpp(tmp_path):
 def test_old_cache(tmp_path):
     (tmp_path / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.24)
 project(probe NONE)
-include("{ROOT}/engine/cmake/BrandShell.cmake")
+include("{ROOT.as_posix()}/engine/cmake/BrandShell.cmake")
 file(WRITE "${{CMAKE_BINARY_DIR}}/value" "${{STRATA_GEOMETRY}}")
 """)
     key = brand.ENV_PREFIX + "GEOMETRY"
@@ -273,8 +277,9 @@ assert b.UPDATE_FEED_URL=='https://example.org/releases/feed.json'
     build = tmp_path / "build"
     subprocess.run(["cmake", "-S", cmake.parent, "-B", build, "-DTESTPRODUCT_GEOMETRY=q4_lite"], check=True)
     assert "STRATA_GEOMETRY:STRING=q4_lite" in (build / "CMakeCache.txt").read_text()
-    assert (build / "cli/strata").resolve() == build / "cli/test-product"
-    assert subprocess.check_output([build / "cli/test-product"], text=True).strip() == "probe"
+    if sys.platform != "win32":
+        assert (build / "cli/strata").resolve() == build / "cli/test-product"
+        assert subprocess.check_output([build / "cli/test-product"], text=True).strip() == "probe"
     cfg["update_feed_url"] = "https://github.com/Niko1221/Strata/releases/latest/download/x"
     manifest.write_text(json.dumps(cfg))
     err = subprocess.run(
@@ -305,14 +310,16 @@ def test_terminal_bundle(tmp_path):
     for directory in ("strata_control", "strata_cli"):
         shutil.copytree(ROOT / "terminal" / directory, tmp_path / directory)
     (tmp_path / "bin").mkdir()
-    shutil.copy2(ROOT / "terminal/bin/strata", tmp_path / "bin/strata")
-    (tmp_path / "bin/strata").chmod(0o755)
+    suffix = ".cmd" if sys.platform == "win32" else ""
+    launcher = "strata" + suffix
+    shutil.copy2(ROOT / "terminal/bin" / launcher, tmp_path / "bin" / launcher)
+    (tmp_path / "bin" / launcher).chmod(0o755)
     shutil.copy2(ROOT / "terminal/strata.py", tmp_path / "strata.py")
-    brand.stage_package(tmp_path, ["strata"])
+    brand.stage_package(tmp_path, [launcher])
     env = dict(os.environ, STRATA_PYTHON="/missing")
     env[brand.ENV_PREFIX + "PYTHON"] = sys.executable
-    output = subprocess.check_output([tmp_path / "bin" / brand.CLI_PROG, "--version"], env=env, text=True)
+    output = subprocess.check_output([tmp_path / "bin" / (brand.CLI_PROG + suffix), "--version"], env=env, text=True)
     assert output.startswith(brand.CLI_PROG + " ")
     assert brand.package_name("1", "linux") == brand.CLI_PROG + "-terminal-1-linux"
-    assert (tmp_path / "bin/strata").exists()
+    assert (tmp_path / "bin" / launcher).exists()
     assert (tmp_path / "strata_control/brand.json").read_bytes() == (ROOT / "brand/brand.json").read_bytes()

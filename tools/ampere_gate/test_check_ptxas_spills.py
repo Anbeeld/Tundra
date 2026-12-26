@@ -1,3 +1,4 @@
+import sys
 import hashlib
 import json
 from pathlib import Path
@@ -79,6 +80,9 @@ def test_receipt(tmp_path):
     tool = tmp_path / "dump"
     tool.write_text("#!/bin/sh\ncat <<'EOF'\n" + DUMP + "EOF\n")
     tool.chmod(0o700)
+    if sys.platform == "win32":
+        tool = tool.with_suffix(".cmd")
+        tool.write_text("@echo off\n" + "".join("echo " + line + "\n" for line in DUMP.splitlines()))
 
     def verify():
         return gate.verify(obj, "a.cu", {"sm_86"}, tool)
@@ -327,3 +331,23 @@ def test_replay_source_root(tmp_path, monkeypatch):
     assert policy.source_root(previous / "engine/src/entry.cu") == previous
     with pytest.raises(ValueError, match="cannot locate"):
         policy.source_root(tmp_path / "other/src/entry.cu")
+
+
+def test_windows_signatures(monkeypatch):
+    from . import spill_policy as policy
+
+    symbol = "_ZN47_GLOBAL__N__629c4860_14_native_mmvq_cu_02b5bc2824kernelILi5EEEv"
+    other_root = symbol.replace("629c4860", "abcdef01")
+    assert policy.windows_signature(symbol) == policy.windows_signature(other_root)
+    assert policy.windows_signature(symbol) != policy.windows_signature(symbol.replace("Li5", "Li6"))
+    monkeypatch.setattr(policy.shutil, "which", lambda _: None)
+    assert policy.windows_signature("?func@@YAHH@Z") == "?func@@YAHH@Z"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Ninja paths and MSVC tools")
+def test_windows_tools():
+    from . import spill_policy as policy
+
+    command = r'python "D:\gate tools\capture.py" "D:\CUDA tools\NVCC.EXE" -c "D:\src files\a.cu" -o a.obj'
+    assert gate.objects(command) == {Path("a.obj"): r"D:\src files\a.cu"}
+    assert policy.windows_signature("?func@@YAHH@Z") == "int __cdecl func(int)"

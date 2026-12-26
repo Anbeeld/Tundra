@@ -49,7 +49,7 @@ def pending(repo):
         raise SystemExit("Incomplete workflow inventory")
     active = []
     for name in BLOCK:
-        rows = [w for w in data["workflows"] if w["path"] == str(ROOT / name)]
+        rows = [w for w in data["workflows"] if w["path"] == (ROOT / name).as_posix()]
         if len(rows) != 1 or rows[0]["state"] not in ("active", "disabled_manually"):
             raise SystemExit(f"Missing, ambiguous or unexpected state: {name}")
         if rows[0]["state"] == "active":

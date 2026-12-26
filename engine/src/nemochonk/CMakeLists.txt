@@ -295,10 +295,10 @@ if(STRATA_BUILD_TESTS OR _nc_standalone)
   add_test(NAME nc_profile_compatibility COMMAND nc_eprof_test "${CMAKE_CURRENT_BINARY_DIR}/nc_eprof_case")
 endif()
 
-option(STRATA_NANO_SM86 "Additional Nano safetensors split/TP4 backend (Linux x86-64)" OFF)
+option(STRATA_NANO_SM86 "Additional Nano safetensors backend (Linux or Windows x86-64)" OFF)
 if(STRATA_NANO_SM86)
-  if(NEMOCHONK_HIP OR NOT _nc_is_x86 OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    message(FATAL_ERROR "STRATA_NANO_SM86 needs Linux x86-64 and CUDA")
+  if(NEMOCHONK_HIP OR NOT _nc_is_x86 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows)$")
+    message(FATAL_ERROR "STRATA_NANO_SM86 needs Linux or Windows x86-64 and CUDA")
   endif()
   # Use NCX preprocessing and encoders with the original checkpoint's BF16 weights.
   # Do not link the quantized NCX trunk into the safetensors backend.
@@ -312,7 +312,11 @@ if(STRATA_NANO_SM86)
   add_library(nano86 STATIC sm86/nc_cpu_mxfp4.cpp sm86/nc_cpu_mxfp4_avx2.cpp
     sm86/nc_kernels.cu sm86/nc_engine.cu nc_sk_dispatch.cpp
     ${_engine_root}/src/quant/sk_codecs_base.cpp ${_engine_root}/src/quant/x86/sk_codecs_avx2.cpp)
-  set_source_files_properties(sm86/nc_cpu_mxfp4_avx2.cpp PROPERTIES COMPILE_OPTIONS "-O3;-mavx2;-mfma;-mf16c")
+  if(MSVC)
+    set_source_files_properties(sm86/nc_cpu_mxfp4_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+  else()
+    set_source_files_properties(sm86/nc_cpu_mxfp4_avx2.cpp PROPERTIES COMPILE_OPTIONS "-O3;-mavx2;-mfma;-mf16c")
+  endif()
   target_compile_definitions(nano86 PRIVATE NC_HAVE_AVX2_TU=1)
   target_compile_options(nano86 PRIVATE "$<$<COMPILE_LANGUAGE:CUDA>:-O3;--use_fast_math;--expt-relaxed-constexpr>")
   target_include_directories(nano86 PUBLIC sm86 ${_engine_root}/include ${_engine_root} PRIVATE ${_engine_root}/src/quant)
