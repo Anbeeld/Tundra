@@ -222,6 +222,7 @@ bool ShardedHead::prepare(int ranks, const void* weights, int type, int input, i
                     head_check(cudaMemcpy(static_cast<char*>(r.weight)+off,staging.data(),n,
                                           cudaMemcpyHostToDevice),"host shard copy");
                 }
+                head_check(cudaStreamSynchronize(nullptr),"host shard ready");
             } else {
                 head_check(cudaMemcpyPeerAsync(r.weight,devices[g],static_cast<const char*>(weights)+first,
                                                devices[0],bytes,r.stream),"weight copy");

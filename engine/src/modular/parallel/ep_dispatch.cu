@@ -143,10 +143,11 @@ struct ExpertDispatcher::Impl {
         if (cpu && !cfg.cpu) throw std::invalid_argument("CPU-owned experts require a cold callback");
         const size_t entries=size_t(cfg.max_tokens)*cfg.top_k;
         const size_t values=size_t(cfg.max_tokens)*cfg.width;
-        c.select(0);
+        auto root=c.select(0);
         map.allocate(cfg.owners.size());
-        check(cudaMemcpy(map.ptr,cfg.owners.data(),cfg.owners.size()*sizeof(ExpertLocation),
-                         cudaMemcpyHostToDevice),"upload expert owners");
+        check(cudaMemcpyAsync(map.ptr,cfg.owners.data(),cfg.owners.size()*sizeof(ExpertLocation),
+                              cudaMemcpyHostToDevice,root),"upload expert owners");
+        check(cudaStreamSynchronize(root),"expert map ready");
         counts.allocate(c.n);
         error.allocate(1);
         slots.allocate(entries*cfg.width);

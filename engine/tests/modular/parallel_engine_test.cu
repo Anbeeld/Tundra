@@ -41,6 +41,9 @@ template<class T> struct Buffer {
         strata::tp::Restore guard;
         CK(cudaSetDevice(dev));
         CK(cudaMemcpy(ptr,src,n*sizeof(T),cudaMemcpyHostToDevice));
+        // A pageable upload may return after staging, before the DMA ends.
+        // The nonblocking graph stream has no dependency on stream zero.
+        CK(cudaStreamSynchronize(nullptr));
     }
     std::vector<T> get(size_t n) {
         strata::tp::Restore guard;
@@ -203,13 +206,21 @@ void collectives(ParallelismEngine& e, RankGroup g) {
                         n,name,us,size*4/(1000*us),transfers*size*4/(1000*us),time_us(gather,s));
         }
     }
-    packets[0].put(host.data(),bytes);
     if (n>1) {
         Graph relay;
         relay.capture(s,[&]{ e.relay_prefill(g,p,bytes); });
-        relay.replay(s);
-        CK(cudaStreamSynchronize(s));
-        for (int i=1; i<n; ++i) require(packets[i].get(bytes)==host,"striped relay");
+        for (int rep=0; rep<8; ++rep) {
+            for (auto& byte : host) byte^=static_cast<unsigned char>(rep+1);
+            packets[0].put(host.data(),bytes);
+            relay.replay(s);
+            CK(cudaStreamSynchronize(s));
+            for (int i=1; i<n; ++i) {
+                auto got=packets[i].get(bytes);
+                const auto at=std::mismatch(got.begin(),got.end(),host.begin()).first-got.begin();
+                if (at!=bytes) throw std::runtime_error("striped relay rank "+std::to_string(i)+
+                    " replay "+std::to_string(rep)+" byte "+std::to_string(at));
+            }
+        }
     }
 }
 
