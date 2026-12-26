@@ -27,9 +27,37 @@ interleaved RGB input. The original weight files stay unchanged.
 - `SHUNTMOD_INK_STOCK_IQ1_M=1` additionally reproduces the v0.2.43 SF4
   conversion of IQ1_M layers for comparisons. Leave it unset to run native
   IQ1_M. A conversion can change generated tokens.
-- `SHUNTMOD_INK_VERIFY_IQ=1` selects experimental FP16 MMA for supported
-  homogeneous layers at widths 1 to 8. Its reduction differs from DP4A and
-  token IDs can diverge. Leave it unset for parity checks with stock.
+- `SHUNTMOD_INK_VERIFY_IQ=1` keeps both G32 activation roundings. For
+  homogeneous GSQ layers at widths 1 to 8 it uses a split INT8 tensor-core
+  down projection for IQ4_NL. Q2_0 and gate/up keep their lane-wise sums.
+  FP16 experts are retained as a numerical test reference only.
+- `SHUNTMOD_INK_LOOKUP=1` lets single-slot DSpark on sm_86 propose a repeated
+  suffix before running the drafter. It looks back up to 8192 tokens, matches
+  3 to 32 IDs, and offers up to 7 tokens. The target still verifies every
+  proposal. No match falls through to the existing beam search.
+- For greedy comparisons keep the same prompt, KV type, compact setting and
+  control vector. Check the actual ID stream, not only the decoded string.
+  The global FP8 path uses the same per-row attention reduction when the
+  allocated cache reaches the tensor-core rule threshold.
+
+## Numerical checks
+
+With a CUDA 12.8 sm_86 build directory in `B`, run the standalone tests
+from the repository root on an available card. The CPU reference uses
+double accumulation of decoded weights, both with and without rounded inputs.
+
+```sh
+c++ -std=c++20 -O2 downstream/inkling/test_lookup.cpp -o "$TMPDIR/lookup_test"
+"$TMPDIR/lookup_test"
+inc="-Iengine/src/inkling2/cuda -Iengine/include -I$B/strata_geometry"
+nvcc -O3 -arch=sm_86 -std=c++20 --expt-relaxed-constexpr $inc \
+  -DINK_VERIFY_IQ_CPU_REFERENCE engine/src/inkling2/cuda/ink_verify_iq_test.cu \
+  "$B/libstrata_quant.a" -lcublas -lgomp -o "$TMPDIR/g32test"
+nvcc -O3 -arch=sm_86 -std=c++20 --expt-relaxed-constexpr $inc \
+  downstream/inkling/test_tc_verify.cu -lcublas -o "$TMPDIR/tctest"
+"$TMPDIR/g32test"
+"$TMPDIR/tctest"
+```
 
 ## Origin
 

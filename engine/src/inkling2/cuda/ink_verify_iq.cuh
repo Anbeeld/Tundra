@@ -580,7 +580,7 @@ inline bool requested(const char* flag, unsigned gu, unsigned down) {
     return gu==16 || gu==17 || gu==18 || gu==19 || gu==21 || gu==22 || gu==29;
 }
 
-inline bool launch(cudaStream_t st, int T, int groups, const uint8_t* base, const InkExpertDev* ex,
+inline bool launch_fp16(cudaStream_t st, int T, int groups, const uint8_t* base, const InkExpertDev* ex,
                    const InkLayerMoeInfo& info, const float* x, InkMoeWorkspace& ws) {
     if (T<1 || T>8 || !info.verify_iq) return false;
     const unsigned ty=info.gguf_gu_t;
@@ -639,4 +639,5 @@ inline bool launch(cudaStream_t st, int T, int groups, const uint8_t* base, cons
         experts_block_down_q2_kernel<4><<<d,128,0,st>>>(base,ex,ws.tb,h,ws.topk_w,ws.y_pair);
     return true;
 }
+#include "../../../../downstream/inkling/verify_exact.cuh"
 } // namespace verify_iq

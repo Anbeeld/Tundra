@@ -21,6 +21,7 @@
 #include <cuda_fp8.h>
 
 namespace strata::ink {
+#include "../../../../downstream/inkling/tree_kv.cuh"
 
 // ---- KV Cache Representation (Native GPU FP16, FP8 E4M3, K8V8 INT8, and K8V4 INT8/INT4!) ----
 enum class InkKvDtype : int {
@@ -281,8 +282,7 @@ __global__ void __launch_bounds__(128) k_ink_post_qkv_fused(
         }
 
         if (mode == 2) {
-            // Round to FP16 when KV cache is FP16 so tree_k/tree_v are 100% bitwise identical to committed KV reads!
-            const float kv_val = (kv.kv_fmt != 0) ? val : __half2float(__float2half_rn(fminf(fmaxf(val, -65504.0f), 65504.0f)));
+            const float kv_val = ink_tree_kv(val, kv.kv_fmt, is_k, tid, sh);
             (is_k ? k_out : v_out)[(size_t)m * kInkKVDim + c] = kv_val;
             (is_k ? stage_k : stage_v)[(size_t)m * kInkKVDim + c] = val;
         } else {

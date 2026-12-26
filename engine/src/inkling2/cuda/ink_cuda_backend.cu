@@ -12,6 +12,7 @@
 #include "ink_runner.cuh"
 #include "ink_5090_draft_policy.cuh"
 #include "ink_spec.cuh"
+#include "../../../../downstream/inkling/lookup.hpp"
 #include "ink_topk.cuh"
 #include "ink_vision_cuda.cuh"
 #include "ink_vision_policy.h"
@@ -822,7 +823,7 @@ public:
                         err="control bank requires one GPU and resident experts";
                         return false;
                     }
-                    try { runner_->load_bank(opts.control_bank); }
+                    try { runner_->load_bank(opts.control_bank, runner_->max_slots); }
                     catch(const std::exception& e) { err=e.what(); return false; }
                 }
                 break;
@@ -888,7 +889,8 @@ public:
             }
         }
         strata::ink::ink_alloc_throws() = false;
-        if (dspark_ && dspark_->ready) runner_->tc_rule_block = true;   // the default rule of the tensor-core attention is for a run without the drafter (a drafter's 12-row verify lost 4 to 6 % with it)
+        if (dspark_ && dspark_->ready) runner_->tc_rule_block = dev_cc_ != 86 || !model_.moe_info[0].has_gguf;
+        lookup_ = dev_cc_ == 86 && max_slots_ == 1 && dspark_ && dspark_->ready && !dspark_->df2 && strata::ink::lookup::enabled();
         // #6770: the K/V of one slot grows through virtual memory (no copy), so with --kv-offload off it can use every free byte; what it can still hold after the drafter took its share
         // is what the context may be. The plan at the start (before the drafter's fused weights, the DFlash 2 codebooks and rings) cannot know that: the context the server announces is
         // set here, to what the card really reaches (never above what was asked), instead of a number that fails at run time with a gigabyte free.
@@ -945,7 +947,7 @@ public:
 
     uint64_t control_digest() const override { return runner_ ? runner_->control.digest : 0; }
     void control_slot(int slot,bool enabled) override {
-        if (runner_) runner_->set_bank_slot(slot,enabled);
+        if (runner_) runner_->set_bank_slot(slot,enabled,runner_->st);
     }
     bool alloc_slot(int slot, int /*max_ctx*/, KvDtype /*kv_dtype*/, std::string& err) override {
         if (!initialized_ || slot < 0 || slot >= max_slots_) {
@@ -1481,7 +1483,7 @@ public:
         kv_grow_failed_ = false;
         // Defensive KV position bounds check + elastic global KV growth (fixes #6590B CUDA error 700 & CA1JEeAx!)
         int max_pos_req = 0;
-        const bool track_pld = strata::ink::ink_rtx5060ti_cfg(gpu_id_).pld;
+        const bool track_pld = lookup_ || strata::ink::ink_rtx5060ti_cfg(gpu_id_).pld;
         for (int i = 0; i < N; ++i) {
             if (batch.pos[i] < 0 || batch.pos[i] >= eff_max_ctx_) {
                 err = "CUDA KV position " + std::to_string(batch.pos[i]) + " out of bounds [0, " + std::to_string(eff_max_ctx_) + ")";
@@ -2421,7 +2423,7 @@ public:
         max_nodes = std::min(opt5060_sp.core_graph ? opt5060_sp.c1_max_nodes : 12, runner_->tree_cap);
         const float eff_cost = (opt5060_sp.core_graph && !std::getenv("STRATA_INK_SPEC_COST")) ? opt5060_sp.c1_spec_cost : spec_cfg_.cost;
         const float eff_plain = (opt5060_sp.core_graph && !std::getenv("STRATA_INK_SPEC_PLAIN")) ? opt5060_sp.c1_spec_plain : spec_cfg_.plain;
-        bool used_root_pld = false;
+        bool used_root_pld = lookup_ && strata::ink::lookup::propose(slot0_hist_, anchor_pos, anchor_tok, std::min(max_emit, max_nodes)-1, tr, sp_log);
         const bool df2_long = dspark_->df2 && dspark_->df2_plain_ctx(anchor_pos);   // DFlash 2 on a small card at long context: plain steps
         if (opt5060_sp.pld && !slot0_hist_.empty() && !df2_long) {
             int32_t pld_cont[16];
@@ -2514,7 +2516,7 @@ public:
             if (pld_hist_.size() < end_len) pld_hist_.resize(end_len, -1);
             for (int i = 0; i < n_emit - 1; ++i) pld_hist_[(size_t)(anchor_pos + 1 + i)] = out_emitted[i];
         }
-        if (opt5060_sp.pld) {
+        if (opt5060_sp.pld || lookup_) {
             if (slot0_hist_.size() > (size_t)anchor_pos + 1) slot0_hist_.resize((size_t)anchor_pos + 1);
             for (int i = 0; i < n_emit; ++i) slot0_hist_.push_back(out_emitted[i]);
         }
@@ -3054,6 +3056,7 @@ private:
     strata::ink::Ink5090DraftPolicy dpol5090_;
     std::vector<int32_t> pld_hist_;  // Slot-0 token history for zero-cost PLD suffix lookup (5090-family drafting switch)
     std::vector<int32_t> slot0_hist_;
+    bool lookup_ = false;
     int dev_cc_ = 90;             // compute capability of the device (the drafter rule: emulated draft steps below sm_80)
     bool draft_forced_ = false;   // --draft on / STRATA_INK_DFLASH2_FORCE=1: the residency-first rule never vetoes the drafter (strata/core/ink_draft_rule.hpp)
     std::vector<std::vector<int32_t>> slot_hists_;

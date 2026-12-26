@@ -671,6 +671,7 @@ __device__ __forceinline__ uint32_t ink_iq4nl_lut4(uint32_t b) {
     return lo ^ ((lo ^ hi) & m);
 }
 
+#include "../../../../downstream/inkling/iq1m.cuh"
 // Vectorized DP4A multi-token GGUF row dot product: reads & unpacks each weight superblock ONCE across up to MAX_M tokens!
 // Covers ALL priority Unsloth quants (Q4_K=12, Q5_K=13, Q6_K=14, Q8_0=8, IQ4_XS=23, IQ3_XXS=18, Q3_K=11, Q2_K=10, Q4_0=2, Q5_0=6, IQ4_NL=20)
 // plus multi-token cached MXFP4=39, BF16=30, F16=1, F32=0!
@@ -1060,28 +1061,7 @@ __device__ __forceinline__ void ink_gguf_row_dot_multi(
             }
         }
     } else if (ggml_type == 29) {  // IQ1_M: scales carry the four nibbles of d
-        for (int b = 0; b < (K >> 8); ++b) {
-            const uint8_t* blk = row + (size_t)b * 56u;
-            uint16_t bits = 0;
-#pragma unroll
-            for (int i=0; i<4; ++i) bits |= (ld16_u(blk+48+2*i)>>12) << (4*i);
-            const unsigned qh = blk[32+sub*2+l4/2] >> (4*(l4&1));
-            const unsigned sc = ld16_u(blk+48+2*(sub/2)) >> (6*(sub&1)+3*(l4/2));
-            const float dl = f16_to_f32(bits) * (float)(2*(sc&7u)+1);
-            const float delta = (qh & 8) ? -0.125f : 0.125f;
-            const uint64_t g = kInkIq1SGrid[blk[sub*4+l4] | ((qh&7u)<<8)];
-            const uint32_t w0 = (uint32_t)g, w1 = (uint32_t)(g >> 32);   // one signed byte per value, -1 / 0 / +1
-#pragma unroll
-            for (int m = 0; m < MAX_M; ++m) {
-                if (m < n_e) {
-                    const InkQ8_1_G32& xb = xq_ptrs[m][b * 8 + sub];
-                    const uint2 x2 = *reinterpret_cast<const uint2*>(xb.qs + in32);
-                    int32_t isum = dp4a_i8(w1, x2.y, dp4a_i8(w0, x2.x, 0));
-                    const int32_t xsum = dp4a_i8(0x01010101u, x2.y, dp4a_i8(0x01010101u, x2.x, 0));   // sum of this lane's 8 activation codes
-                    acc[m] = fmaf(dl * xb.d, fmaf(delta, (float)xsum, (float)isum), acc[m]);
-                }
-            }
-        }
+        ink_iq1m_dot(row, xq_ptrs, n_e, K, lane, acc);
     } else if (ggml_type == 19) {  // IQ1_S: 256 elems = 50 B (d, qs[32], qh u16[8]: 3 index bits x4, 3-bit scale, delta sign); value = dl * (grid + delta)
         for (int b = 0; b < (K >> 8); ++b) {
             const uint8_t* blk = row + (size_t)b * 50u;
@@ -4575,7 +4555,7 @@ inline void launch_ink_moe_dispatch_only(
     // Covers Q4_K(12), Q5_K(13), Q6_K(14), Q8_0(8), IQ4_XS(23), IQ3_XXS(18), Q3_K(11), Q2_K(10), Q4_0(2), Q5_0(6), IQ4_NL(20), MXFP4(39), BF16, F16, F32!
     if (info.has_gguf) {
         if (info.verify_iq && M <= 8 && ink_has_int8_tc() &&
-            verify_iq::launch(st, M, max_act, sec4_base, experts, info, x_f32, ws)) {
+            verify_iq::launch(st, M, max_act, sec4_base, experts, info, x_f32, ws, quant_x_done)) {
             ink_moe_mark(5);
             return;
         }

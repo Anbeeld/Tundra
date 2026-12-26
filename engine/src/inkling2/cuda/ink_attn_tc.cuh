@@ -137,6 +137,7 @@ __device__ __forceinline__ CellPtr cell_of(const InkKvVisitDesc& kv, int sl, int
     return c;
 }
 
+#include "../../../../downstream/inkling/tc_cells.cuh"
 // Slice of the committed keys of a row group: the same on every row of the group (and in the merge step), a function of nc alone.
 __host__ __device__ __forceinline__ int slice_len(int nc, int nsp) {
     int per = (nc + nsp - 1) / nsp;
@@ -159,8 +160,8 @@ struct RawTile {
     float vs[Fmt<FMT>::kPasses];
 };
 
-template <int FMT>
-__device__ __forceinline__ void load_tile(RawTile<FMT>& t, const InkKvVisitDesc& kv, int sl, int kh, int tile_lo, int hi, int tid) {
+template <int FMT, class Cache>
+__device__ __forceinline__ void load_tile(RawTile<FMT>& t, const Cache& kv, int sl, int kh, int tile_lo, int hi, int tid) {
     constexpr int P = Fmt<FMT>::kPieces, KPP = Fmt<FMT>::kKeysPerPass, NP = Fmt<FMT>::kPasses;
     const int piece = tid % P;
 #pragma unroll
@@ -325,12 +326,12 @@ __device__ __forceinline__ void tail_rows(const float* q, const float* rel_table
 // FMT 0 = FP16 KV, 1 = FP8 E4M3 KV, 2 = K8V8 (INT8 K and V), 3 = K8V4 (INT8 K, 4-bit V). NBUF = number of K/V tile buffers in shared memory. D = tiles of raw K/V kept in flight in registers (1..3).
 // nslab = number of 16-row slabs that compute (warps 0..nslab-1; rows of a group = 16 * nslab / 3); the other warps only load and convert.
 // Grid: (8 KV heads, nsp + 1, groups). y == nsp is the verify tail (tree mode only).
-template <int FMT, int NBUF, int D>
+template <int FMT, int NBUF, int D, bool Exact = false>
 __global__ void __launch_bounds__(128, 2) k_ink_attn_tc(
     const float* __restrict__ q,          // [M, 24, 128]
     const float* __restrict__ rel_table,  // [M, 24, 1025]
     const float* __restrict__ sinks,      // [M, 24]
-    InkKvVisitDesc kv,
+    InkKvVisitDesc desc,
     const int32_t* __restrict__ slots,    // mode 1: [M] slot of each row (else null)
     int slot0,
     const int32_t* __restrict__ q_pos,    // [M]
@@ -348,9 +349,10 @@ __global__ void __launch_bounds__(128, 2) k_ink_attn_tc(
     INK_PDL_WAIT();
     extern __shared__ __align__(16) unsigned char smem_raw[];
     auto& sm = *reinterpret_cast<TcSmem<NBUF>*>(smem_raw);
-    const bool tree = (tree_k != nullptr);
+    const bool tree = !Exact && (tree_k != nullptr);
     const int kh = blockIdx.x, sp = blockIdx.y, grp = blockIdx.z;
     const int r0 = grp * rows_per_cta;
+    const auto& kv = tc_cells<Exact>(desc, tree_k, tree_v, tree_anc, anc_stride, q_pos, r0, M);
     const int nrows = min(rows_per_cta, M - r0);
     if (nrows <= 0) return;
     const int slots_per_head = nsp + 1;
@@ -760,5 +762,6 @@ inline void merge(cudaStream_t st, const float* pm, const float* pl, const float
     else        k_ink_tc_merge<false><<<grid, 128, 0, st>>>(pm, pl, po, gate, out, nullptr, q_pos, tree, chain_k, flags, cap_pos, M, splits_cur());
 }
 
+#include "../../../../downstream/inkling/tc_verify.cuh"
 }  // namespace tcattn
 }  // namespace strata::ink

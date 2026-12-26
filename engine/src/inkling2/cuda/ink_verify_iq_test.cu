@@ -1,6 +1,7 @@
 #include "ink_moe_cuda.cuh"
 #include <random>
 using namespace strata::ink;
+#include "../../../../downstream/inkling/test_exact.cuh"
 template<class T> T* managed(size_t n) {
     T* p;
     INK_CK(cudaMallocManaged(&p,n*sizeof(T)));
@@ -102,7 +103,7 @@ int main() {
         auto run=[&](int t,float* src){
             routes[0]=t;
             for(int i=0;i<t;i++) routes[4+i]=routes[12+i]=t-1-i;
-            if(!verify_iq::launch(nullptr,t,2,body,ex,info,src,ws)) exit(4);
+            if(!verify_iq::launch_fp16(nullptr,t,2,body,ex,info,src,ws)) exit(4);
             INK_CK(cudaDeviceSynchronize());
         };
         for(int i=0;i<8;i++) {
@@ -112,6 +113,9 @@ int main() {
 #ifdef INK_VERIFY_IQ_CPU_REFERENCE
         check_reference(gt,dt,body,off,x,mid.data(),ref.data());
 #endif
+        ws.h_f32=saved;
+        check_exact(info, body, ex, x, ws, routes, weights, y, ref.data());
+        ws.h_f32=(float*)h;
         // Independent scaling oracle: each routed row uses a different power of two.
         // This catches a missing route weight even when T=1 and T>1 share the bug.
         for(int i=0;i<8;i++) weights[i]=std::ldexp(0.43f,-i);

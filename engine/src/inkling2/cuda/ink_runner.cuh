@@ -2956,31 +2956,8 @@ struct InkCudaModel {
 // ============================================================================
 // InkCudaRunner: Full 48-Visit Forward, Continuous Batching (B=1..64), Tree-16, CUDA Graphs!
 // ============================================================================
-struct InkCudaRunner {
-    strata::kernels::ControlBank control;
-    float* bank_dirs=nullptr;
-    int* bank_on=nullptr;
-    // Single-slot launches must retain the original fused residual arithmetic
-    // when disabled. Mixed batches always consult the stream-ordered device mask.
-    std::vector<int> bank_enabled;
-    uint64_t slot_bank_key(int slot) const {
-        return control.key(bank_dirs && bank_enabled.at(slot));
-    }
-    void set_bank_slot(int slot, bool enabled) {
-        if (!bank_dirs || bank_enabled.at(slot)==enabled) return;
-        static constexpr int flags[] = {0, 1};
-        INK_CK(cudaMemcpyAsync(bank_on+slot, flags+int(enabled), sizeof(int), cudaMemcpyHostToDevice, st));
-        bank_enabled[slot]=enabled;
-    }
-    void load_bank(const std::string& path) {
-        bank_enabled.assign(max_slots,1);
-        control=strata::kernels::ControlBank::load(path,kInkHidden,kInkPhysLayers,kInkVisits);
-        size_t bytes=control.directions.size()*sizeof(float);
-        INK_CK(cudaMalloc(&bank_dirs,bytes));
-        INK_CK(cudaMalloc(&bank_on,max_slots*sizeof(int)));
-        INK_CK(cudaMemcpy(bank_dirs,control.directions.data(),bytes,cudaMemcpyHostToDevice));
-        INK_CK(cudaMemcpy(bank_on,bank_enabled.data(),max_slots*sizeof(int),cudaMemcpyHostToDevice));
-    }
+#include "../../../../downstream/inkling/control_state.cuh"
+struct InkCudaRunner : InkControlState {
     InkCudaModel& m;
     cudaStream_t st = nullptr;
     cublasHandle_t cublas = nullptr;
@@ -5676,8 +5653,8 @@ struct InkCudaRunner {
         // 4. Dynamic K/V ShortConv tap projections on global layers
         if (!is_swa) {
             if (!sink_sconv_done) {
-                linear(p + ".attn.k_sconv.weight_proj", in_k, d_k_dyn, M);
-                linear(p + ".attn.v_sconv.weight_proj", in_v, d_v_dyn, M);
+                linear(p + ".attn.k_sconv.weight_proj", in_k, d_k_dyn, M, 0, false, exact_x);
+                linear(p + ".attn.v_sconv.weight_proj", in_v, d_v_dyn, M, 0, false, exact_x);
             }
             k_dyn_ptr = d_k_dyn;
             v_dyn_ptr = d_v_dyn;
@@ -5941,7 +5918,8 @@ struct InkCudaRunner {
                 int n_sp = (M == 1 || mode == 2) ? (is_swa ? 16 : kInkAttnMaxSplits) : kInkAttnSplits;
                 dim3 gsp(kInkKVHeads, n_sp, M);
                 // fast only (STRATA_INK_SM120_TC_ATTN): tensor-core split-K for the global visits; falls back to the old kernels for K8V8 / K8V4 KV, SWA visits and prefill chunks
-                bool tc_done = false;
+                const bool exact_tree = mode == 2 && !is_swa && tcattn::try_tree_tc(*this, visit, M, slot0);
+                bool tc_done = exact_tree;
                 const bool tc_set = sm120_cfg(m.primary_gpu).tc_attn;
                 const bool tc_by_rule = !tc_set && tc_rule_possible() && mode == 0 && M == 1;   // the 0.2.26 default rule: the one-token step only
                 if (!is_swa && !dpol_short_kv && (tc_set || tc_by_rule) && (mode == 2 || (mode == 0 && M <= 16) || mode == 1)) {
@@ -5979,7 +5957,7 @@ struct InkCudaRunner {
                 }
                 if (tc_done) {
                     tcattn::merge(st, d_attn_pm, d_attn_pl, d_attn_po, d_gate_attn, d_attn_out, want_wo_h2 ? reinterpret_cast<__half2*>(d_x_bf16) : nullptr,
-                                  d_pos, mode == 2, kv_desc[visit].cap_pos, M);
+                                  d_pos, mode == 2 && !exact_tree, kv_desc[visit].cap_pos, M);
                     if (want_wo_h2) wo_h2_ready = true;
                 } else if (want_wo_h2) {
                     rtx5090::k_ink_flash_gqa_merge_h2<<<gr, 128, 0, st>>>(
