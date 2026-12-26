@@ -5,6 +5,7 @@
 // (N up to max_tokens).  The recurrent state, the conv histories and the KV caches are the engine's; checkpoint() / restore() rewind them.
 // The token mixers (GDN, QSA attention + indexer) are behind the Mixers interface (q4_mixers.hpp) so that the kernels of the other sub-workers plug in.
 #pragma once
+#include "q4_modular_hooks.hpp"
 
 #include "q4_model.hpp"
 #include "strata/q4lite/q4_ple.hpp"
@@ -49,6 +50,7 @@ struct EngineOptions {
     int moe_tc_mode = -1;        // activation split of the expert tensor-core kernels: 0 = hi + lo fp16 (22 bits), 1 = three terms, 4 = fp16 activations (-1 = STRATA_Q4_MOE_TC_MODE, else 0)
     bool allow_wide_win = true;  // allow 64-token Wide verify arena allocation when bw::wide_win_on(device) is active (false on 24 GB cards with < 512 MiB headroom)
     bool warm_df2_windows = false; // warm N=8..16 verify window kernels when DFlash2 is explicitly selected (off when DFlash2 is not selected)
+    LayerHooks layer_hooks{};
 };
 
 class Mixers;   // q4_mixers.hpp

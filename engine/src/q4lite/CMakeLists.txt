@@ -184,6 +184,13 @@ else()
 endif()
 target_include_directories(q4lite_gpu PUBLIC ${engine_root}/include ${CMAKE_CURRENT_SOURCE_DIR} ${_ling})
 target_compile_options(q4lite_gpu PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr;-lineinfo>)
+# CUDA 12.8 defaults to register-usage level 5, which spills the FP32 GDN
+# sublayer on SM86. Scope level 6 to this translation unit and this target.
+if(NOT Q4LITE_HIP AND CMAKE_CUDA_COMPILER_VERSION MATCHES "^12[.]8([.]|$)"
+   AND Q4LITE_CUDA_ARCH MATCHES "^86(-real)?$")
+  set_property(SOURCE q4_engine.cu APPEND PROPERTY COMPILE_OPTIONS
+    "$<$<CONFIG:Release>:-Xptxas=--register-usage-level=6>")
+endif()
 if(NOT Q4LITE_HIP AND Q4LITE_BW_Q4)
   target_compile_definitions(q4lite_gpu PUBLIC Q4LITE_BW_Q4_ENABLED=1)
   if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL "12.8")

@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MIT
+#include "qwen4_adapter.hpp"
+#include "strata/artifact/gguf_reader.hpp"
+#ifdef SHUNTMOD_QWEN4_REGISTRY
+#include "shuntmod/core/adapter_registry.hpp"
+SHUNTMOD_REGISTER_ADAPTER(qwen4, shuntmod::adapters::Qwen4Adapter)
+SHUNTMOD_ADAPTER_ANCHOR(qwen4)
+#endif
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+
+namespace shuntmod::adapters {
+namespace {
+namespace fs = std::filesystem;
+using Kind = core::SpecDecKind;
+using Tier = core::OffloadTier;
+
+std::string lower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    return out;
+}
+
+bool supported(std::string_view arch) {
+    return arch == "qwen4exp" || arch == "qwen4_moe" || arch == "qwen4moe" ||
+           arch == "qwen4exp_q4_lite" || arch == "q4_lite" || arch == "flash_next";
+}
+
+std::string pack_source(const fs::path& path) {
+    std::ifstream index(path / "index.txt");
+    std::string first;
+    std::getline(index, first);
+    if (!first.starts_with("# strata pack index")) return {};
+    auto at = first.rfind(" from ");
+    if (at == first.npos) return {};
+    std::string name = first.substr(at + 6);
+    if (!name.empty() && name.back() == '\r') name.pop_back();
+    if (name.find_first_of("/\\") != name.npos || !name.ends_with(".gguf")) return {};
+    return name;
+}
+
+std::string model_name(const fs::path& path) {
+    if (fs::is_directory(path))
+        if (auto name = pack_source(path); !name.empty()) return lower(name);
+    return lower(path.filename().string());
+}
+
+bool flash(std::string_view name) {
+    return name.find("qwen3.8-flash-next") != name.npos || name.find("flash_next") != name.npos;
+}
+
+Qwen4Shape shape_of(const fs::path& path) {
+    if (lower(path.extension().string()) == ".gguf" && fs::is_regular_file(path)) {
+        strata::GgufFile file(path.string());
+        auto arch = file.get("general.architecture");
+        if (!arch || !supported(arch->s)) throw std::invalid_argument("not a Qwen4 GGUF");
+        if (auto width = file.get(arch->s + ".embedding_length")) {
+            if (width->u == 2048) return Qwen4Shape::Lite;
+            if (width->u == 2560) return Qwen4Shape::FlashNext;
+            throw std::invalid_argument("unsupported Qwen4 embedding width");
+        }
+        if (arch->s == "flash_next") return Qwen4Shape::FlashNext;
+    }
+    return flash(model_name(path)) ? Qwen4Shape::FlashNext : Qwen4Shape::Lite;
+}
+
+// Resolve only known sidecars in this model tree. Do not scan unrelated
+// downloads or rely on the name of the CLI family that happened to start us.
+std::string sidecar(const fs::path& path, std::initializer_list<const char*> names) {
+    auto dir = fs::is_directory(path) ? path : path.parent_path();
+    if (dir.empty()) dir = ".";
+    for (int n = 0; n < 3 && !dir.empty() && dir != dir.root_path(); ++n, dir = dir.parent_path()) {
+        for (auto name : names) {
+            std::error_code error;
+            if (fs::is_regular_file(dir / name, error)) return (dir / name).string();
+        }
+    }
+    return {};
+}
+
+bool matches_pack(const std::string& path, int width) {
+    std::ifstream in(path, std::ios::binary);
+    std::array<uint32_t,3> h{};
+    if (!in.read(reinterpret_cast<char*>(h.data()), 12) || std::memcmp(h.data(), "DF2P", 4) ||
+        h[1] != 1 || !h[2] || h[2] > (1u << 20)) return false;
+    std::string index(h[2], '\0');
+    return in.read(index.data(), h[2]) &&
+           ("\n" + index).find("\ncfg hidden " + std::to_string(width) + "\n") != index.npos;
+}
+} // namespace
+
+core::ModelCapabilities Qwen4Adapter::capabilities() const noexcept {
+    core::ModelCapabilities caps{"qwen4"};
+    caps.supports_vision = true;
+    // The core router resolves Auto before opening the session. Keep it
+    // conditional until we know the actual GGUF and its adjacent sidecars.
+    caps.native_specdec = Kind::Auto;
+    return caps;
+}
+
+bool Qwen4Adapter::probe_gguf(std::string_view arch, std::string_view path) const {
+    if (!arch.empty()) return supported(lower(arch));
+    if (path.empty()) return false;
+    try {
+        fs::path file(path);
+        if (lower(file.extension().string()) == ".gguf" && fs::is_regular_file(file)) {
+            strata::GgufFile gguf(file.string());
+            auto a = gguf.get("general.architecture");
+            return a && supported(a->s);
+        }
+        auto name = model_name(file);
+        return flash(name) || name.find("qwen4-35b-a3b") != name.npos ||
+               name.find("q4_lite") != name.npos || name.find("qwen4_moe") != name.npos;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+Qwen4Plan qwen4_plan(const core::ExecutionConfig& input) {
+    if (input.model_path.empty()) throw std::invalid_argument("Qwen4 needs a model path");
+    fs::path model(input.model_path);
+    Qwen4Plan p{shape_of(model), input, {}, {}};
+    auto& c = p.config;
+    const auto order = model.extension() == ".strata" ? GdnOrder::Grouped : GdnOrder::Tiled;
+    const int tp = c.tp_degree, ep = c.ep_degree;
+    if (tp < 1 || ep < 1) throw std::invalid_argument("Qwen4: invalid degree");
+    for (int e = 0; e < ep; ++e) for (int t = 0; t < tp; ++t)
+        p.shards.push_back(qwen4_tp_shard_plan(p.shape, tp, ep, t, e, order));
+    const bool lite = p.shape == Qwen4Shape::Lite;
+    if (c.defaults.vision && c.vision_path.empty())
+        c.vision_path = sidecar(model, {"vision/mmproj-F16.gguf", "mmproj-BF16.gguf", "mmproj-F16.gguf"});
+    if (c.specdec_kind == Kind::Auto || c.specdec_kind == Kind::DFlash2) {
+        if (c.drafter_path.empty()) {
+            auto pack = lite ? sidecar(model, {"DFlash2/dflash2-q4_0-sel4.pack", "DFlash2/dflash2-q4_0.pack",
+                                               "DFlash2/dflash2-q8-sel4.pack", "DFlash2/dflash2-q8.pack"})
+                             : sidecar(model, {"dflash2/qwen3.8-flash-next-dflash2.q4_0-selq4.pack",
+                                               "dflash2/qwen3.8-flash-next-dflash2.q4_0.pack"});
+            if (!pack.empty() && matches_pack(pack, p.shards.front().hidden)) c.drafter_path = pack;
+        }
+        if (!c.drafter_path.empty()) {
+            c.specdec_kind = Kind::DFlash2;
+            p.draft_vocab = sidecar(c.drafter_path, {"draft_vocab.bin", "MTP/rt-q4_0-dvocab/draft_vocab.bin",
+                                                      "MTP/rt-q5k-dvocab/draft_vocab.bin", "mtp/rt/draft_vocab.bin"});
+        } else if (c.specdec_kind == Kind::DFlash2) {
+            throw std::invalid_argument("Qwen4: DFlash2 needs a matching drafter");
+        } else {
+            c.specdec_kind = sidecar(model, {"MTP/rt-q4_0/dense.bin", "mtp/rt/dense.bin"}).empty()
+                ? Kind::Off : Kind::MTP;
+        }
+    }
+    if (c.specdec_kind != Kind::DFlash2 && c.specdec_kind != Kind::MTP && c.specdec_kind != Kind::Off)
+        throw std::invalid_argument("Qwen4 supports only DFlash2, MTP and off");
+    for (const auto& v : c.control_vectors)
+        if (v.path.empty() || !std::isfinite(v.scale) || v.layer_begin < 0 ||
+            v.layer_begin >= p.shards.front().layers || v.layer_end >= p.shards.front().layers ||
+            (v.layer_end != -1 && v.layer_end < v.layer_begin))
+            throw std::invalid_argument("invalid Qwen4 control vector");
+    return p;
+}
+
+std::vector<std::string> qwen4_native_args(const Qwen4Plan& p, std::vector<std::string> a) {
+    const auto& c = p.config;
+    auto has = [&](std::string_view key) { return std::find(a.begin(), a.end(), key) != a.end(); };
+    auto put = [&](std::string key, std::string value) {
+        if (!value.empty() && !has(key)) { a.push_back(std::move(key)); a.push_back(std::move(value)); }
+    };
+    const fs::path model(c.model_path);
+    if (fs::is_directory(model)) {
+        put("--pack", c.model_path);
+        if (auto name = pack_source(model); !name.empty() && !has("--native")) {
+            for (const fs::path& dir : {model, model.parent_path(), model.parent_path().parent_path() / "UD-IQ4_XS"})
+                if (fs::is_regular_file(dir / name)) { put("--native", (dir / name).string()); break; }
+        }
+    } else put("--native", c.model_path);
+    if (!has("--pack") && model.extension() == ".gguf") {
+        const auto stem = model.stem().string();
+        for (auto quant : {"IQ3_XXS", "IQ3_S", "UD-IQ4_XS"}) {
+            if (stem.find(quant) == std::string::npos) continue;
+            auto dir = model.parent_path();
+            auto pack = p.shape == Qwen4Shape::Lite ? dir / ("pack-" + std::string(quant))
+                                                    : dir.parent_path() / "packs" / lower(quant);
+            if (fs::is_regular_file(pack / "index.txt")) put("--pack", pack.string());
+        }
+    }
+    if (has("--serve")) {
+        if (c.defaults.vision && !has("--vision")) a.emplace_back("--vision");
+        put("--prompt-cache", c.defaults.prompt_cache ? "6" : "0");
+    }
+    if (!c.device_ids.empty()) put("--gpu", std::to_string(c.device_ids.front()));
+    put("--expert-profile", c.expert_profile_path);
+    put("--loop-adapter", c.looped_adapter_path);
+    if (c.cpu_lane_threads > 0) put("--pool-workers", std::to_string(c.cpu_lane_threads));
+    put("--expert-cache", c.vram_hot_slots ? std::to_string(c.vram_hot_slots) : "auto");
+    if (c.offload_tier == Tier::RAM) put("--ple-io", "ram");
+    if (c.offload_tier == Tier::NVMe) {
+        put("--ple-io", c.nvme_direct_io ? "direct" : "mmap");
+        if (!has("--mmap-experts")) a.emplace_back("--mmap-experts");
+    }
+    if (!has("--draft")) {
+        if (c.specdec_kind == Kind::DFlash2) {
+            put("--draft", "dflash2");
+            put("--draft-model", c.drafter_path);
+            if (p.shape == Qwen4Shape::Lite) put("--draft-tap", "block-input");
+            put("--mtp-draft-vocab", p.draft_vocab);
+        } else if (c.specdec_kind == Kind::MTP) {
+            auto dense = sidecar(c.model_path, {"MTP/rt-q4_0/dense.bin", "mtp/rt/dense.bin"});
+            put("--mtp", c.drafter_path.empty() ? fs::path(dense).parent_path().string() : c.drafter_path);
+            if (!has("--mtp")) throw std::invalid_argument("Qwen4: MTP needs a runtime pack");
+            put("--draft", "mtp");
+        } else {
+            put("--lookup-max-t", "0");
+            put("--suffix-draft", "0");
+        }
+        // The native pack verifier requires a window >= 2 even without a draft source.
+        put("--spec", std::to_string(c.specdec_kind == Kind::Off ? 2 :
+              c.specdec_max_draft > 0 ? std::max(2, c.specdec_max_draft) : c.specdec_kind == Kind::MTP ? 2 : 8));
+    }
+    if (!c.control_vectors.empty()) {
+        const auto& first = c.control_vectors.front();
+        std::ostringstream specs;
+        specs.imbue(std::locale::classic());
+        for (const auto& v : c.control_vectors) {
+            if (v.layer_begin != first.layer_begin || v.layer_end != first.layer_end ||
+                v.path.find(',') != std::string::npos)
+                throw std::invalid_argument("use the in-process ControlBank for independent vector ranges");
+            if (&v != &first) specs << ',';
+            specs << v.path << ':' << std::setprecision(9) << v.scale;
+        }
+        put("--control-vector-scaled", specs.str());
+        if (!has("--control-vector-layer-range"))
+            a.insert(a.end(), {"--control-vector-layer-range", std::to_string(first.layer_begin),
+                std::to_string(first.layer_end < 0 ? p.shards.front().layers - 1 : first.layer_end)});
+    }
+    return a;
+}
+
+} // namespace shuntmod::adapters

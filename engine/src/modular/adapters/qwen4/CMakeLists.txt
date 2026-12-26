@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MIT
+get_filename_component(qwen4_engine "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  cmake_minimum_required(VERSION 3.22)
+  project(shuntmod_qwen4 LANGUAGES CXX)
+  enable_testing()
+endif()
+
+add_library(shuntmod_adapter_qwen4 STATIC qwen4_adapter.cpp qwen4_tp_shard_plan.cpp
+            "${qwen4_engine}/src/q4lite/q4_modular_session.cpp")
+target_compile_features(shuntmod_adapter_qwen4 PUBLIC cxx_std_20)
+target_include_directories(shuntmod_adapter_qwen4 PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}" "${qwen4_engine}/include")
+if(TARGET shuntmod_plugins AND EXISTS "${qwen4_engine}/include/shuntmod/plugins/hook_chain.hpp")
+  target_compile_definitions(shuntmod_adapter_qwen4 PUBLIC SHUNTMOD_QWEN4_HOOKS=1)
+  target_link_libraries(shuntmod_adapter_qwen4 PUBLIC shuntmod_plugins)
+  if(SHUNTMOD_MODULAR_CUDA AND TARGET shuntmod_experts AND TARGET shuntmod_parallel
+     AND EXISTS "${qwen4_engine}/include/shuntmod/experts/tiered_expert_store.hpp"
+     AND EXISTS "${qwen4_engine}/include/shuntmod/parallel/ep_dispatch.cuh")
+    target_compile_definitions(shuntmod_adapter_qwen4 PUBLIC SHUNTMOD_QWEN4_GPU_RUNTIME=1)
+    target_link_libraries(shuntmod_adapter_qwen4 PUBLIC shuntmod_experts shuntmod_parallel CUDA::cudart)
+    if(TARGET shuntmod_gpu_plugins AND EXISTS "${qwen4_engine}/include/shuntmod/gpu_plugins/expert_predictor_gpu.hpp")
+      target_compile_definitions(shuntmod_adapter_qwen4 PUBLIC SHUNTMOD_QWEN4_GPU_PLUGINS=1)
+      target_link_libraries(shuntmod_adapter_qwen4 PUBLIC shuntmod_gpu_plugins)
+    endif()
+  endif()
+endif()
+if(TARGET shuntmod_core)
+  target_link_libraries(shuntmod_adapter_qwen4 PUBLIC shuntmod_core)
+  if(EXISTS "${qwen4_engine}/include/shuntmod/core/adapter_registry.hpp")
+    target_compile_definitions(shuntmod_adapter_qwen4 PRIVATE SHUNTMOD_QWEN4_REGISTRY)
+    # Both GGUF geometries share the original generate.cpp, not q36_main.
+    # Only wrap its host entry when the modular build and its parser exist.
+    if(TARGET strata AND SHUNTMOD_MODULAR_CUDA AND STRATA_GEOMETRY MATCHES "^(q4_lite|flash_next)$")
+      set_property(SOURCE "${qwen4_engine}/src/program/generate.cpp" TARGET_DIRECTORY strata
+                   APPEND PROPERTY COMPILE_DEFINITIONS main=shuntmod_qwen4_native_main)
+      target_sources(strata PRIVATE "${qwen4_engine}/src/q4lite/q4_modular_entry.cpp")
+      target_link_libraries(strata PRIVATE shuntmod_adapter_qwen4)
+    endif()
+  endif()
+endif()
+if(COMMAND shuntmod_modular_test AND SHUNTMOD_MODULAR_TESTS)
+  shuntmod_modular_test(adapter_qwen4_test SOURCES adapter_qwen4_test.cpp LIBS shuntmod_adapter_qwen4)
+elseif(COMMAND shuntmod_modular_test)
+  add_executable(adapter_qwen4_test EXCLUDE_FROM_ALL "${qwen4_engine}/tests/modular/adapter_qwen4_test.cpp")
+  target_link_libraries(adapter_qwen4_test PRIVATE shuntmod_adapter_qwen4)
+else()
+  add_executable(adapter_qwen4_test "${qwen4_engine}/tests/modular/adapter_qwen4_test.cpp")
+  target_link_libraries(adapter_qwen4_test PRIVATE shuntmod_adapter_qwen4)
+  add_test(NAME adapter_qwen4_test COMMAND adapter_qwen4_test)
+endif()

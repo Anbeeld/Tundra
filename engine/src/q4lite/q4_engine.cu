@@ -594,6 +594,9 @@ bool Q4Engine::init(GpuModel& model, const EngineOptions& o, strata::kernels::Pl
 #else
     I.graphs = std::getenv("STRATA_Q4_GRAPH") == nullptr || std::getenv("STRATA_Q4_GRAPH")[0] != '0';
 #endif
+    // Lookahead submits a CPU mailbox job. A captured graph would run the
+    // host callback only at capture time, not at each verified window.
+    if (opt.layer_hooks.predict) I.graphs = false;
     if (has_ple) {
         const size_t pe = static_cast<size_t>(c.ple_dim);
         if (I.scratch_aliased) {
@@ -1370,7 +1373,13 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
             idx0 = idx1;
         }
     };
+    auto after_moe = [&](int il, cudaStream_t st) {
+        if (opt.layer_hooks.residual)
+            opt.layer_hooks.residual(opt.layer_hooks.user, il, I.h, N * c.hc, D, st);
+    };
     auto f_moe = [&](int il, cudaStream_t st, bool fuse_inject = false) {
+        if (opt.layer_hooks.predict)
+            opt.layer_hooks.predict(opt.layer_hooks.user, il, I.x, N, st);
         const MoeLayer& e = m_->layers[il].moe;
         const bool is_verify = I.win_mode || I.spec_verify;
         L::fwht128(I.x, I.xr, N, D, st);   // x in the FWHT-128 domain: the shared expert's dense weights and the routed experts read it
@@ -1971,6 +1980,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
                     if (!stage_err.empty()) { err = stage_err; return false; }
                     f_inject(st);
                 }
+                after_moe(il, st);
             }
             f_final(st);
             if (!use_vhead_bp) gpu::argmax_rows_q4(I.lg, N, c.V, I.d_argmax, 0, st);
@@ -2146,6 +2156,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
                 if (!stage_err.empty()) { err = stage_err; return false; }
                 f_inject(st);
             }
+            after_moe(il, st);
             return true;
         };
         auto body_verify = [&](cudaStream_t st) -> bool {
@@ -2378,6 +2389,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
                         f_moe(l, st);
                         f_inject(st);
                     }
+                    after_moe(l, st);
                 }
                 if (stop_attn < 0 && layers_here.back() + 1 == c.n_layers) f_final(st);
                 return true;
@@ -2455,6 +2467,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
                     if (!stage_err.empty()) { err = stage_err; return false; }
                     f_inject(st);
                 }
+                after_moe(il, st);
             }
             f_final(st);
             if (want_am && !use_vhead_bp) gpu::argmax_rows_q4(I.lg, n_logits, c.V, I.d_argmax, 0, st);
@@ -2514,7 +2527,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
     capture(-1, "embed", I.x, D);
     sec("embed");
     const bool loop_run = I.loop != nullptr && !I.loop_bypass;
-    const bool use_hc_bf16 = (I.h_bf16 != nullptr && I.hc_rstd != nullptr) && N >= 64 && !opt.capture && !loop_run &&
+    const bool use_hc_bf16 = !opt.layer_hooks.residual && (I.h_bf16 != nullptr && I.hc_rstd != nullptr) && N >= 64 && !opt.capture && !loop_run &&
                              !I.win_mode && !I.batch && !I.seg && D == 2048 && c.hc == 4 && c.hc_rank == 256;
     auto f_hc_read_bf16 = [&](const HcWeights& hw, bool scatter_prev, bool want_xr, cudaStream_t st) {
         gpu::hc_scatter_norm_fwht_bf16(I.h_bf16, scatter_prev ? I.y : nullptr, scatter_prev ? I.raw : nullptr,
@@ -2602,6 +2615,7 @@ bool Q4Engine::forward(const int* ids, int N, int n_logits, std::vector<float>* 
         } else if (!fuse_pf_mi) {
             f_inject(s);
         }
+        after_moe(il, s);
         capture(il, "h_out", I.h, HD);
         return true;
     };
