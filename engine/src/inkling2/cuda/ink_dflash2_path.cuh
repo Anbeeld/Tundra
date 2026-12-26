@@ -29,7 +29,10 @@ inline int& df2_parallel() {
     return n;
 }
 
+// Session loaders can choose DSpark without changing another thread's CLI defaults.
+inline thread_local bool modular_dspark = false;
 inline std::string df2_drafter_env() {
+    if (modular_dspark) return "dspark";
     const char* e = std::getenv("STRATA_INK_DRAFTER");
     std::string s = e ? e : "";
     for (auto& ch : s) ch = (char)std::tolower((unsigned char)ch);

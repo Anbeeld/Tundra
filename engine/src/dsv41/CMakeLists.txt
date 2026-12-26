@@ -324,8 +324,16 @@ if((STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP) AND NOT STRATA_HIP_GFX906)
     set(STRATA_BUILD_ID "dsv41")
   endif()
 
-  add_executable(strata-dsv41
-    "${CMAKE_CURRENT_SOURCE_DIR}/ds4_main.cpp"
+  add_executable(strata-dsv41 "${CMAKE_CURRENT_SOURCE_DIR}/ds4_main.cpp")
+  set(_ds4_runtime strata-dsv41)
+  if(STRATA_ENABLE_CUDA AND NOT STRATA_ENABLE_HIP)
+    # Keep one copy of the native model, kernels and Engram reader. Modular
+    # sessions link the same objects as the standalone executable, minus main.
+    add_library(strata_dsv41_runtime STATIC)
+    set(_ds4_runtime strata_dsv41_runtime)
+    target_link_libraries(strata-dsv41 PRIVATE strata_dsv41_runtime)
+  endif()
+  target_sources(${_ds4_runtime} PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/ds4_model.cu"
     "${CMAKE_CURRENT_SOURCE_DIR}/ds4_kernels.cu"
     "${CMAKE_CURRENT_SOURCE_DIR}/ds4_vision.cu"
@@ -337,7 +345,7 @@ if((STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP) AND NOT STRATA_HIP_GFX906)
   )
   set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/ds4_main.cpp"
     PROPERTIES COMPILE_DEFINITIONS "DS4_BUILD_ID=\"${STRATA_BUILD_ID}\"")
-  target_include_directories(strata-dsv41 PRIVATE
+  target_include_directories(${_ds4_runtime} PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${_dsv41_engine_root}/include"
     "${_dsv41_engine_root}/src/prefill"
@@ -347,12 +355,12 @@ if((STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP) AND NOT STRATA_HIP_GFX906)
       "$<$<COMPILE_LANGUAGE:HIP,CXX>:SHELL:-include ${_dsv41_hip_extra_hdr}>"
     )
   else()
-    target_compile_options(strata-dsv41 PRIVATE
+    target_compile_options(${_ds4_runtime} PRIVATE
       $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>
-      $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>
     )
+    target_compile_options(${_ds4_runtime} PUBLIC $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:MSVC>>:/utf-8>)
   endif()
-  target_link_libraries(strata-dsv41 PRIVATE
+  target_link_libraries(${_ds4_runtime} PUBLIC
     strata_dsv41_host
     strata_dsv41_kernels
     ${_dsv41_hip_extra_libs}
@@ -361,7 +369,7 @@ if((STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP) AND NOT STRATA_HIP_GFX906)
     Threads::Threads
   )
   if(NOT WIN32 AND CMAKE_DL_LIBS)
-    target_link_libraries(strata-dsv41 PRIVATE ${CMAKE_DL_LIBS})
+    target_link_libraries(${_ds4_runtime} PUBLIC ${CMAKE_DL_LIBS})
   endif()
   if(COMMAND strata_utf8_manifest)
     strata_utf8_manifest(strata-dsv41)

@@ -20,10 +20,14 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "../modular/adapters/inkling_dsv41/layer_hooks.hpp"
 
 namespace strata::ds4 {
 
 struct Options {
+    shuntmod::adapters::LayerHooks* layer_hooks = nullptr;
+    bool external_verify = false;    // allocate rollback state without an embedded MTP
+    bool engram_direct = false;      // opt in to aligned Linux NVMe row reads
     std::string pack;                 // <model>/maya-ds4 (optional when --model is used)
     std::string model;                // Direct-GGUF path: single .gguf, split shard, or directory of .gguf shards
     std::string engram;               // optional Direct-GGUF Engram path: BF16 safetensors dir/files, Q8_0 GGUF, or IQ4_NL GGUF

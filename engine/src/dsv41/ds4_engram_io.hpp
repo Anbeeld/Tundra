@@ -131,7 +131,7 @@ struct EgBatch {
 class EgReader {
 public:
     ~EgReader() { stop(); }
-    /// direct[i]: file i read unbuffered (Windows, a file nothing maps: os::open_unbuffered), else buffered
+    /// direct[i]: try unbuffered reads (Linux O_DIRECT or Windows overlapped); fall back per row.
     void start(const std::vector<std::string>& paths, int threads, std::vector<char> direct = {}) {
         stop();
         quit_ = false;
@@ -394,8 +394,8 @@ private:
         if ((r.mx8 || r.n2 == 0) && r.file >= 0 && (size_t) r.file < direct_.size() && direct_[(size_t) r.file] &&
             os::direct_span(r.off, r.n) <= 2 * os::kDirectAlign) {
             os::fd_t& u = ufds[(size_t) r.file];
-            if (u == os::kBadFd) u = os::open_unbuffered(paths_[(size_t) r.file]);
-            if (u != os::kBadFd && os::pread_unbuffered(u, al, r.n, r.off)) {
+            if (u == os::kBadFd) u = os::open_direct(paths_[(size_t) r.file]);
+            if (u != os::kBadFd && os::pread_direct(u, al, r.n, r.off)) {
                 const uint8_t* src = al + r.off % os::kDirectAlign;
                 static const bool check = std::getenv("DS4_EG_CHECK") != nullptr;   // (each row read buffered too)
                 if (check) {

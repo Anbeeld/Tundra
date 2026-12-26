@@ -3590,7 +3590,7 @@ struct Model::Impl {
                 !dalloc(d, d.n_groups, 4, err))
                 return false;
             if (g.n_mtp > 0 && !dalloc(d, d.tap, (size_t) tap_cap * D, err)) return false;
-            if ((g.n_mtp > 0 || tight_prof().suffix_lookahead) && (int) di == head_dev &&
+            if ((g.n_mtp > 0 || o.external_verify || tight_prof().suffix_lookahead) && (int) di == head_dev &&
                 (!dalloc(d, d_confv, kWin, err) || !dalloc(d, d_ints, 64, err) || !dalloc(d, d_specq, kWin, err)))
                 return false;
             CK(cudaEventCreateWithFlags(&d.ev_out, cudaEventDisableTiming));
@@ -3783,6 +3783,11 @@ struct Model::Impl {
             // went ~255K rows a second here); unbuffered reads of a mapped file take a slow path, so only unmapped
             // ones (off by default: -8% on a 4K prompt here; DS4_EG_DIRECT=1 turns it on)
             std::vector<char> eg_direct(pk.files.size(), 0);
+#if defined(__linux__)
+            // Only the Engram reader sees this mask. No new file pool or
+            // mapping changes; unsupported files fall back to buffered reads.
+            if (o.engram_direct) std::fill(eg_direct.begin(), eg_direct.end(), 1);
+#endif
 #if defined(_WIN32)
             if (pk.gguf && std::getenv("DS4_EG_DIRECT") != nullptr && std::atoi(std::getenv("DS4_EG_DIRECT")) != 0) {
                 std::vector<char> eg_file(pk.files.size(), 0), other(pk.files.size(), 0);
@@ -5545,7 +5550,7 @@ struct Model::Impl {
                 }
             }
             if (!dalloc(d, l.win, (size_t) g.win * win_rb(), err, &d.caches)) return false;
-            if ((g.n_mtp > 0 || tight_prof().suffix_lookahead) && !l.mtp) {
+            if ((g.n_mtp > 0 || o.external_verify || tight_prof().suffix_lookahead) && !l.mtp) {
                 if (!dalloc(d, l.ring_bak, (size_t) kWin * win_rb(), err)) return false;
                 // (--parallel: a multi step's verify windows share the window's rows - the ring's backups and the
                 //  compressor's rows by row - and each its own compressor snapshot, one a conversation; Project Maya #611)
@@ -12476,6 +12481,7 @@ struct Model::Impl {
         hc_split(c.mix, l.hcf_scale, l.hcf_base, H, g.sinkhorn, g.hc_eps, T, c.f_pre, c.f_post, c.f_comb, s);
 #endif
         hc_pre_norm(c.h, c.a_pre, l.ffn_norm, D, H, T, g.eps, c.x, s);
+        if (o.layer_hooks && !l.mtp && mi == 0) o.layer_hooks->before_route(l.il, l.il, c.x, T, D, s);
         x3::rows_f16(c.x, D, nullptr, T, D, c.x16, s);
         gemv_f32(l.gate_w, c.x, l.n_exp, D, T, c.glog, 1024, s);   // (F32 x: the token path's bits)
         for (int r0 = 0; r0 < T; r0 += kVlRows) {   // (route()'s image bits cover kVlRows rows a call)
@@ -12599,6 +12605,7 @@ struct Model::Impl {
             if (!flow_layer(d, c, L0, mi, wp.k, T, b, err)) return false;
             if (nm > 1) allreduce(c.acc, T * D, ab, mi, ++c.arb_seq, d.xcnt, s);
             hc_post_inplace(c.acc, c.h, c.f_post, c.f_comb, D, H, T, s);
+            if (o.layer_hooks && !l.mtp) o.layer_hooks->after_layer(l.il, l.il, c.h, T * H, D, s);
             CK(cudaMemcpyAsync(c.pre, c.f_pre, (size_t) T * 8 * 4, cudaMemcpyDeviceToDevice, s));
             prof_mark(d, 3);
             return true;
@@ -12633,6 +12640,7 @@ struct Model::Impl {
         if (!run_vram(d, c, L0, l, l, b.data(), v_done, L0.pv_n, T, err)) return false;
         if (nm > 1) allreduce(c.acc, T * D, ab, mi, ++c.arb_seq, d.xcnt, s);
         hc_post_inplace(c.acc, c.h, c.f_post, c.f_comb, D, H, T, s);
+        if (o.layer_hooks && !l.mtp) o.layer_hooks->after_layer(l.il, l.il, c.h, T * H, D, s);
         CK(cudaMemcpyAsync(c.pre, c.f_pre, (size_t) T * 8 * 4, cudaMemcpyDeviceToDevice, s));
         prof_mark(d, 3);
         return true;
@@ -14980,6 +14988,7 @@ struct Model::Impl {
         dump_sub(d, "f_post", l.il, p0, T, d.f_post, (size_t) T * 8 * 4);
         dump_sub(d, "f_comb", l.il, p0, T, d.f_comb, (size_t) T * 64 * 4);
         dump_sub(d, "ffn_x", l.il, p0, T, d.x, (size_t) T * D * 4);
+        if (o.layer_hooks && !l.mtp && mi == 0) o.layer_hooks->before_route(l.il, l.il, d.x, T, D, s);
         if (wp.async) {
             // the routing goes to the service thread through the mailbox (a group's lead publishes it, the members
             // make the same plan) while the device runs the shared expert and the VRAM experts (from the plan the
@@ -15108,6 +15117,7 @@ struct Model::Impl {
             if (nm > 1) allreduce(d.moe_out, T * D, ag, mi, ++d.ar_seq, d.xcnt, s);
             hc_post(d.moe_out, d.h, d.f_post, d.f_comb, D, H, T, d.h2, s);
             std::swap(d.h, d.h2);
+            if (o.layer_hooks && !l.mtp) o.layer_hooks->after_layer(l.il, l.il, d.h, T * H, D, s);
             CK(cudaMemcpyAsync(d.pre, d.f_pre, (size_t) T * 8 * 4, cudaMemcpyDeviceToDevice, s));
             prof_mark(d, 5);
             return true;
@@ -15180,6 +15190,7 @@ struct Model::Impl {
             st.experts += (int64_t) T * l.k_exp;
             hc_post(d.moe_out, d.h, d.f_post, d.f_comb, D, H, T, d.h2, s);
             std::swap(d.h, d.h2);
+            if (o.layer_hooks && !l.mtp) o.layer_hooks->after_layer(l.il, l.il, d.h, T * H, D, s);
             if (dump_l != nullptr && mi == 0) dump_layer(d, d.h, l.il, p0, T);
             CK(cudaMemcpyAsync(d.pre, d.f_pre, (size_t) T * 8 * 4, cudaMemcpyDeviceToDevice, s));
             return true;
@@ -15424,6 +15435,7 @@ struct Model::Impl {
         }
         hc_post(d.moe_out, d.h, d.f_post, d.f_comb, D, H, T, d.h2, s);
         std::swap(d.h, d.h2);
+        if (o.layer_hooks && !l.mtp) o.layer_hooks->after_layer(l.il, l.il, d.h, T * H, D, s);
         dump_sub(d, "h_out", l.il, p0, T, d.h, (size_t) T * H * D * 4);
         if (dump_l != nullptr && mi == 0) dump_layer(d, d.h, l.il, p0, T);   // (post-layer residual, as the chunk path writes it)
         CK(cudaMemcpyAsync(d.pre, d.f_pre, (size_t) T * 8 * 4, cudaMemcpyDeviceToDevice, s));

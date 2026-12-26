@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: MIT
+#include "inkling_adapter.hpp"
+#include "native_session.hpp"
+#include "shuntmod/core/adapter_registry.hpp"
+#include "shuntmod/plugins/hook_chain.hpp"
+
+#ifdef SHUNTMOD_INKLING_CUDA
+#include "ink_backend.h"
+#include "cuda/ink_dflash2_path.cuh"
+#ifdef SHUNTMOD_MODEL_EXPERTS
+#include "shuntmod/experts/expert_profile.hpp"
+#endif
+#include <array>
+#include <mutex>
+#endif
+
+namespace shuntmod::adapters {
+using namespace core;
+
+ModelCapabilities InklingAdapter::capabilities() const noexcept {
+    ModelCapabilities caps{"inkling"};
+    // The native two-card path splits experts. A layer split is not TP.
+    caps.supports_tp = caps.supports_hybrid_parallel = false;
+    caps.supports_vision = true;
+    caps.native_specdec = SpecDecKind::DSpark;
+    return caps;
+}
+
+bool InklingAdapter::probe_gguf(std::string_view arch, std::string_view) const {
+    return arch == "inkling2" || arch == "inkling2_loop";
+}
+
+#ifdef SHUNTMOD_INKLING_CUDA
+namespace {
+// The original loader shares its layout switches across model loads. Set and
+// restore them only around open/init; never set an environment variable here.
+struct LoadPolicy {
+    inline static std::mutex gate;
+    std::lock_guard<std::mutex> hold{gate};
+    bool prefold = ink2::gguf_detail::allow_prefold;
+    bool dense = ink2::gguf_detail::keep_q8_0_dense();
+    bool compact = ink2::gguf_detail::compact_trunk_allowed();
+    bool ampere = ink2::gguf_detail::ampere_compact;
+    bool planar = ink2::gguf_detail::ampere_planar;
+    bool spark = strata::ink::modular_dspark;
+    explicit LoadPolicy(const ink2::BackendOpts& opts) {
+        using namespace ink2::gguf_detail;
+        allow_prefold = opts.gpus == 1;
+        const auto* q8 = std::getenv("STRATA_INK_Q8_0_DENSE");
+        keep_q8_0_dense() = allow_prefold && (!q8 || q8[0] != '0') && ink2::ink_cuda_q8f_supported(opts.gpu_index);
+        // The native CLI normally sets the drafter environment in compact_policy.
+        // Selection here is scoped to the loader thread instead.
+        struct { const ink2::BackendOpts& bopts; std::string_view draft_mode; } loader{opts, "off"};
+        compact_trunk_allowed() = compact_policy(loader, ink2::ink_cuda_compact_trunk_supported);
+        strata::ink::modular_dspark = opts.enable_dspark;
+    }
+    ~LoadPolicy() {
+        using namespace ink2::gguf_detail;
+        allow_prefold = prefold;
+        keep_q8_0_dense() = dense;
+        compact_trunk_allowed() = compact;
+        ampere_compact = ampere;
+        ampere_planar = planar;
+        strata::ink::modular_dspark = spark;
+    }
+};
+
+bool has_native_bank(const RuntimeContext& ctx, const ExecutionConfig& c) {
+    if ((ctx.hooks && ctx.hooks->has_control_vector()) || c.control_vectors.size() != 1) return false;
+    const auto& v = c.control_vectors.front();
+    if (v.scale != 1.f || v.layer_begin != 0 || v.layer_end != -1) return false;
+    return strata::GgufFile(v.path).find("directions") != nullptr;
+}
+
+class InklingSession final : public detail::NativeSession {
+    ink2::InkModelFile model_;
+    std::unique_ptr<ink2::InkBackend> backend_;
+    ink2::StepBatch batch_;
+    ink2::CandRows candidates_;
+    std::vector<float> logits_;
+    int chunk_ = 0;
+    bool spark_ = false;
+public:
+    InklingSession(const RuntimeContext& ctx, ExecutionConfig config, ModelCapabilities caps, bool bank)
+        : NativeSession(ctx, std::move(config), caps, bank) {
+        ink2::BackendOpts opts;
+        opts.gpu_ids = cfg.device_ids;
+        opts.gpus = int(opts.gpu_ids.size());
+        opts.gpu_index = opts.gpu_ids.front();
+        if (cfg.tp_degree != 1 || cfg.ep_degree > 2)
+            throw std::invalid_argument("Inkling CUDA currently implements single GPU and two-way expert parallelism, not tensor sharding");
+        opts.layer_hooks = hooks.layers();
+        opts.kv_dtype = ink2::KvDtype::FP8_E4M3;
+        opts.kv_dtype_auto = false;
+        opts.enable_dspark = cfg.specdec_kind == SpecDecKind::DSpark && !hooks.external_drafter();
+        opts.dspark_path = opts.enable_dspark ? cfg.drafter_path : "";
+        opts.vision_path = cfg.vision_path;
+        if (bank) opts.control_bank = cfg.control_vectors.front().path;
+        if (cfg.offload_tier != OffloadTier::VRAM) {
+            opts.vram_reserve_mib = 512;
+            opts.threads = opts.cpu_threads = cfg.cpu_lane_threads;
+            opts.ssd_experts = cfg.offload_tier == OffloadTier::NVMe;
+        }
+        LoadPolicy policy(opts);
+        std::string err;
+        if (!model_.open(cfg.model_path, err, false, opts.dspark_path)) throw std::runtime_error(err);
+        if (!cfg.expert_profile_path.empty()) {
+#ifdef SHUNTMOD_MODEL_EXPERTS
+            if (model_.is_native_strata()) throw std::invalid_argument("native packs have an embedded load order");
+            const experts::ExpertProfile prior(model_.m.c.n_phys, model_.m.c.n_experts, cfg.expert_profile_path);
+            model_.vram_load_order.assign(prior.ranked().begin(), prior.ranked().end());
+#else
+            throw std::invalid_argument("expert profiles require shuntmod_experts");
+#endif
+        }
+        if (cfg.vram_hot_slots && cfg.vram_hot_slots < model_.vram_load_order.size()) {
+            std::size_t bytes = 0;
+            for (std::size_t i = 0; i < cfg.vram_hot_slots; ++i) {
+                int key = model_.vram_load_order[i];
+                bytes += model_.expert_directory().at(model_.dir_index_of.at(key)).body_bytes;
+            }
+            opts.vram_experts_gb = double(bytes) / (1ull << 30);
+        }
+        backend_ = ink2::make_cuda_backend();
+        if (!backend_->init(model_, opts, err)) throw std::runtime_error(err);
+        capacity = backend_->effective_max_ctx() > 0 ? backend_->effective_max_ctx() : opts.max_ctx;
+        if (!backend_->alloc_slot(0, capacity, opts.kv_dtype, err)) throw std::runtime_error(err);
+        vocab = model_.m.c.vocab_unpadded;
+        chunk_ = backend_->effective_chunk() > 0 ? backend_->effective_chunk() : opts.chunk;
+        spark_ = opts.enable_dspark && backend_->dspark_ready();
+        if (!opts.dspark_path.empty() && !spark_) throw std::runtime_error("DSpark sidecar not active");
+        if (!backend_->supports_candidates()) logits_.resize(vocab);
+        if (hooks.external_drafter()) logits_.resize(std::size_t(8) * vocab);
+        candidates_.allow_top1 = true;
+    }
+    void clear() override { backend_->reset_slot(0); }
+    bool save(int n) override { return backend_->save_prompt_checkpoint(0, n); }
+    bool restore(int n) override { return backend_->restore_prompt_checkpoint(0, n); }
+    int feed(std::span<const int32_t> ids, int pos) override {
+        std::string err;
+        if (!pos) backend_->hint_prompt_len(0, int(ids.size()));
+        while (!ids.empty()) {
+            const int n = std::min(int(ids.size()), chunk_);
+            batch_.clear();
+            batch_.capture_taps = spark_;
+            for (int i = 0; i < n; ++i) batch_.push(0, pos++, ids[i], i + 1 == int(ids.size()));
+            ids = ids.subspan(n);
+            if (ids.empty() && backend_->supports_candidates()) {
+                if (!backend_->forward_batch_cand(batch_, candidates_, err)) throw std::runtime_error(err);
+                if (!candidates_.rows || !candidates_.finite[0]) throw std::runtime_error("non-finite Inkling logits");
+                return candidates_.idx[0];
+            }
+            if (!backend_->forward_batch(batch_, ids.empty() ? logits_.data() : nullptr, nullptr, err))
+                throw std::runtime_error(err);
+        }
+        return int(std::max_element(logits_.begin(), logits_.end()) - logits_.begin());
+    }
+    std::vector<int32_t> generate(int anchor, int pos, bool batch) override {
+        const int limit = std::min({8, capacity - pos - 1, cfg.specdec_max_draft ? cfg.specdec_max_draft + 1 : 8});
+        if (batch && hooks.external_drafter() && limit >= 2) {
+            auto proposal = hooks.draft(history(), vocab, limit - 1);
+            if (!proposal.empty()) {
+                backend_->snapshot_slot(0);
+                batch_.clear();
+                batch_.push(0, pos, anchor, true);
+                for (int i = 0; i < int(proposal.size()); ++i)
+                    batch_.push(0, pos + i + 1, proposal[i], true);
+                std::string err;
+                if (!backend_->forward_batch(batch_, logits_.data(), nullptr, err)) throw std::runtime_error(err);
+                int keep = 0, bonus;
+                for (;;) {
+                    auto row = logits_.begin() + std::size_t(keep) * vocab;
+                    bonus = int(std::max_element(row, row + vocab) - row);
+                    if (keep == int(proposal.size()) || proposal[keep] != bonus) break;
+                    ++keep;
+                }
+                if (keep < int(proposal.size())) backend_->rollback_slot(0, pos + keep + 1);
+                hooks.commit(keep, bonus);
+                proposal.resize(keep);
+                proposal.push_back(bonus);
+                return proposal;
+            }
+        }
+        if (batch && spark_ && limit >= 2 && pos + 12 < capacity && !backend_->draft_plain_now(pos)) {
+            std::array<int32_t, 8> ids{};
+            int drafted = 0;
+            std::string err;
+            const int n = backend_->dspark_spec_step_greedy(0, anchor, pos, limit, ids.data(), &drafted, err);
+            if (n < 0 || n > limit) throw std::runtime_error("DSpark verification: " + err);
+            if (n) return {ids.begin(), ids.begin() + n};
+        }
+        return {feed({&anchor, 1}, pos)};
+    }
+};
+} // namespace
+#endif
+
+std::unique_ptr<IModelSession> InklingAdapter::create_session(const RuntimeContext& ctx) {
+    auto c = detail::prepare(ctx, capabilities());
+#ifdef SHUNTMOD_INKLING_CUDA
+    const bool bank = has_native_bank(ctx, c);
+    return std::make_unique<InklingSession>(ctx, std::move(c), capabilities(), bank);
+#else
+    throw std::runtime_error("build the Inkling CUDA backend to open this session");
+#endif
+}
+} // namespace shuntmod::adapters
+
+SHUNTMOD_REGISTER_ADAPTER(inkling, shuntmod::adapters::InklingAdapter)
+SHUNTMOD_ADAPTER_ANCHOR(inkling)

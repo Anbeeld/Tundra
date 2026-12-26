@@ -5,8 +5,16 @@
 #include "strata/kernels/loop_adapter.hpp"
 
 namespace ampere::looped {
+// The native store is process-wide. A modular checkpoint is staged just for
+// upload, so cache keys must name the immutable GGUF, not its transient copy.
+struct CheckpointOrigin {
+    const strata::kernels::LoopAdapter* adapter = nullptr;
+    std::string path;
+};
+inline CheckpointOrigin origin;
+
 inline void inputs(strata::core::SessionInputs& in, const strata::kernels::LoopAdapter& adapter) {
-    if (adapter.loaded()) in.loop_adapter = adapter.ckpt_path;
+    if (adapter.loaded()) in.loop_adapter = origin.adapter == &adapter ? origin.path : adapter.ckpt_path;
 }
 
 inline void settings(strata::core::SessionConfig& config, const strata::kernels::LoopAdapter& adapter,

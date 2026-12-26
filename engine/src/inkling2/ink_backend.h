@@ -10,6 +10,7 @@
 
 #include "ink_batch.h"
 #include "ink_manifest.h"
+#include "../modular/adapters/inkling_dsv41/layer_hooks.hpp"
 
 namespace ink2 {
 
@@ -27,6 +28,7 @@ inline bool dormant_dspark_allowed() {
 }
 
 struct BackendOpts {
+    shuntmod::adapters::LayerHooks* layer_hooks = nullptr;
     std::string control_bank;
     int max_ctx = 131072;    // 128K on every card (owner, 2026-12-02); the plan lowers it with a line when the card cannot hold it
     int parallel = 1;            // 1..64 concurrent slots

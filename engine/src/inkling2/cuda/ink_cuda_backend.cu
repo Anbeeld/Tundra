@@ -801,7 +801,9 @@ public:
         int chunk_try = plan_prefill_chunk(plan_in, plan, model_.all_sf4_vram, model_.ls_active, led_loaded);
         for (;;) {
             runner_ = std::make_unique<strata::ink::InkCudaRunner>(model_);
-            runner_->use_cuda_graph = vf_graph_ok && !model_.ep2_active && !model_.ls_active;
+            runner_->layer_hooks = opts.layer_hooks;
+            // A captured host predictor callback would only run on the first token.
+            runner_->use_cuda_graph = vf_graph_ok && !model_.ep2_active && !model_.ls_active && !opts.layer_hooks;
             if (const char* ng = std::getenv("STRATA_INK_NO_GRAPH"); ng && ng[0] == '1' && runner_->use_cuda_graph) {
                 // diagnostic: launch every kernel of a step eagerly, as the layer-split / EP2 paths always do
                 runner_->use_cuda_graph = false;

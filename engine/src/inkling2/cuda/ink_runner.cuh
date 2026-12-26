@@ -3,6 +3,7 @@
 // MIT License
 // Copyright (c) 2026 Niko1221 and the Strata contributors
 #pragma once
+#include "../../modular/adapters/inkling_dsv41/layer_hooks.hpp"
 
 #include "strata/kernels/control_bank.hpp"
 #include "strata/kernels/control_bank.cuh"
@@ -2961,6 +2962,7 @@ struct InkCudaModel {
 // ============================================================================
 #include "../../../../downstream/inkling/control_state.cuh"
 struct InkCudaRunner : InkControlState {
+    shuntmod::adapters::LayerHooks* layer_hooks = nullptr;
     InkCudaModel& m;
     cudaStream_t st = nullptr;
     cublasHandle_t cublas = nullptr;
@@ -6324,6 +6326,7 @@ struct InkCudaRunner : InkControlState {
         prof_mark_end(0); prof_mark_start();
         dbg_hash(visit * 4 + 1, moe_in_ptr, M, kInkHidden);
 
+        if (layer_hooks) layer_hooks->before_route(ip, visit, d_moe_in, M, kInkHidden, st);
         if (lm_stop_at_router) {
             launch_ink_moe_router(
                 st, cublas,
@@ -6484,6 +6487,7 @@ struct InkCudaRunner : InkControlState {
         dbg_hash(visit * 4 + 3, cur_moe_ws->r_logits, M, kInkExperts);
         project(pre_moe ? d_moe_conv : d_cur,moe_point);
         if (pre_moe) finish_write(d_moe_conv,mode==1 || bspec);
+        if (layer_hooks) layer_hooks->after_layer(ip, visit, d_cur, M, kInkHidden, st);
         dbg_hash(visit * 4 + 2, d_cur, M, kInkHidden);
     }
 
@@ -6624,6 +6628,7 @@ struct InkCudaRunner : InkControlState {
     }
 
     bool can_layer_major_prefill() const noexcept {
+        if (layer_hooks) return false; // layer-major stages bypass run_visit's residual write
         if (!ink_rtx5060ti_cfg(m.primary_gpu).prefill_lm || !sm120::available()) return false;
         if (m.ls_active || m.ep2_active || !m.hybrid.active || m.hybrid.ssd_only || m.hybrid.tier_on) return false;
         if (max_passes_override != 0 || m.n_host_experts == 0) return false;
