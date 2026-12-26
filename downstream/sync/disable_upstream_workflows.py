@@ -39,10 +39,10 @@ def inventory():
         )
 
 
-def pending():
+def pending(repo):
     data = json.loads(
         subprocess.check_output(
-            ["gh", "api", f"repos/{REPO}/actions/workflows?per_page=100"]
+            ["gh", "api", f"repos/{repo}/actions/workflows?per_page=100"]
         )
     )
     if len(data["workflows"]) != data["total_count"]:
@@ -59,6 +59,9 @@ def pending():
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument(
+        "--repo", choices=(REPO,), default=REPO, help="confirm the target repository"
+    )
     group = p.add_mutually_exclusive_group()
     group.add_argument(
         "--dry-run", action="store_true", help="local inventory only (default)"
@@ -72,18 +75,18 @@ def main():
     args = p.parse_args()
     inventory()
     if not (args.check or args.apply):
-        print("Dry run:", REPO, *BLOCK)
+        print("Dry run:", args.repo, *BLOCK)
         return
-    active = pending()
+    active = pending(args.repo)
     if args.apply and active:
         for name in active:
             subprocess.run(
-                ["gh", "workflow", "disable", name, "--repo", REPO], check=True
+                ["gh", "workflow", "disable", name, "--repo", args.repo], check=True
             )
-        active = pending()
+        active = pending(args.repo)
     if active:
-        raise SystemExit(f"Still enabled on {REPO}: {active}")
-    print(f"All five disabled on {REPO}")
+        raise SystemExit(f"Still enabled on {args.repo}: {active}")
+    print(f"All five disabled on {args.repo}")
 
 
 if __name__ == "__main__":

@@ -13,12 +13,11 @@ The integration check prints these findings and accepts only the exact
 unchanged baseline files for those two categories. Missing notices,
 changed hooks, restricted source headers or new public markers still fail.
 The baseline at downstream/gates/upstream-0243-license-baseline.json
-pins the path, finding and SHA-256 of 45 dpct headers and 21 readmes.
-Both parents are checked for commit markers from the base through HEAD.
-The unchanged prior fork commit d5ab53cf4 is reported separately. The
-strict check also rejects that historical attribution. No other commit
-can inherit it. The root texts must match the renderer, including the
-original MIT grant and both credits.
+pins the path, finding and SHA-256 of 45 dpct headers and 20 readmes.
+The root README is checked on every run. The commit scan covers every
+branch merged since the upstream release. It has no exceptions.
+The root texts must match the renderer, including the original MIT grant
+and both credits.
 Pass --binary to scan an actual linked executable with nm and cuobjdump.
 A source pass alone gives no binary assurance.
 

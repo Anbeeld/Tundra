@@ -14,8 +14,6 @@ BASE = "5a390ff9c9b4091b4dfa290328e0588fcdf18537"
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = ROOT / "downstream/gates/upstream-0243-license-baseline.json"
 BASELINE_SHA256 = "a53ff26c9f4504978dd0d4ed61a137ee2fc9e4dce86bc6373ffafdafd1d7f346"
-# Immutable object from the prior fork, outside the Strata base.
-ARCHIVED_MARKER = "d5ab53cf4b2fec85f64b3d61137aa788e6e2e9ca"
 NOTICE_SHA256 = "89f47613211d98fb927a267b147ac12bc71712f250dde14eb5f1c8aa34449f01"
 MAYA = "third_party/project-maya/"
 DIGEST = "574cffb7c57769a9271043ac0c2b07c5e7e7621cfb81081b901d8981e791d121"
@@ -56,7 +54,7 @@ def inherited_finding(lock, name, raw, reason):
 
 
 def commit_markers():
-    # Traverse both parents. Only the exact archived object can carry a legacy marker.
+    # Inspect every branch merged since the upstream release.
     records = git("log", "-z", "--format=%H%x00%an %ae %cn %ce %B", BASE+"..HEAD").split(b"\0")
     for sha, body in zip(records[:-1:2], records[1::2], strict=True):
         if TRACES.search(body.decode("utf8", "replace")):
@@ -165,17 +163,14 @@ def audit(strict):
     for hook in ("tools/check_no_ggml.py", "tools/check_no_mmq.py"):
         if hook not in files or (ROOT/hook).read_bytes() != git("show", BASE + ":" + hook):
             errors.append("missing or changed hook " + hook)
-    historical = []
-    for sha in commit_markers():
-        (historical if sha == ARCHIVED_MARKER else errors).append("commit marker " + sha)
-    for note in historical:
-        print("ARCHIVE", note)
-    print(f"files={len(files)} inherited={len(inherited)} archived={len(historical)} errors={len(errors)}")
+    markers = list(commit_markers())
+    errors.extend("commit marker " + sha for sha in markers)
+    print(f"files={len(files)} inherited={len(inherited)} commit_markers={len(markers)} errors={len(errors)}")
     for note in inherited:
         print("UPSTREAM", note)
     for error in errors:
         print("FAIL", error)
-    return bool(errors or (strict and (inherited or historical)))
+    return bool(errors or (strict and inherited))
 
 
 if __name__ == "__main__":

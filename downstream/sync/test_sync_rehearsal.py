@@ -115,6 +115,16 @@ DISABLE = ("python3", "downstream/sync/disable_upstream_workflows.py")
 SYNC_CMD = ("downstream/sync/sync.sh", "v0.2.43")
 
 
+def test_workflow_target(repo):
+    run, _, states = repo
+    original = states.read_bytes()
+    run(*DISABLE, "--repo", "other/project", "--apply", ok=False)
+    assert states.read_bytes() == original
+    run(*DISABLE, "--repo", "alesha-pro/shuntmod", "--apply")
+    run(*DISABLE, "--repo", "alesha-pro/shuntmod", "--check")
+    assert json.loads(states.read_text()) == dict.fromkeys(DISABLED, "disabled_manually")
+
+
 def test_sync(repo):
     run, git, states = repo
     assert "Dry run" in run(*DISABLE, "--dry-run")
