@@ -1,9 +1,23 @@
+import json
+
 import pytest
 import validate
 
 
 def test_valid():
     validate.main()
+
+
+def test_preview_tagline():
+    root = validate.HERE.parents[1]
+    tagline = json.loads((root / "brand/brand.json").read_text())["tagline"]
+    for path in ("README.md", "downstream/docs/README.shuntmod.md"):
+        assert tagline in (root / path).read_text().splitlines()
+    svg = (validate.ASSETS / "shuntmod-social-preview.svg").read_text()
+    assert f"<title>shuntmod. {tagline}</title>" in svg
+    stale = svg.replace('aria-label="Ampere-first', 'aria-label="Old')
+    with pytest.raises(ValueError, match="preview labels"):
+        validate.artwork(stale, "social-preview")
 
 
 @pytest.mark.parametrize(

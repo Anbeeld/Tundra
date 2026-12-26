@@ -91,13 +91,16 @@ def artwork(text, name):
         "resistor labels",
     )
     if name == "social-preview":
-        for label in (
-            "sm_86 / sm_80",
-            "CUDA 12",
-            "MIT",
-            "LLM inference for 1x, 2x and 4x RTX 3090. A software shunt mod, no soldering.",
-        ):
-            require(label in text, "missing " + label)
+        lines = (
+            "Ampere-first LLM inference engine.",
+            "A software shunt mod, no soldering.",
+        )
+        require(
+            root.findtext(ns + "title") == "shuntmod. " + " ".join(lines),
+            "preview title",
+        )
+        labels = [path.get("aria-label") for path in root.findall(ns + "path")]
+        require(labels == [*lines, "sm_86 / sm_80", "CUDA 12", "MIT"], "preview labels")
     for color in (fg, accent):
         require(contrast(bg, color) >= 4.5, "WCAG AA contrast")
     print(name, *(f"{contrast(bg, c):.2f}:1" for c in (fg, accent)))

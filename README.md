@@ -1,6 +1,6 @@
 # shuntmod
 
-LLM inference for 1x, 2x and 4x RTX 3090. A software shunt mod, no soldering.
+Ampere-first LLM inference engine. A software shunt mod, no soldering.
 
 Started from [Strata by Niko1221](https://github.com/Niko1221/Strata). MIT, history preserved.
 
