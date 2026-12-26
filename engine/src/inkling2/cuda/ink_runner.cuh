@@ -1785,7 +1785,7 @@ struct InkCudaModel {
                     if (!mf.read_expert_body(di, tmp, err)) return false;
                     InkGgufExpertHeader gh{};
                     std::memcpy(&gh, tmp.data(), sizeof(gh));
-                    const bool gpu_ok = ink_gguf_has_gpu_kernel(gh.gu_type) && ink_gguf_has_gpu_kernel(gh.dn_type);
+                    const bool gpu_ok = ink_native_pair(gh.gu_type, gh.dn_type);
                     for (int ee = 0; ee < man.c.n_experts && (di + ee) < n_total; ++ee) {
                         need_sf4_repack[di + ee] = gpu_ok ? 0 : 1;
                     }

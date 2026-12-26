@@ -288,10 +288,8 @@ public:
         if (info_.is_safetensors) { err = "vision: the GPU reader takes the .strata Vision shard (the CPU reader reads the safetensors folder)"; return false; }
         const ink2::VitCfg& c = info_.c;
         if (c.head_dim != 64 || c.hidden != c.heads * c.head_dim) { err = "vision: unexpected head size"; return false; }
-        strata::artifact::StrataFileReader rd;
-        if (!rd.open(path, err)) return false;
         std::vector<uint8_t> s1;
-        if (!rd.read_section(1, s1, err)) return false;
+        if (!ink2::ink_read_visual(path, info_, s1, err)) return false;
 
         auto need = [&](const std::string& n) -> const ink2::VitTensor* {
             const ink2::VitTensor* t = info_.find(n);

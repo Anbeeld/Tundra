@@ -15,6 +15,7 @@
 #include "ink_dflash2.cuh"   // opt-in DFlash 2 drafter (STRATA_INK_DRAFTER=dflash2); every hook of it below starts with `if (df2)`
 
 namespace strata::ink {
+#include "../../../../downstream/inkling/prefold.cuh"
 
 // ---- NeoX Half-Split RoPE (theta = 1e6) + Per-Head RMSNorm ----
 __global__ void __launch_bounds__(128) k_dspark_rmsnorm_rope(
@@ -1486,7 +1487,7 @@ struct InkDSpark {
         const std::string rn_w = "dspark.markov_head.rnn_proj.weight";
         const std::string ho_w = "dspark.markov_head.hidden_out.weight";
         const bool pack_rn = (cache_is_fp16 || m.tinfo(rn_w).fmt != FMT_BF16);
-        const bool pack_ho = (cache_is_fp16 || m.tinfo(ho_w).fmt != FMT_BF16);
+        const bool pack_ho = m.tinfo(ho_w).rows() != 200058 && (cache_is_fp16 || m.tinfo(ho_w).fmt != FMT_BF16);
         if (pack_rn) tot_elems += (size_t)m.tinfo(rn_w).rows() * m.tinfo(rn_w).cols();
         if (pack_ho) tot_elems += (size_t)m.tinfo(ho_w).rows() * m.tinfo(ho_w).cols();
         const size_t bf16_guard = ink_rtx5060ti_cfg(m.primary_gpu).pack ? (32ull << 20) : (768ull << 20);
@@ -1952,11 +1953,13 @@ struct InkDSpark {
             dspark_linear_b8("dspark.markov_head.rnn_proj.weight", ms_rnn_joint, ms_rnn_proj, B);
             k_dspark_gru_upd_slots<<<B, 256, 0, r.st>>>(
                 ms_rnn_proj, (const float*)(m.d_trunk + ti_rpb.off), ms_rnn_state, ms_rnn_lat, B);
+            if (!ink_prefold(m, r.st, B, ms_rnn_lat, ms_cand_ids, ms_cand_base, ms_k_cand, s, cand_stride, ms_cand_scores)) {
             dspark_linear_b8("dspark.markov_head.hidden_out.weight", ms_rnn_lat, ms_corr, B);
             k_dspark_add_bias_h_slots<<<dim3((kInkHidden + 255) / 256, B), 256, 0, r.st>>>(
                 ms_corr, (const float*)(m.d_trunk + ti_hob.off), ms_cur, s, true, B);
             k_dspark_score_cand_dp4a_slots<<<dim3((ms_k_cand + 7) / 8, B), 256, 0, r.st>>>(
                 m.unembed_screen.q8, m.unembed_screen.sc, ms_corr, ms_cand_ids, s, cand_stride, ms_k_cand, B, ms_cand_scores);
+            }
             k_dspark_top1_reduce_slots<<<B, 256, 0, r.st>>>(
                 ms_cand_scores, ms_cand_ids, s, cand_stride, ms_k_cand, B, ms_prev_toks, ms_out_drafts);
         }
@@ -2270,6 +2273,7 @@ struct InkDSpark {
             dspark_linear_b8("dspark.markov_head.rnn_proj.weight", d_rnn_joint, d_rnn_proj, 1);
             k_dspark_markov_gru_upd<<<1, 256, 0, r.st>>>(
                 d_rnn_proj, (const float*)(m.d_trunk + ti_rpb.off), d_rnn_state, d_rnn_lat);
+            if (!ink_prefold(m, r.st, 1, d_rnn_lat, d_cand_ids, d_cand_base, K_cand, s, 0, d_cand_scores)) {
             dspark_linear_b8("dspark.markov_head.hidden_out.weight", d_rnn_lat, d_corr, 1);
             k_dspark_add_bias_and_h<<<(kInkHidden + 255) / 256, 256, 0, r.st>>>(
                 d_corr, (const float*)(m.d_trunk + ti_hob.off), hs, m.unembed_screen.ready);
@@ -2283,6 +2287,7 @@ struct InkDSpark {
                     d_corr, d_cand_ids + (size_t)s * K_cand,
                     m.unembed_screen.ready ? nullptr : (d_cand_base + (size_t)s * K_cand),
                     K_cand, d_cand_scores);
+            }
             }
             k_dspark_top2_reduce<<<1, 256, 0, r.st>>>(
                 d_cand_scores, d_cand_ids + (size_t)s * K_cand, K_cand,
@@ -2315,6 +2320,7 @@ struct InkDSpark {
             k_dspark_markov_gru_upd_batch<<<nw, 256, 0, r.st>>>(
                 d_rnn_proj_b, (const float*)(m.d_trunk + ti_rpb.off),
                 d_beam_state, d_beam_state_next, d_rnn_lat_b, nw);
+            if (!ink_prefold(m, r.st, nw, d_rnn_lat_b, d_cand_ids, d_cand_base, K_cand, s, 0, d_cand_scores_b)) {
             dspark_linear_b8("dspark.markov_head.hidden_out.weight", d_rnn_lat_b, d_corr_b, nw);
             k_dspark_add_bias_and_h_batch<<<dim3((kInkHidden + 255) / 256, nw), 256, 0, r.st>>>(
                 d_corr_b, (const float*)(m.d_trunk + ti_hob.off), hs, m.unembed_screen.ready, nw);
@@ -2330,6 +2336,7 @@ struct InkDSpark {
                         m.unembed_screen.ready ? nullptr : (d_cand_base + (size_t)s * K_cand),
                         K_cand, d_cand_scores_b + (size_t)b * K_cand);
                 }
+            }
             }
             k_dspark_beam_expand<<<1, 256, 0, r.st>>>(
                 d_cand_scores_b, d_cand_ids + (size_t)s * K_cand, d_beam_state_next,

@@ -652,7 +652,7 @@ __device__ __forceinline__ uint32_t gguf_pack4_i8(int8_t a, int8_t b, int8_t c, 
 
 // Four codebook magnitudes (one per byte, 1..127) with a 4-bit sign nibble (bit k = element k negative) applied: -g = (g ^ 0xFF) - 0xFF per byte.
 __device__ __forceinline__ uint32_t ink_apply_signs4(uint32_t g, uint32_t nib) {
-    const uint32_t e = (nib & 1u) | ((nib & 2u) << 7) | ((nib & 4u) << 14) | ((nib & 8u) << 21);   // 0x01 in the bytes to negate
+    const uint32_t e = ((nib & 15u) * 0x00204081u) & 0x01010101u;   // bit i lands in bit 8*i
     const uint32_t m = e * 0xFFu;                                                                // 0xFF there
     return __vsub4(g ^ m, m);
 }
@@ -829,16 +829,8 @@ __device__ __forceinline__ void ink_gguf_row_dot_multi(
             const uint32_t signs = s7 | ((uint32_t)(__popc(s7) & 1) << 7);
             const uint32_t g1 = kInkIq3XxsGrid[qs[sub * 8 + 2 * l4 + 0]];
             const uint32_t g2 = kInkIq3XxsGrid[qs[sub * 8 + 2 * l4 + 1]];
-            int8_t wv[8];
-#pragma unroll
-            for (int k = 0; k < 4; ++k) {
-                const int8_t v1 = (int8_t)((g1 >> (8 * k)) & 0xFFu);
-                const int8_t v2 = (int8_t)((g2 >> (8 * k)) & 0xFFu);
-                wv[k]     = ((signs >> k) & 1u) ? (int8_t)(-v1) : v1;
-                wv[k + 4] = ((signs >> (k + 4)) & 1u) ? (int8_t)(-v2) : v2;
-            }
-            const uint32_t w0 = gguf_pack4_i8(wv[0], wv[1], wv[2], wv[3]);
-            const uint32_t w1 = gguf_pack4_i8(wv[4], wv[5], wv[6], wv[7]);
+            const uint32_t w0 = ink_apply_signs4(g1, signs & 15u);
+            const uint32_t w1 = ink_apply_signs4(g2, signs >> 4);
 #pragma unroll
             for (int m = 0; m < MAX_M; ++m) {
                 if (m < n_e) {
@@ -4224,6 +4216,7 @@ inline void launch_gu_gguf_spec(dim3 g, cudaStream_t st, uint32_t gt, const uint
         case 19: k_ink_moe_gu_gguf_dp4a<MM, 19><<<g, 128, 0, st>>>(s4, ex, tb, xq, xf, h, skip); break;
         case 21: k_ink_moe_gu_gguf_dp4a<MM, 21><<<g, 128, 0, st>>>(s4, ex, tb, xq, xf, h, skip); break;
         case 22: k_ink_moe_gu_gguf_dp4a<MM, 22><<<g, 128, 0, st>>>(s4, ex, tb, xq, xf, h, skip); break;
+        case 29: k_ink_moe_gu_gguf_dp4a<MM, 29><<<g, 128, 0, st>>>(s4, ex, tb, xq, xf, h, skip); break;
         default: k_ink_moe_gu_gguf_dp4a<MM><<<g, 128, 0, st>>>(s4, ex, tb, xq, xf, h, skip); break;
     }
 }
@@ -4277,6 +4270,7 @@ inline void launch_ink_moe_dn_sk_mask(
 inline void (*g_ink_moe_hook)(int tag, void* ctx) = nullptr;
 inline void* g_ink_moe_hook_ctx = nullptr;
 inline void ink_moe_mark(int tag) { if (g_ink_moe_hook) g_ink_moe_hook(tag, g_ink_moe_hook_ctx); }
+#include "../../../../downstream/inkling/gsq.cuh"
 
 // The opt-in tail skip's router arguments for the visit being launched (ink_tail_cur_visit(), set by the runner); on = 0 when it is off or the visit is not in its mask.
 // Device tables of the calibrated bias, the virtual hot mask and the fallback table, loaded from the files the spec names (reloaded when a path changes).
@@ -4609,6 +4603,9 @@ inline void launch_ink_moe_dispatch_only(
         static const int rco_tg = [] { const char* e = std::getenv("STRATA_INK_IQ_TG"); return e ? std::atoi(e) : 8; }();   // token groups per weight decode in the RCO tensor-core kernels
         static const unsigned rco_mask = [] { const char* e = std::getenv("STRATA_INK_IQ_TC_MASK"); return e ? (unsigned)std::strtoul(e, nullptr, 0) : 0x7Fu; }();
         const int skip_q80 = skip_tc ? (1 | (nl_tc_on ? 2 : 0) | (rco_tc_on ? 4 : 0) | (int)((rco_mask & 0x7Fu) << 8)) : 0;   // bit 0: Q8_0, bit 1: IQ4_NL, bit 2: the RCO types in bits 8..14
+        // Uniform GSQ layers need just two launches, without grids that only check the type and exit.
+        if (skip_tc && (skip_q80 & 4) && rco_mask == 0x7Fu && nl_tc_on &&
+            gsq_prefill(st, info, sec4_base, experts, ws, x_f32, P, max_act, rco_tg)) return;
         if (skip_q80) k_ink_moe_q80_tc<true><<<g_gu_tc, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, nullptr, ws.h_f32);
         if (skip_q80 & 2) k_ink_moe_q80_tc<true, 20><<<g_gu_tc, 128, 0, st>>>(sec4_base, experts, ws.tb, ws.xq_g32, nullptr, ws.h_f32);
         if (skip_q80 & 4) {

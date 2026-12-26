@@ -1348,6 +1348,7 @@ int main(int argc, char** argv) {
 
 #ifdef INKLING_ENABLE_CUDA
     // One CUDA GPU (sm_80 or newer: the int8 tensor-core GEMM): a GGUF's Q8_0 dense matrices stay as stored (half the bytes of rounded BF16, the file's own weights).
+    ink2::gguf_detail::allow_prefold = !cfg.force_cpu && cfg.bopts.gpus == 1 && cfg.bopts.layer_split.empty();
     // STRATA_INK_Q8_0_DENSE=0 goes back to BF16 (for A/B runs). Several GPUs and the CPU backend keep BF16.
     if (!cfg.force_cpu && cfg.bopts.gpus == 1 && cfg.bopts.layer_split.empty() && ink2::ink_cuda_q8f_supported(cfg.bopts.gpu_index)) {
         const char* q8e = std::getenv("STRATA_INK_Q8_0_DENSE");

@@ -16,6 +16,7 @@
 #include "ink_json.h"
 #include "ink_safetensors_loader.h"
 #include "strata/artifact/strata_reader.hpp"
+#include "strata/artifact/gguf_reader.hpp"
 
 #ifdef INKLING_DEFINE_STBI
 #define STB_IMAGE_IMPLEMENTATION
@@ -97,9 +98,12 @@ inline std::string pct_decode(const std::string& s) {
     return o;
 }
 
+#include "../../../downstream/inkling/mmproj.hpp"
 // Probe Inkling-2-Mini-Vision.strata OR HF safetensors (model.visual.*) without loading weights into RAM/VRAM
 inline bool vision_probe(const std::string& path, VisionShardInfo& vi, std::string& err) {
     vi = VisionShardInfo{};
+    if (path.size() >= 5 && path.compare(path.size()-5, 5, ".gguf") == 0)
+        return ink_mmproj(path, vi, nullptr, err);
     {
         namespace fs = std::filesystem;
         std::error_code ec;
@@ -454,10 +458,8 @@ public:
             loaded = true;
             return true;
         }
-        strata::artifact::StrataFileReader rd;
-        if (!rd.open(path, err)) return false;
         std::vector<uint8_t> s1;
-        if (!rd.read_section(1, s1, err)) return false;
+        if (!ink2::ink_read_visual(path, info, s1, err)) return false;
         weights_.clear();
         for (const auto& kv : info.T) {
             const auto& vt = kv.second;

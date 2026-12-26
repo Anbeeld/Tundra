@@ -36,6 +36,7 @@
 namespace ink2 {
 
 namespace gguf_detail {
+#include "../../../downstream/inkling/prefold.hpp"
 
 // Set by the CUDA front end (ink_main.cpp) before the model is opened: keep the dense attention matrices that the file stores as
 // Q8_0 exactly as stored (fmt 104: [rows][cols/32] fp16 scales, then [rows][cols] int8) instead of expanding them to rounded BF16.
@@ -848,10 +849,10 @@ struct GgufAdapter {
 
             if (c.num_passes > 1 && il >= c.core_start && il < c.core_end) {
                 static const char* mods[4]      = {"attn", "k", "v", "mlp"};
-                static const char* ggml_mods[4] = {"q_ctrl", "k_ctrl", "v_ctrl", "ffn_ctrl"};
+                static const char* block_ctrl_names[4] = {"q_ctrl", "k_ctrl", "v_ctrl", "ffn_ctrl"};
                 const bool use_ggml_ctrl = (model->find(b + "loop_q_ctrl_down.weight") != nullptr);
                 for (int mi = 0; mi < 4; ++mi) {
-                    const std::string gp = b + "loop_" + (use_ggml_ctrl ? ggml_mods[mi] : mods[mi]) + "_";
+                    const std::string gp = b + "loop_" + (use_ggml_ctrl ? block_ctrl_names[mi] : mods[mi]) + "_";
                     const std::string cp = p + "controllers." + mods[mi] + ".";
                     if (!copy_vec_f32(gp + "down.weight",   cp + "down_weight",   {c.gate_rank, 2 * D})) return false;
                     if (!copy_vec_f32(gp + "gain.weight",   cp + "gain_weight",   {D, c.gate_rank})) return false;
@@ -925,6 +926,7 @@ struct GgufAdapter {
                     err = std::string("dspark GGUF open: ") + e.what();
                     return false;
                 }
+                const bool folded = gguf_detail::allow_prefold && !explicit_dspark.empty() && dspark_gguf->find("markov_w2.weight");
                 // Map all 54 tensors from Unsloth/llama.cpp dspark-*.gguf (dflash arch) to canonical DSpark names
                 auto map_dspark_name = [](const std::string& n) -> std::string { return strata::core::ink_dspark_plain_from_gguf(n); };
                 for (size_t si = 0; si < dspark_gguf->size(); ++si) {
@@ -937,6 +939,7 @@ struct GgufAdapter {
                         size_t off = align64(sec1_arena.size());
                         size_t nb = v.size() * sizeof(uint16_t);
                         bool keep_f32 = (sh.size() <= 1 || cn == "fuse_weight" || cn.find("norm") != std::string::npos || cn.find("bias") != std::string::npos);
+                        if (folded && cn == "mask_embed") keep_f32 = true;
                         TInfoT ti;
                         // Backends ask for "dspark.<name>" (#6762, #6784, #6717): the drafter GGUF carries plain names.
                         ti.name = strata::core::ink_dspark_name(cn);
@@ -956,6 +959,9 @@ struct GgufAdapter {
                         ti.bytes = nb;
                         m.dspark_tensors[ti.name] = std::move(ti);
                     }
+                }
+                if (folded && !gguf_detail::ink_import_prefold(m.dspark_tensors, sec1_arena)) {
+                    err = "invalid prefolded DSpark dimensions"; return false;
                 }
                 m.dspark.present = !m.dspark_tensors.empty();
             }
