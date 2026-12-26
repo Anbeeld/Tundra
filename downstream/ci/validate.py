@@ -1,5 +1,6 @@
 """Offline validation of the artwork and workflow contracts."""
 
+import json
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -7,11 +8,15 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parent / "brand/assets"
+WORDMARKS = json.loads((ASSETS.parent / "brand.json").read_text(encoding="utf-8"))[
+    "wordmarks"
+]
 DIMS = {
     "mark-16": (16, 16),
     "mark-dark": (256, 256),
     "mark-light": (256, 256),
     "wordmark-dark": (1184, 256),
+    "wordmark-light": (1184, 256),
     "social-preview": (1280, 640),
 }
 
@@ -77,18 +82,55 @@ def artwork(text, name):
             for k in ("fill", "stroke")
             if k in node.attrib and node.attrib[k] != "none"
         )
+    require(
+        text.count('aria-label="R005"') == (0 if name == "mark-16" else 2),
+        "resistor labels",
+    )
+    if name.startswith("wordmark-"):
+        theme = WORDMARKS[name.removeprefix("wordmark-")]
+        require(theme["file"] == f"assets/shuntmod-{name}.svg", "wordmark path")
+        require(root.find(ns + "rect") is None, "wordmark background")
+        boxes = list(root.iter(ns + "rect"))
+        pads = theme["contacts"]
+        require(
+            colors == {pads, theme["ink"], theme["lower"], "#0B0C0F", "#FF4A1C"},
+            "wordmark palette",
+        )
+        require(
+            [r.get("fill") for r in boxes]
+            == [pads, pads, "#FF4A1C", pads, pads, theme["lower"]],
+            "shunt colors",
+        )
+        if name == "wordmark-light":
+            require(boxes[-1].get("stroke") == pads, "lower outline")
+        logo = root.find(f".//{ns}g[@aria-label='shuntmod']")
+        require(logo is not None and logo.get("stroke") == theme["ink"], "wordmark ink")
+        labels = root.findall(f".//{ns}path[@aria-label='R005']")
+        require(
+            len(labels) == 2 and all(p.get("fill") == "#0B0C0F" for p in labels),
+            "label ink",
+        )
+        # Check letters against the page and each R005 against its own resistor.
+        ratios = [
+            contrast(theme["surface"], theme["ink"]),
+            contrast(theme["surface"], pads),
+            contrast("#0B0C0F", "#FF4A1C"),
+            contrast("#0B0C0F", theme["lower"]),
+        ]
+        require(min(ratios) >= 4.5, "wordmark contrast")
+        print(name, *(f"{ratio:.2f}:1" for ratio in ratios))
+        return
     bg, fg, accent = (
         ("#FFFFFF", "#0B0C0F", "#C93A12")
         if name == "mark-light"
         else ("#0B0C0F", "#C9CED3", "#FF4A1C")
     )
+    background = root.find(ns + "rect")
     require(
-        colors == {bg, fg, accent} and root.find(ns + "rect").get("fill") == bg,
+        colors == {bg, fg, accent}
+        and background is not None
+        and background.get("fill") == bg,
         "wrong palette",
-    )
-    require(
-        text.count('aria-label="R005"') == (0 if name == "mark-16" else 2),
-        "resistor labels",
     )
     if name == "social-preview":
         lines = (

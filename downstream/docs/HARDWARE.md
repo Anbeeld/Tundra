@@ -1,0 +1,85 @@
+# Hardware and profiles
+
+[Overview](../../README.md) · [Building](BUILDING.md) · [Benchmarks](BENCHMARKS.md)
+
+The Linux candidate targets `sm_86`. A100 uses `sm_80` and needs a
+source build. A compatible CUDA target means the code can be built for
+the card. The measured speeds here cover one RTX 3090.
+
+## Ampere targets
+
+| NVIDIA GPU | VRAM per card | Architecture | Starting point |
+| --- | --- | --- | --- |
+| GeForce RTX 3060 | 12 GB | `sm_86` | Check the 12 GB profiles and budget for a short context. |
+| GeForce RTX 3080 / 3080 Ti | 10 or 12 GB / 12 GB | `sm_86` | Use `ampere-first` and check actual free VRAM. |
+| GeForce RTX 3090 / 3090 Ti | 24 GB | `sm_86` | Plan for one, two or four cards where the runner supports it. |
+| RTX A6000 | 48 GB | `sm_86` | Use `ampere-first`. |
+| A100 | 40 or 80 GB | `sm_80` | Use `ampere-80` or `ampere-pair`. |
+
+The optional SM86 versions of Nano and Glimmer are Linux targets.
+Glimmer accepts one, two or four GPUs. Multi-GPU capacity depends on
+the runner and weight layout. One card's result does not predict scaling.
+
+## Linux runtime
+
+Use Ubuntu 22.04+ on x86_64, Python 3.10+ with `venv`, a compatible NVIDIA
+driver, the CUDA 12.8 runtime and cuBLAS. Install `libssl3` and `libgomp1`
+on Ubuntu 22.04 for `libcrypto.so.3` and `libgomp.so.1` respectively.
+Check these library names on newer distributions. Keep CUDA libraries
+on the loader path. Start with the [install steps](../../README.md#install).
+
+The highest glibc symbol version required by the 11 ELF files is
+`GLIBC_2.34`, below the packaging ceiling of 2.35. Newer compatible
+glibc versions work. The C++ runtime must also provide `GLIBCXX_3.4.30`
+and `CXXABI_1.3.13`. The optional Glimmer frontend has additional
+[Python and model dependencies](BUILDING.md#additional-sm86-engines).
+
+## Memory and placement
+
+Budget for weights, the KV cache, prefill workspace, vision tower and
+any draft model. Leave room for the driver and display. Shorten context
+or use a smaller quant before moving to more cards.
+
+- **Qwen4.** Match the PLE table, trunk and expert profile to the pack.
+  Saved sessions must match the active model and layer split.
+- **Glimmer.** Automatic placement checks free VRAM after the target,
+  draft and cache load. It can fall back to CPU Vision. The tokenizer
+  and image processor must match the model.
+- **Nano.** Plan for host RAM and CPU threads alongside expert slots in
+  VRAM. Automatic placement used CPU Pixtral BF16 on the tested card.
+- **DeepSeek-V4.1-Flash.** Use the native `strata-dsv41` binary. Keep
+  hot experts in VRAM and budget for the remaining weights in system RAM.
+  Profile the actual request mix before tuning `--vram-experts`.
+- **Hy4.1-Flash.** Qualification on one, two and four cards is pending.
+  The existing `strata-hy4` executable is a different model generation.
+
+## Choosing a profile
+
+[Release profiles](../../configs/ampere-profiles/) cover six families
+on one to four RTX 3090 cards, in strict and fast-adaptive modes.
+The [candidate matrix](../profiles/) also includes RTX 3060 and Looped
+plans. A missing weight hash or validation record means a row is still
+experimental. A profile records required behavior, not evidence that
+each family has passed the corresponding test.
+
+| Family | Vision | Prompt Cache | Tools | Thinking |
+|---|---|---|---|---|
+| Qwen4-35B-A3B | Required | Required | Required | Required |
+| Mistral 5 Nano / NemoChonk 95B | Required | Required | Required | Required |
+| Muse Glimmer 1.5 30B | Required | Required | Required | Required |
+| Inkling 2 Mini | Required | Required | Required | Required |
+| Hy4.1 Flash (planned, outside this build) | Required | Required | Required | Required |
+| DeepSeek V4.1 Flash | Required | Required | Required | Required |
+
+Run the validators from a source checkout.
+
+```sh
+python3 configs/ampere-profiles/validate_profiles.py
+python3 downstream/profiles/validate.py
+```
+
+The validators check the 48 release profiles, 28 matrix entries and
+36 overlapping projections. They do not load weights or run inference.
+The strict target calls for matching IDs and mean KL below 0.01 against
+FP32 on the same weights. [Benchmarks](BENCHMARKS.md) identifies the
+reference actually used in each test.

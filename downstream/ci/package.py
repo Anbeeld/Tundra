@@ -58,6 +58,49 @@ def write_json(file, data):
     file.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def stage_guides(folder, revision):
+    """Keep the guides and their artwork usable in the extracted package."""
+    brand = json.loads((ROOT / "brand/brand.json").read_text(encoding="utf-8"))
+    src = "https://github.com/" + brand["repo_slug"]
+    glimmer = "engine/src/glimmer/sm86/README.md"
+    shutil.copy2(ROOT / glimmer, folder / "README.glimmer.md")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    sync = "downstream/sync/sync.sh"
+    readme = readme.replace(f"]({glimmer})", "](README.glimmer.md)")
+    readme = readme.replace(f"]({sync})", f"]({src}/blob/{revision}/{sync})")
+    (folder / "README.shuntmod.md").write_text(readme, encoding="utf-8")
+
+    docs = Path("downstream/docs")
+    (folder / docs).mkdir(parents=True)
+    for name in ("BUILDING.md", "BENCHMARKS.md", "HARDWARE.md", "UPSTREAM-SYNC.md"):
+        text = (ROOT / docs / name).read_text(encoding="utf-8")
+        text = text.replace("](../../README.md", "](../../README.shuntmod.md")
+        text = text.replace(f"](../../{glimmer})", "](../../README.glimmer.md)")
+        for profile in ("configs/ampere-profiles", "downstream/profiles"):
+            local = os.path.relpath(profile, docs).replace(os.sep, "/")
+            text = text.replace(f"]({local}/)", f"]({src}/tree/{revision}/{profile})")
+        (folder / docs / name).write_text(text, encoding="utf-8")
+
+    for theme in ("light", "dark"):
+        path = Path(f"downstream/brand/assets/shuntmod-wordmark-{theme}.svg")
+        (folder / path.parent).mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / path, folder / path)
+    icons = Path("docs/media/models")
+    (folder / icons).mkdir(parents=True)
+    for name in (
+        "qwen.svg",
+        "meta.svg",
+        "mistral.svg",
+        "deepseek.svg",
+        "hunyuan.svg",
+        "thinking-machines.png",
+        "thinking-machines-white.png",
+        "README.md",
+        "LICENSE",
+    ):
+        shutil.copy2(ROOT / icons / name, folder / icons / name)
+
+
 def stage(build, folder, version, archs):
     folder.mkdir()
     for program in programs(build):
@@ -75,13 +118,10 @@ def stage(build, folder, version, archs):
         "terminal/requirements.txt",
     ):
         shutil.copy2(ROOT / file, folder)
-    # Both guides live at the root of the flat archive.
-    guide = "engine/src/glimmer/sm86/README.md"
-    shutil.copy2(ROOT / guide, folder / "README.glimmer.md")
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    (folder / "README.shuntmod.md").write_text(
-        readme.replace(f"]({guide})", "](README.glimmer.md)"), encoding="utf-8"
-    )
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+    ).strip()
+    stage_guides(folder, revision)
     for file in (
         "third_party/project-maya/LICENSE",
         "third_party/project-maya/NOTICE.md",
@@ -166,9 +206,7 @@ def stage(build, folder, version, archs):
         "entrypoint": "strata" + SUFFIX,
         "files": files,
         "signature": None,
-        "build_id": subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-        ).strip(),
+        "build_id": revision,
         "notes": "Requires CUDA 12.8 runtime libraries, Python and requirements.txt.",
     }
     write_json(folder / ec.MANIFEST, manifest)

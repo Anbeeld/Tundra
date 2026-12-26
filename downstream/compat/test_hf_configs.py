@@ -53,8 +53,8 @@ def test_environment_loss(monkeypatch):
         compat.check(FIX / "cache.json")
 
 
-def test_readme_plan(tmp_path):
-    doc = (compat.HERE.parent / "docs/README.shuntmod.md").read_text()
+def test_build_guide_plan(tmp_path):
+    doc = (compat.HERE.parent / "docs/BUILDING.md").read_text()
     raw = doc.split("```json\n", 1)[1].split("```", 1)[0]
     cfg = json.loads(raw)
     assert cfg["arch"] == "muse-glimmer"
@@ -64,14 +64,3 @@ def test_readme_plan(tmp_path):
     path = tmp_path / "run.json"
     path.write_text(raw)
     assert compat.check(path) == (8, 0)
-
-
-def test_product_guides_share_results_and_resolve_glimmer():
-    root = compat.HERE.parents[1]
-    target = "engine/src/glimmer/sm86/README.md"
-    public = (root / "README.md").read_text()
-    docs = root / "downstream/docs"
-    template = (docs / "README.shuntmod.md").read_text()
-    assert f"]({target})" in public and (root / target).is_file()
-    assert public.replace(f"]({target})", f"](../../{target})") == template
-    assert (docs / "../.." / target).resolve() == root / target

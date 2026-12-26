@@ -1,0 +1,6 @@
+{
+  "wordmarks": {
+    "dark": {"file": "assets/shuntmod-wordmark-dark.svg", "surface": "#0D1117", "ink": "#C9CED3", "contacts": "#C9CED3", "lower": "#C9CED3"},
+    "light": {"file": "assets/shuntmod-wordmark-light.svg", "surface": "#FFFFFF", "ink": "#0B0C0F", "contacts": "#2B3038", "lower": "#E2E6EB"}
+  }
+}
