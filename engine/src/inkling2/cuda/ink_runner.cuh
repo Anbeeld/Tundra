@@ -25,6 +25,7 @@
 #include "ink_rtx5090_bspec_kernels.cuh"
 #include "ink_pdl_kernels.cuh"   // PERF-STEP: programmatic dependent launch of the decode graphs
 #include "ink_head_screen.cuh"   // PERF-STEP: INT8-screened exact top-128 of the head (STRATA_INK_HEAD_SCREEN)
+#include "../../../../downstream/inkling/dense_planar.cuh"
 
 #include "strata/artifact/strata_reader.hpp"
 #include "strata/core/ink_cold_lane.hpp"
@@ -763,7 +764,9 @@ struct InkCudaModel {
             h_sec1.shrink_to_fit();
             // Share Q8_ROW unembed directly as unembed_screen (0 MiB duplicate allocation!)
             const auto& ui_c = man.get("model.llm.unembed.weight");
-            if (ui_c.fmt == FMT_Q8ROW) {
+            if (ui_c.fmt == kFmtQ8_0P && man.has_dspark) {
+                ink_q8p_build_screen_host(d_trunk + ui_c.off, man.c.vocab_unpadded, (int)ui_c.rows(), kInkHidden, unembed_screen.q8, unembed_screen.sc, unembed_screen.eps, unembed_screen.V, unembed_screen.V_pad, unembed_screen.borrowed, unembed_screen.ready);
+            } else if (ui_c.fmt == FMT_Q8ROW) {
                 unembed_screen.V        = man.c.vocab_unpadded;
                 unembed_screen.V_pad    = (int)ui_c.rows();
                 unembed_screen.sc       = reinterpret_cast<float*>(d_trunk + ui_c.off);
@@ -2566,6 +2569,8 @@ struct InkCudaModel {
                 INK_CK(cudaDeviceSynchronize());
                 unembed_screen.ready = true;
             }
+        } else if (ui.fmt == kFmtQ8_0P && man.has_dspark) {
+            ink_q8p_build_screen_host(d_trunk + ui.off, man.c.vocab_unpadded, (int)ui.rows(), kInkHidden, unembed_screen.q8, unembed_screen.sc, unembed_screen.eps, unembed_screen.V, unembed_screen.V_pad, unembed_screen.borrowed, unembed_screen.ready);
         } else if (ui.fmt == FMT_Q8ROW) {
             // the loader's compact trunk (GGUF, GSQ-RCO): Q8_ROW unembed shared as the screen, as the .strata compact trunk does (0 MiB duplicate)
             unembed_screen.V        = man.c.vocab_unpadded;
@@ -4882,6 +4887,10 @@ struct InkCudaRunner : InkControlState {
         const int cur_cc = m.ls_active ? m.stage_cc[cur_stage] : m.sm_cc;
         const bool cur_attn_fp16 = m.ls_active ? m.stage_trunk_attn_fp16[cur_stage] : m.trunk_attn_fp16;
 
+        if (ti.fmt == kFmtQ8_0P) {
+            ink_q8p_linear(cublas, st, W, (int)ti.rows(), N, K, X, Y, M, reinterpret_cast<__half*>(d_w_scratch), m.all_sf4_vram ? ((size_t)kInkQDim * kInkHidden) : ((size_t)kInkDsparkInter * kInkHidden), reinterpret_cast<__half*>(d_x_bf16));
+            return;
+        }
         if (ti.fmt == FMT_BF16) {
             const bool is_fp16 = cur_attn_fp16 && (tname.find(".attn.") != std::string::npos);
             const int bf16_gemv_max = is_fp16 ? 3 : ((exact_fp32_x || cur_cc < 80) ? 16 : 7);
@@ -5221,7 +5230,7 @@ struct InkCudaRunner : InkControlState {
                     fp8_sm.run_ctrl_fp8(ci, 2, src2, d_msgs + 2 * n_hid, nw_v, d_inp2, d_ctrl_gate, M, true, st, fp8_sm.d_cat3_fp8 + 2ull * M_pad * D2);
                 }
                 in_q = d_inp0; in_k = d_inp1; in_v = d_inp2;
-            } else if (ink_rtx5060ti_cfg(m.primary_gpu).enabled) {
+            } else if (ink_rtx5060ti_cfg(m.primary_gpu).enabled || m.tinfo(p + ".controllers.attn.down_weight").fmt == FMT_Q8ROW) {
                 k_ink_attn_res_3x_cat_rms<<<dim3(M, 4), 256, 0, st>>>(
                     stp, q_res, is_swa, *bank_stp, m.d_msg_queries[ip - m.man.c.core_start],
                     d_mixed, d_msgs, (M <= 16) ? d_ctrl_cat : nullptr, M, kInkHidden);
@@ -5420,7 +5429,8 @@ struct InkCudaRunner : InkControlState {
         prof_mark_end(0); prof_mark_start();
         const bool share_qkv = (in_q == in_k && in_q == in_v);
         // Q8_0 dense matrices: one fused launch (one activation quantization) at any batch size, prefill chunks included
-        const bool q8f_dense = (m.tinfo(p + ".attn.wq_du.weight").fmt == FMT_Q8_0F);
+        const auto& ti_wq = m.tinfo(p + ".attn.wq_du.weight");
+        const bool q8f_dense = (ti_wq.fmt == FMT_Q8_0F);
         bool qkv_fp8_done = false;
         bool qkv_bf16_io  = false;
         const int M_pad32 = (M <= 32) ? 32 : ((M + 31) & ~31);
@@ -5458,7 +5468,13 @@ struct InkCudaRunner : InkControlState {
         };
         float* k_dyn_ptr = nullptr;
         float* v_dyn_ptr = nullptr;
-        if (fp8_sm.ready) {
+        if (ti_wq.fmt == kFmtQ8_0P) {
+            const uint16_t* w_sb = ((int)ti_wq.rows() <= 8576) ? reinterpret_cast<const uint16_t*>(m.trunk_ptr_stage(cur_stage, p + ".attn.attn_sink_proj.weight")) : nullptr;
+            const int qm = ink_q8p_qkv(cublas, st, m.trunk_ptr_stage(cur_stage, p + ".attn.wq_du.weight"), (int)ti_wq.rows(), kInkHidden, in_q, in_k, in_v, share_qkv, d_q, d_r, d_gate_attn, d_k_raw, d_v_raw, d_sinks, w_sb, is_swa ? nullptr : reinterpret_cast<const uint16_t*>(m.trunk_ptr_stage(cur_stage, p + ".attn.k_sconv.weight_proj")), is_swa ? nullptr : reinterpret_cast<const uint16_t*>(m.trunk_ptr_stage(cur_stage, p + ".attn.v_sconv.weight_proj")), d_k_dyn, d_v_dyn, M, reinterpret_cast<__half*>(d_w_scratch), m.all_sf4_vram ? ((size_t)kInkQDim * kInkHidden) : ((size_t)kInkDsparkInter * kInkHidden), reinterpret_cast<__half*>(d_x_bf16));
+            if (!(qm & 1)) linear(p + ".attn.attn_sink_proj.weight", in_q, d_sinks, M);
+            if (!is_swa) { if (!(qm & 2)) { linear(p + ".attn.k_sconv.weight_proj", in_k, d_k_dyn, M); linear(p + ".attn.v_sconv.weight_proj", in_v, d_v_dyn, M); } k_dyn_ptr = d_k_dyn; v_dyn_ptr = d_v_dyn; }
+            qkv_fp8_done = true;
+        } else if (fp8_sm.ready) {
             constexpr int D = kInkHidden;
             const auto* tr = fp8_sm.tr;
             const float* w_sink = (const float*)m.trunk_ptr_stage(cur_stage, p + ".attn.attn_sink_proj.weight");
@@ -6158,6 +6174,10 @@ struct InkCudaRunner : InkControlState {
                 }
             }
         }
+        bool wo_sconv_done = false;
+        if (!wo_fp8_done && mode == 0 && M == 1 && !dbg_hash_on && !pf_bf16_res && slot_bank_key(slot0) == 0 && m.tinfo(p + ".attn.wo_ud.weight").fmt == kFmtQ8_0P) {
+            wo_sconv_done = wo_fp8_done = ink_q8p_wo_sconv_m1(st, m.trunk_ptr_stage(cur_stage, p + ".attn.wo_ud.weight"), kInkHidden, kInkQDim, d_attn_out, d_cur, m.d_sconv_attn[ip], d_sconv_pool[visit] + (size_t)(2 * kInkKVDim) * 3 * max_slots + (size_t)slot0 * 3 * kInkHidden, (ip % m.man.c.block_size == 0) ? d_blocks[n_blocks] : nullptr);
+        }
         if (!wo_fp8_done) linear(p + ".attn.wo_ud.weight", d_attn_out, d_wo_raw, M, 0, false, (mode == 2));
         prof_mark_end(4); prof_mark_start();
         if (visit == dbg_tap_visit) dbg_hash(209, d_wo_raw, M, kInkHidden);
@@ -6167,7 +6187,7 @@ struct InkCudaRunner : InkControlState {
             if (pf_bf16_res) {
                 k_ink_f32_to_bf16<<<((n_hid + 3) / 4 + 255) / 256, 256, 0, st>>>(d_cur, reinterpret_cast<__nv_bfloat16*>(d_blocks[n_blocks]), n_hid);
             } else {
-                INK_CK(cudaMemcpyAsync(d_blocks[n_blocks], d_cur, n_hid * 4, cudaMemcpyDeviceToDevice, st));
+                if (!wo_sconv_done) INK_CK(cudaMemcpyAsync(d_blocks[n_blocks], d_cur, n_hid * 4, cudaMemcpyDeviceToDevice, st));
             }
             block_ptrs[n_blocks] = d_blocks[n_blocks];
             ++n_blocks;
@@ -6196,7 +6216,8 @@ struct InkCudaRunner : InkControlState {
         };
         const bool bspec=mode==3 && d_bspec_sconv;
         float* attn_dst=pre_attn ? d_wo_conv : d_cur;
-        if (wo_bf16_io) {
+        if (wo_sconv_done) {
+        } else if (wo_bf16_io) {
             float* hslot = d_sconv_pool[visit] + (size_t)(2 * kInkKVDim) * 3 * max_slots + (size_t)slot0 * 3 * kInkHidden;
             dim3 gp((kInkHidden + 255) / 256, (M + 15) / 16);
             rtx5090::k_ink_sconv4_seq_par_bf16_in<<<gp, 256, 0, st>>>(
@@ -6375,6 +6396,7 @@ struct InkCudaRunner : InkControlState {
             prof_mark_end(5); prof_mark_start();
             run_sconv_uniform(d_moe_raw, m.d_sconv_mlp[ip], nullptr, pre_moe ? d_moe_conv : d_cur, kInkHidden, 2 * kInkKVDim + kInkHidden, 0, !pre_moe);
         } else {
+            ink_pf_tc_ctx() = InkPfTcCtx{cublas, reinterpret_cast<__half*>(d_w_scratch), m.all_sf4_vram ? ((size_t)kInkQDim * kInkHidden) : ((size_t)kInkDsparkInter * kInkHidden), reinterpret_cast<__half*>(d_x_bf16), (size_t)max_batch * (size_t)kInkDsparkInter, ink_q8p_gemm_f16_tn_ldc};
             const bool rtx_moe = rtx5090::moe_opt_on() && !m.ls_active;
             static const bool pf_atomic_env = [] { const char* e = std::getenv("STRATA_INK_5090_PF_ATOMIC"); return e && e[0] == '1'; }();   // the fast prefill sums the MoE output with float atomics (order-dependent rounding): off by default, so the same prompt gives the same tokens on every start; =1 restores the atomic path
             const bool atomic_pf_moe = pf_atomic_env && rtx_moe && (mode == 0 && M >= 1024 && !rtx5090::exact_mode_on() && !m.moe_info[ip].has_sk && !m.moe_info[ip].has_gguf);
@@ -7894,6 +7916,7 @@ struct InkCudaRunner : InkControlState {
     void head_argmax_exact(int M, int32_t* h_out_ids) {
         prof_mark_start();
         const auto& ui = m.tinfo("model.llm.unembed.weight");
+        if (ui.fmt == kFmtQ8_0P && ink_q8p_argmax(st, m.d_trunk + ui.off, (int)ui.rows(), m.man.c.vocab_unpadded, kInkHidden, d_h_norm, M, d_ctrl_cat, d_argmax, h_out_ids)) { prof_mark_end(7); return; }
         // Opt-in RTX 5090 fast exact FMT_Q8ROW argmax (SQ-20 unembed is in-place Q8_ROW -> 0 extra VRAM, 0.28 ms!)
         if (ui.fmt == FMT_Q8ROW && rtx5090::dspark_opt_on() && !rtx5090::exact_mode_on() &&
             M <= screen_cap && !m.ls_active) {
@@ -8019,6 +8042,7 @@ struct InkCudaRunner : InkControlState {
     // Opt-in Batched Exact Screened Argmax for M up to max_batch (e.g. C64 x 8 = 512 rows, ZERO 400 MiB d_logits!)
     void head_argmax_exact_batch(int M, int32_t* h_out_ids) {
         const auto& ui = m.tinfo("model.llm.unembed.weight");
+        if (ui.fmt == kFmtQ8_0P && ink_q8p_argmax(st, m.d_trunk + ui.off, (int)ui.rows(), m.man.c.vocab_unpadded, kInkHidden, d_h_norm, M, d_ctrl_cat, d_argmax, h_out_ids)) return;
         if (ui.fmt == FMT_Q8ROW && head_argmax_q8row_tc(M, h_out_ids)) return;
         if (m.unembed_screen.ready && (ui.fmt == FMT_BF16 || ui.fmt == FMT_S6_K) && M <= max_batch) {
             const int V = m.man.c.vocab_unpadded;
@@ -8098,6 +8122,7 @@ struct InkCudaRunner : InkControlState {
         ensure_logits(n_want);
         const int V = m.man.c.vocab_unpadded;
         const auto& ui = m.tinfo("model.llm.unembed.weight");
+        if (ui.fmt == kFmtQ8_0P && n_want == 1) { ink_q8p_unembed_m1(st, m.d_trunk + ui.off, (int)ui.rows(), V, kInkHidden, d_h_src, d_logits, m.man.c.logit_softcap); return; }
         if (ui.fmt == FMT_Q8ROW && m.unembed_screen.ready) {
             int8_t* x_i8 = reinterpret_cast<int8_t*>(d_x_bf16);
             float*  x_sc = d_ctrl_gain;

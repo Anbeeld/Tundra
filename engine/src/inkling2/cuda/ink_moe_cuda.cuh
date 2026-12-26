@@ -4559,6 +4559,7 @@ inline void launch_ink_moe_dispatch_only(
             ink_moe_mark(5);
             return;
         }
+        if (gsq_prefill_tc(st, info, sec4_base, experts, ws, x_f32, M)) return;
         if (!quant_x_done) {
             const int nblk_x = M * (kInkHidden / 32);
             k_ink_quant_q8_1_g32<<<(nblk_x + 7) / 8, 256, 0, st>>>(x_f32, ws.xq_g32, M, kInkHidden);

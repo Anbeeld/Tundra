@@ -685,6 +685,8 @@ struct GgufAdapter {
             return false;
         }
         if (!copy_vec_f32("token_embd_norm.weight", "model.llm.embed_norm.weight", {D})) return false;
+        auto find_p = [&](const std::string& gn, uint32_t& ty) { const strata::TensorInfo* ti = nullptr; const uint8_t* ptr = tensor_ptr(*model, gn, ti); if (ti) ty = ti->type; return ptr; };
+        if (int pu = gguf_detail::ink_try_planar_unembed<TInfoT>(m.trunk, sec1_arena, c.vocab_padded, c.vocab_unpadded, D, find_p, gguf_detail::gguf_dequant_row_f32, gguf_detail::gguf_row_bytes, err); pu < 0) return false; else if (pu == 0)
         if (compact_trunk) {
             // unembed -> FMT_Q8ROW (rows past the unpadded vocab are zero), the layout the runner's Q8_ROW unembed and argmax kernels read
             const int64_t n_src = std::min<int64_t>(c.vocab_padded, c.vocab_unpadded);
@@ -743,6 +745,7 @@ struct GgufAdapter {
             const std::string p = "model.llm.layers." + std::to_string(il) + ".";
             const bool is_swa = (c.is_swa[il] != 0);
 
+            if (int pa = gguf_detail::ink_try_planar_attn<TInfoT>(m.trunk, sec1_arena, b, p, nm(b, "attn_r.weight"), q_dim, kv_dim, c.n_head * c.d_rel, c.n_head, D, find_p, gguf_detail::gguf_dequant_row_f32, gguf_detail::gguf_row_bytes, copy_mat_bf16, err); pa < 0) return false; else if (pa > 0) goto planar_attn_done;
             if (!copy_mat_dense(b + "attn_q.weight", p + "attn.wq_du.weight", q_dim, D, true)) return false;
             if (!copy_mat_dense(b + "attn_k.weight", p + "attn.wk_dv.weight", kv_dim, D, true)) return false;
             if (!copy_mat_dense(b + "attn_v.weight", p + "attn.wv_dv.weight", kv_dim, D, true)) return false;
@@ -750,6 +753,7 @@ struct GgufAdapter {
             if (!copy_mat_bf16(b + "attn_sink_proj.weight", p + "attn.attn_sink_proj.weight", c.n_head, D)) return false;
             if (!copy_mat_dense(b + "attn_gate.weight", p + "attn.gate_attn.weight", q_dim, D, true)) return false;
             if (!copy_mat_dense(b + "attn_output.weight", p + "attn.wo_ud.weight", D, q_dim, true)) return false;
+            planar_attn_done:
             if (!copy_vec_f32(b + "ffn_gate_inp.weight", p + "mlp.gate.weight", {c.n_experts, D})) return false;
             if (!copy_vec_f32(b + "exp_probs_b.bias", p + "mlp.gate.bias", {c.n_experts})) return false;
             if (!copy_vec_f32(b + "ffn_norm.weight", p + "mlp_norm.weight", {D})) return false;
@@ -854,6 +858,7 @@ struct GgufAdapter {
                 for (int mi = 0; mi < 4; ++mi) {
                     const std::string gp = b + "loop_" + (use_ggml_ctrl ? block_ctrl_names[mi] : mods[mi]) + "_";
                     const std::string cp = p + "controllers." + mods[mi] + ".";
+                    if (int pc = gguf_detail::ink_try_planar_ctrl(gp, cp, c.gate_rank, D, copy_mat_q8row); pc < 0) return false; else if (pc > 0) continue;
                     if (!copy_vec_f32(gp + "down.weight",   cp + "down_weight",   {c.gate_rank, 2 * D})) return false;
                     if (!copy_vec_f32(gp + "gain.weight",   cp + "gain_weight",   {D, c.gate_rank})) return false;
                     if (!copy_vec_f32(gp + "forget.weight", cp + "forget_weight", {D, c.gate_rank})) return false;

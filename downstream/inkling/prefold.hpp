@@ -4,6 +4,7 @@
 #pragma once
 
 inline bool allow_prefold = false;
+#include "dense_planar_load.hpp"
 
 // Use the existing tensor directory after validating the new layout.
 // Keep the original GGUF unchanged. All vector weights are already F32.

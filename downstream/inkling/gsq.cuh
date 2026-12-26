@@ -2,6 +2,8 @@
 // Copyright (c) 2026 alesha-pro
 #pragma once
 
+#include "prefill_iq_tc.cuh"
+
 // v0.2.43 repacked IQ1_M layers to SF4. Preserve that arithmetic only
 // when explicitly comparing to the original release. Native IQ1_M is the default.
 inline bool ink_native_pair(unsigned gu, unsigned dn) {
