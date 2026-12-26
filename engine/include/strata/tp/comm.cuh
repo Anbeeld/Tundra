@@ -40,7 +40,7 @@ static __device__ __forceinline__ void wait_step(StepWord* local, Word step, uns
 }
 
 template<int R, bool Start>
-static __global__ void step_primary(Steps<R> steps, unsigned* error) {
+static __global__ void step_primary(const __grid_constant__ Steps<R> steps, unsigned* error) {
     __shared__ Word tag;
     if (!threadIdx.x) {
         if constexpr (Start) ++steps.local[0][0].value;
@@ -56,7 +56,7 @@ static __global__ void step_primary(Steps<R> steps, unsigned* error) {
 }
 
 template<int R, bool Start>
-static __global__ void step_peer(Steps<R> steps, int g, unsigned* error) {
+static __global__ void step_peer(const __grid_constant__ Steps<R> steps, int g, unsigned* error) {
     if (threadIdx.x) return;
     auto& tag = steps.local[g][0].value;
     if constexpr (Start) {
@@ -86,7 +86,7 @@ template<int R> struct Mailbox {
 // previous publication. The next input is published after rank zero reads
 // the entire result, including in a captured, variable-width verification.
 template<int R>
-static __global__ void posted_root(Mailbox<R> box, int rank, float* x) {
+static __global__ void posted_root(const __grid_constant__ Mailbox<R> box, int rank, float* x) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     __shared__ unsigned tag;
     if (!threadIdx.x) tag = ++box.epoch[blockIdx.x];
@@ -132,7 +132,7 @@ static __global__ void gathered_root(const float* x, const float* peers, float* 
 // Each CTA polls for the matching CTA on each peer. Use a bounded
 // sub-window below when the full grid could exhaust the SMs.
 template<int R>
-static __global__ void exchange(Mailbox<R> box, int rank, float2* x, int pairs) {
+static __global__ void exchange(const __grid_constant__ Mailbox<R> box, int rank, float2* x, int pairs) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     __shared__ unsigned tag;
     if (!threadIdx.x) tag = ++box.epoch[blockIdx.x];
@@ -182,7 +182,7 @@ static __device__ __forceinline__ float2 receive(volatile Word* addr, unsigned t
 // All-to-all writes congest a four-card PCIe root. Each lane instead
 // reduces one quarter and returns its sum. Like the DMA path both sends
 // round to FP16. The two halves of each source mailbox are independent.
-static __global__ void split_four(Mailbox<4> box, int rank, float2* x, int shard) {
+static __global__ void split_four(const __grid_constant__ Mailbox<4> box, int rank, float2* x, int shard) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     __shared__ unsigned tag;
     if (!threadIdx.x) tag = ++box.epoch[blockIdx.x];
@@ -345,7 +345,7 @@ static __device__ __forceinline__ float2 read_pair(const __half2* src,int index,
 // half its partner retains. The second stage sends half of the retained
 // region. Rank-local inputs stay FP32 through the final addition.
 template<int R,int Stage,bool Packed=false>
-static __global__ void butterfly_step(Stripes<R> boxes, int rank, const float2* x,
+static __global__ void butterfly_step(const __grid_constant__ Stripes<R> boxes, int rank, const float2* x,
                                       int shard, float2* result, unsigned* error, __half2* compact=nullptr) {
     static_assert((R==4 || R==2) && Stage>=0 && (1<<Stage)<=R);
     constexpr int scale=R>>Stage;
@@ -424,7 +424,7 @@ static __global__ void expand_pairs(const __half2* inbox, float2* output, int pa
 // Each source posts one contiguous shard to every destination's private
 // inbox. No producer writes over another rank's input or expert scratch.
 template<int R, bool Half>
-static __global__ void scatter_parts(Stripes<R> dst, int rank, const float2* x, int shard, unsigned* error) {
+static __global__ void scatter_parts(const __grid_constant__ Stripes<R> dst, int rank, const float2* x, int shard, unsigned* error) {
     const int i = blockIdx.x*blockDim.x + threadIdx.x;
     if (i >= R*shard) return;
     const auto v = x[i];

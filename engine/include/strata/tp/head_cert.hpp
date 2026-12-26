@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Exact bound-and-recheck LM head screening for CUDA.
 // Clean-room MIT implementation. Produces 0-ULP bit-identical argmax and exact
 // top-K logits against bf16_gemv_cols and mmvq (Q8_0 / Q6_K) while

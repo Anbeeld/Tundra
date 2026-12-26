@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Exact bound-and-recheck LM head screening for CUDA (sm_86+).
 // Clean-room MIT implementation.
 //

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #include "strata/tp/superblock_prefill.hpp"
 #include <algorithm>
 #include <stdexcept>

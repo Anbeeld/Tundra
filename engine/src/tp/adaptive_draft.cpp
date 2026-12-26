@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #include "strata/tp/adaptive_draft.hpp"
 #include <algorithm>
 #include <cmath>

@@ -19,21 +19,12 @@ void head_check(cudaError_t status, const char* where) {
         throw std::runtime_error(std::string("TP head ") + where + ": " + cudaGetErrorString(status));
 }
 
-// Fan out one activation row image, independently of the number of peers.
-// A greedy consumer accepts a sparse score image. Initialize it in parallel
-// with the activation stores before publishing the fork event.
-__global__ void head_publish(const uint4* input, int count, uint4* one, uint4* two,
-                             uint4* three, float4* clear, int fill) {
+// Keep one BAR target per launch. Interleaved stores to three cards lose
+// PCIe write combining. The source event after these kernels publishes all
+// writes to the consuming streams, including the initial sparse score fill.
+__global__ void head_publish(const uint4* input, int count, uint4* peer, float4* clear, int fill) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count) {
-        const uint4 v = input[i];
-        if (one) one[i] = v;
-        if (two) {
-            two[i] = v;
-            three[i] = v;
-        }
-        __threadfence_system();
-    }
+    if (i < count) peer[i] = input[i];
     if (i < fill) {
         // The sampler checks every score for finiteness before its argmax.
         const float z = -FLT_MAX;
@@ -272,9 +263,12 @@ void ShardedHead::run(const void* input, float* logits, int rows, int candidates
     const bool sparse = candidates >= 1 && candidates <= keep &&
                         (candidates <= 2 || h.rank[0].tiles);
     const int fill = sparse ? rows * h.vocab / 4 : 0;
-    if (h.ranks > 1 || fill) head_publish<<<((count > fill ? count : fill) + 255) / 256, 256, 0, main>>>(
-        static_cast<const uint4*>(input), count, h.rank[1].image, h.rank[2].image,
-        h.rank[3].image, reinterpret_cast<float4*>(logits), fill);
+    const int send = h.ranks > 1 ? count : 0;
+    if (send || fill) head_publish<<<(std::max(send,fill)+255)/256,256,0,main>>>(
+        static_cast<const uint4*>(input),send,h.rank[1].image,reinterpret_cast<float4*>(logits),fill);
+    for (int g=2; g<h.ranks; ++g)
+        head_publish<<<(count+255)/256,256,0,main>>>(static_cast<const uint4*>(input),
+                                                     count,h.rank[g].image,nullptr,0);
     head_check(cudaEventRecord(h.ready, main), "publish");
     for (int g = h.ranks - 1; g >= 0; --g) {
         head_check(cudaSetDevice(h.devices[g]), "rank");
