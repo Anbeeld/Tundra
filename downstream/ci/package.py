@@ -73,9 +73,15 @@ def stage(build, folder, version, archs):
         "NOTICE",
         "THIRD_PARTY_LICENSES.md",
         "terminal/requirements.txt",
-        "downstream/docs/README.shuntmod.md",
     ):
         shutil.copy2(ROOT / file, folder)
+    # Both guides live at the root of the flat archive.
+    guide = "engine/src/glimmer/sm86/README.md"
+    shutil.copy2(ROOT / guide, folder / "README.glimmer.md")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    (folder / "README.shuntmod.md").write_text(
+        readme.replace(f"]({guide})", "](README.glimmer.md)"), encoding="utf-8"
+    )
     for file in (
         "third_party/project-maya/LICENSE",
         "third_party/project-maya/NOTICE.md",

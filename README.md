@@ -71,7 +71,7 @@ Keep each probe beside its executable when copying the binaries.
   Run `glimmer_serve.py serve --model-dir MODEL_ROOT --runner PATH` with the
   path to that executable. The frontend, protocol and image helpers are
   in `engine/src/glimmer/sm86` and beside the packaged executable.
-  See the [Glimmer requirements](../../engine/src/glimmer/sm86/README.md)
+  See the [Glimmer requirements](engine/src/glimmer/sm86/README.md)
   for the Python dependencies. The stock Glimmer program keeps its own protocol.
 
 Qwen4 split sessions work with the default window. To build the additional
@@ -160,14 +160,40 @@ profile. "Required" means a missing feature blocks qualification. It says
 nothing about whether the underlying model passed. Profiles cover one,
 two, three and four cards in strict and fast-adaptive modes.
 
-| Family | Vision | Prompt Cache | Tools | Thinking | Measured results |
-|---|---|---|---|---|---|
-| Qwen4-35B-A3B | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
-| Mistral 5 Nano / NemoChonk 95B | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
-| Muse Glimmer 1.5 30B | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
-| Inkling 2 Mini | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
-| Hy4.1 Flash (planned, outside this build) | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
-| DeepSeek V4.1 Flash | Required | Required | Required | Required | [TBD_WAVE2_BENCH] |
+| Family | Vision | Prompt Cache | Tools | Thinking |
+|---|---|---|---|---|
+| Qwen4-35B-A3B | Required | Required | Required | Required |
+| Mistral 5 Nano / NemoChonk 95B | Required | Required | Required | Required |
+| Muse Glimmer 1.5 30B | Required | Required | Required | Required |
+| Inkling 2 Mini | Required | Required | Required | Required |
+| Hy4.1 Flash (planned, outside this build) | Required | Required | Required | Required |
+| DeepSeek V4.1 Flash | Required | Required | Required | Required |
+
+## Single RTX 3090 results at 300 W
+
+Rates show prompt processing (PP) / generation (TG) in tokens per second.
+Qwen4 uses PP2048 / TG prose / TG code. Loading time is excluded.
+The shuntmod rows were measured on the `ae21c04cf` build.
+
+| Model and workload | Stock Strata v0.2.43 | shuntmod | Token IDs and mean KL |
+|---|---|---|---|
+| Qwen4-35B-A3B GSQ-RCO IQ3_XXS, Base | 3589.94 / 181.05 / 189.55 | 3713.17 / 187.54 / 189.04 | 2056/2056 across builds, KL unmeasured |
+| Qwen4 same target, DFlash2 Q4_0 | 3369.67 / 234.60 / 345.60 | 3098.40 / 239.67 / 358.82 | 2056/2056 across builds, KL 0.00001292 on three first-token distributions |
+| Muse Glimmer 1.5 30B GSQ-RCO IQ3_XXS, P1_code, 2183 in / 128 out | Unmeasured | Base 1761.62 / 61.75, DFlash2 Q4_K 1726.43 / 420.85 | 128/128 across modes, KL 0.005524 vs ggoracle over 1800 positions |
+| Mistral 5 Nano MXFP4 q6all, 196 slots per layer, 2048 in / 128 out | Unmeasured | Base 227.67 / 64.60, MTP-3 218.09 / 53.70 | 128/128 across modes, KL unmeasured |
+
+* Qwen4 rates are medians of four repeats. Base used separate runs.
+  With DFlash2, shuntmod improved prose and code generation over stock
+  but lost 8.05% on PP2048.
+  The KL reference is stock with DFlash2. In a separate vision comparison,
+  aligning the CUDA libraries to 12.8 reduced image KL from 0.45094 to zero.
+* Glimmer compares serial and graph modes on one code prompt. The largest
+  per-position KL was 1.294. Nano used one request per mode, with the first
+  output token excluded from TG. MTP-3 was slower than the default Base
+  mode on this single card. Neither row measures a speedup over stock.
+* Two discrepancies also reproduce on v0.2.43. Qwen4 Base and DFlash2
+  agree at 54/256 prose and 84/256 code positions within each build.
+  The `mmvq_il_parity` test reports the same 133 IQ4_XS failures in both.
 
 ## Why not Basalt-Ampere / upstream?
 
@@ -175,7 +201,7 @@ Use upstream Strata for the desktop app, macOS, AMD, Intel and a wider
 choice of models. [Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere)
 also targets these NVIDIA cards. Here the focus is CUDA 12, repeatable
 single-card and multi-card comparisons, and preserving existing run
-configs. We have no matched head-to-head result yet.
+configs. We have no matched comparison with Basalt-Ampere yet.
 
 ## How we measure
 
