@@ -81,8 +81,10 @@ def test_qwen4_release_dflash_prefill(tmp_path, monkeypatch, capsys):
     (build / ("tundra" + suffix)).touch()
     (build / "bin" / ("tundra-vision" + suffix)).touch()
     calls = []
-    monkeypatch.setattr(prepare.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
-    cfg = prepare.prepare("qwen4")
+    # The Qwen4 vision probe also uses subprocess.run, but expects a CompletedProcess.
+    with monkeypatch.context() as prep:
+        prep.setattr(prepare.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+        cfg = prepare.prepare("qwen4")
     assert cfg["exe"] == str(build / ("tundra" + suffix))
     assert cfg["vision"]["exe"] == str(build / "bin" / ("tundra-vision" + suffix))
     trunk = root / "trunk40.gguf"

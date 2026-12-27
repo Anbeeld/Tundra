@@ -4762,6 +4762,23 @@ def nodraft_retry_args(cfg: dict, exe: str | None, extra: list[str] | None = Non
     return alt if alt != first + list(extra or []) else None
 
 
+def _qwen4_release_args(cfg: dict) -> list:
+    """Use the same release-relative paths in the CLI plan, profile refresh and native argv."""
+    args = list(cfg.get("args") or [])
+    name = cfg.get("model_name")
+    if os.name != "nt" and name in ("qwen4", "ud") and cfg.get("arch") in (None, "", qwen4_kind.ARCH):
+        # A copied Windows config can still use models\qwen4\... on POSIX.
+        # Do not reinterpret drive letters, UNC paths or arbitrary file names.
+        for i, flag in enumerate(args[:-1]):
+            if flag in ("--pack", "--native", "--ple-gguf", "--expert-profile"):
+                value = str(args[i + 1])
+                if "\\" in value:
+                    path = Path(value.replace("\\", "/"))
+                    if path.parts[:2] == ("models", name) and ".." not in path.parts:
+                        args[i + 1] = str(path)
+    return args
+
+
 def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> list[str]:
     """The engine's arguments: the config's, and with several GPUs the layer split across them ("layer_split" in the
     config: "auto" by default, or the first layer of each later GPU's share, e.g. "18" or "16,32"; see
@@ -4800,7 +4817,7 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         return muse_kind.engine_args(cfg, exe, announce=announce)
     if dsv41_kind.is_dsv41(cfg):                 # DeepSeek-V4.1-Flash-1214 direct-GGUF engine takes its own flags (serve/dsv41_kind.py)
         return dsv41_kind.engine_args(cfg, exe, announce=announce)
-    args = list(cfg["args"])
+    args = _qwen4_release_args(cfg)
     # "user_args" (strata_control/user_args.py): the options the person set by hand, over the generated ones at every start,
     # so a setup run or the app rewriting "args" cannot undo them (#3216 #3215 #3270)
     # #6203: the options of "args" that differ from "args_written" were put there by hand and count the same (docs/TERMINAL_LAUNCH.md): drafting.apply below
@@ -11407,22 +11424,32 @@ def refresh_qwen4_gguf_profile(cfg: dict, env: dict) -> None:
     """Publish the managed CUDA GGUF profile on Load, before the engine reads it."""
     from strata_control import qwen4_family
 
-    if str(cfg.get("backend") or "cuda").strip().lower() != "cuda" or not qwen4_kind.is_qwen4(cfg):
+    if str(cfg.get("backend") or "cuda").strip().lower() != "cuda":
         return
-    build = qwen4_family.build_of_model_name(cfg.get("model_name"))
+    # v0.1.0 prepare.py and the GGUF model card's configs did not set arch.
+    name = cfg.get("model_name")
+    legacy = not cfg.get("arch") and (name in ("qwen4", "ud") or drafting.is_qwen4_model(name))
+    if not legacy and not qwen4_kind.is_qwen4(cfg):
+        return
+    build = qwen4_family.build_of_model_name(name)
     if build and not qwen4_family.is_gguf_build(build):
         return
-    args = cfg.get("args") or []
+    args = _qwen4_release_args(cfg)
     custom = user_args.capture(cfg)
-    if "--expert-profile" in custom or "--native" in custom or "--ple-gguf" in custom:
+    flags = ("--native", "--ple-gguf", "--expert-profile")
+    if "--model" in args or "--model" in custom or any(f in custom for f in flags):
         return
-    if "--ple-gguf" not in args or "--expert-profile" not in args[:-1]:
+    if any(args.count(f) != 1 or f == args[-1] for f in flags):
         return
-    trunk = qwen4_family.model_arg(args)
-    profile = Path(args[args.index("--expert-profile") + 1])
-    if not trunk or profile != Path(trunk).parent / qwen4_family.GGUF_PROFILE_FILE:
+    for flag in flags:
+        value = args[args.index(flag) + 1]
+        if not isinstance(value, str) or not value or value.startswith("--"):
+            return
+    cwd = Path(cfg.get("cwd") or ".").absolute()
+    trunk = cwd / args[args.index("--native") + 1]
+    profile = cwd / args[args.index("--expert-profile") + 1]
+    if profile != trunk.parent / qwen4_family.GGUF_PROFILE_FILE:
         return
-    profile = Path(cfg.get("cwd") or ".") / profile
     try:
         if profile.is_symlink() or profile.parent.resolve() != profile.parent.absolute() or not profile.parent.is_dir():
             return
@@ -11430,7 +11457,7 @@ def refresh_qwen4_gguf_profile(cfg: dict, env: dict) -> None:
     except (OSError, RuntimeError):                    # a busy or read-only directory should not stop the model
         return
     if action in ("calibrated", "migrated"):
-        print(f"[strata] calibrated Qwen4 expert profile: {profile}", flush=True)
+        print(f"[{brand.CLI_PROG}] calibrated Qwen4 expert profile: {profile}", flush=True)
 
 
 def start_engine_or_fallback(cfg: dict, exe: str, effort_end: list[str] | None, env: dict, lazy: bool, tok, *, offline: bool = False,

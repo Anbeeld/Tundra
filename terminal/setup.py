@@ -13591,7 +13591,10 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         say("  " + qwen4_family.LOOP_MTP_NOTE + " Turn Loop off to get it back.")
     ok("pictures: " + (f"on ({mmproj.name})" if mmproj is not None else "off"))
     folder_profile = folder / qwen4_family.GGUF_PROFILE_FILE
-    if folder_profile.is_file() and (prep != folder and (str(backend or "cuda").strip().lower() != "cuda" or not qwen4_family.is_uniform_profile_file(folder_profile))):
+    if prep != folder and folder_profile.is_file() and (
+        str(backend or "cuda").strip().lower() != "cuda" or not qwen4_family.strp_profile_on()
+        or not qwen4_family.is_uncalibrated_profile_file(folder_profile)
+    ):
         profile = folder_profile
     else:
         profile = (folder if prep == folder else prep) / qwen4_family.GGUF_PROFILE_FILE
@@ -18758,4 +18761,3 @@ if __name__ == "__main__":
         say("\nstopped.")
         event("error", message="stopped", exit_code=1, kind="interrupted")
         sys.exit(1)
-

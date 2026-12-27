@@ -7,7 +7,28 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS = ROOT / "terminal/tools"
+TERMINAL = ROOT / "terminal"
+TOOLS = TERMINAL / "tools"
+
+
+def _ensure_qwen4_profile(root):
+    if str(TERMINAL) not in sys.path:
+        sys.path.insert(0, str(TERMINAL))
+    from strata_control import brand_names, qwen4_family
+
+    env = brand_names.internal_env(os.environ)
+    profile = root / qwen4_family.GGUF_PROFILE_FILE
+    if not profile.exists() and not profile.is_symlink():
+        others = [p for p in root.glob("expert-profile*.bin") if p.is_file()]
+        if len(others) > 1:
+            raise ValueError(f"Multiple expert profiles under {root}; name the active one {profile.name}")
+        # Keep a lone custom name, but never rewrite a backup of a stock file.
+        if others and not (qwen4_family.strp_profile_on(env) and qwen4_family.is_uncalibrated_profile_file(others[0])):
+            return str(others[0])
+    if profile.is_symlink():
+        return str(profile.resolve(strict=True))
+    qwen4_family.ensure_gguf_profile(profile, backend="cuda", env=env)
+    return str(profile)
 
 
 def build_root():
@@ -61,9 +82,11 @@ def prepare(name, build=None):
                 "--cvec-mode", "project", "--cvec-dir", "per-layer"]
         if name == "qwen4":
             extra.update(drafting="dflash2", draft_model=one(root, "dflash*.pack"), draft_tap="block-input")
-            args += ["--expert-profile", one(root, "expert-profile*.bin"), "--prefill", "auto"]
         else:
             extra["drafting"] = "off"
+        if lite:
+            extra["arch"] = "qwen4exp_q4_lite"
+            args += ["--expert-profile", _ensure_qwen4_profile(root), "--prefill", "auto"]
         if list(root.glob("mmproj*.gguf")):
             args += ["--vision"]
             extra["vision"] = dict(exe=binary("tundra-vision"), model=model, mmproj=one(root, "mmproj*.gguf"), gpu=False)

@@ -3068,6 +3068,10 @@ def load_calibrated_profile(n_layer: int = 40, n_expert: int = 256, *, path: Pat
 
 #: SHA-256 of the stock uniform 40 x 256 STRP v1 profile produced by `write_uniform_profile`.
 UNIFORM_PROFILE_40X256_SHA256 = "2d2b771dcf90d3a9d56b0ebb4180717eade94adbf4392308dfe90782040a292c"
+#: Layer-major uncalibrated STRP v1 profile ([(0,0)..(0,255), (1,0)..(39,255)]) shipped in older 24 GB GGUF model repos.
+#: On cards where not all 10,240 experts fit in VRAM, it fills early layers to 256/256 and leaves trailing layers at 0/256,
+#: which also blocks per-layer adaptive cache swaps (no candidates in full layers, no victims in empty layers).
+LAYER_MAJOR_PROFILE_40X256_SHA256 = "b4b6390adf9b89a3f81683632b1d36ad6cce1390d49ba7457a95f330b024ee36"
 
 #: The off switch of the calibrated expert profile (owner, 2026-12-16: "on by default, with an off switch"): STRATA_QWEN4_STRP_PROFILE=0 (also off / false / no) in the shell setup or Load runs in.
 #: Off: setup does not publish the calibrated profile and does not migrate a uniform one; a profile that is already there is never touched in either direction.
@@ -3083,10 +3087,9 @@ def strp_profile_on(env: dict | None = None) -> bool:
         return True
 
 
-def _uniform_profile_bytes(n_layer: int = 40, n_expert: int = 256) -> bytes:
-    """Build the uniform STRP v1 profile bytes in memory (same layout as `write_uniform_profile`)."""
+def _strp_v1_bytes(ranked: list[tuple[int, int]], n_layer: int, n_expert: int) -> bytes:
+    """Serialize a full STRP v1 profile for `(n_layer, n_expert)` from an ordered `(layer, expert)` list."""
     import struct
-    ranked = [(l, e) for e in range(n_expert) for l in range(n_layer)]
     table = [[-1] * n_expert for _ in range(n_layer)]
     for slot, (l, e) in enumerate(ranked):
         table[l][e] = slot
@@ -3096,28 +3099,60 @@ def _uniform_profile_bytes(n_layer: int = 40, n_expert: int = 256) -> bytes:
     return b"".join(parts)
 
 
+def _uniform_profile_bytes(n_layer: int = 40, n_expert: int = 256) -> bytes:
+    """Build the uniform STRP v1 profile bytes in memory (same layout as `write_uniform_profile`)."""
+    return _strp_v1_bytes([(l, e) for e in range(n_expert) for l in range(n_layer)], n_layer, n_expert)
+
+
+def _layer_major_profile_bytes(n_layer: int = 40, n_expert: int = 256) -> bytes:
+    """Build the layer-major uncalibrated STRP v1 profile bytes in memory."""
+    return _strp_v1_bytes([(l, e) for l in range(n_layer) for e in range(n_expert)], n_layer, n_expert)
+
+
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Publish bytes atomically via sibling `.part` + `os.replace` (matches `write_main_profile`)."""
+    """Use a private sibling so concurrent loads cannot truncate one another's profile."""
+    import tempfile
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".part")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", suffix=".part", delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
+        os.replace(tmp.name, path)
+    except OSError:
+        Path(tmp.name).unlink(missing_ok=True)
+        raise
 
 
-def is_uniform_profile_file(path, n_layer: int = 40, n_expert: int = 256) -> bool:
-    """Return True if `path` is an existing file whose exact bytes match the generated uniform STRP v1 profile."""
+def _stock_profile_kind(path, n_layer: int, n_expert: int) -> str | None:
+    """Match only exact stock bytes; a learned order with the same header is private."""
     import hashlib
     p = Path(path)
     expected_len = 24 + n_layer * n_expert * 8
     try:
         if not p.is_file() or p.stat().st_size != expected_len:
-            return False
+            return None
         raw = p.read_bytes()
     except OSError:
-        return False
+        return None
     if n_layer == 40 and n_expert == 256:
-        return hashlib.sha256(raw).hexdigest() == UNIFORM_PROFILE_40X256_SHA256
-    return raw == _uniform_profile_bytes(n_layer, n_expert)
+        return {UNIFORM_PROFILE_40X256_SHA256: "uniform",
+                LAYER_MAJOR_PROFILE_40X256_SHA256: "layer-major"}.get(hashlib.sha256(raw).hexdigest())
+    return "uniform" if raw == _uniform_profile_bytes(n_layer, n_expert) else None
+
+
+def is_uniform_profile_file(path, n_layer: int = 40, n_expert: int = 256) -> bool:
+    """Return True for the generated expert-major uniform STRP v1 profile."""
+    return _stock_profile_kind(path, n_layer, n_expert) == "uniform"
+
+
+def is_layer_major_profile_file(path) -> bool:
+    """The 40 x 256 layer-major file distributed with older Qwen4 GGUF packs."""
+    return _stock_profile_kind(path, 40, 256) == "layer-major"
+
+
+def is_uncalibrated_profile_file(path) -> bool:
+    """Either known uncalibrated 40 x 256 STRP profile."""
+    return _stock_profile_kind(path, 40, 256) is not None
 
 
 def ensure_gguf_profile(
@@ -3134,7 +3169,8 @@ def ensure_gguf_profile(
     On CUDA (`backend` is None / "" / "cuda") for the 40 x 256 Qwen4 geometry:
     - Fresh install: atomically publishes `load_calibrated_profile` (`terminal/data/qwen4_strp_ranks.bin`),
       falling back to the uniform STRP profile when missing or corrupt.
-    - Existing file matching the generated uniform SHA-256: atomically migrates it to the calibrated profile.
+    - Existing file matching a known uncalibrated SHA-256 (uniform expert-major or layer-major):
+      atomically migrates it to the calibrated profile. Without it, interleave a layer-major file.
     - Any existing custom, learned, or already-calibrated profile: preserved untouched.
     On SYCL / HIP / Metal: preserves existing behavior (if missing, delegates to `write_uniform_profile`;
     never modifies an existing file).
@@ -3160,17 +3196,16 @@ def ensure_gguf_profile(
 
     calibrated = load_calibrated_profile(n_layer, n_expert, path=calibrated_path) if (n_layer == 40 and n_expert == 256) else None
     if out.is_file():
-        if calibrated is not None and is_uniform_profile_file(out, n_layer=n_layer, n_expert=n_expert):
-            try:
-                _atomic_write_bytes(out, calibrated)
-            except OSError:                                   # Windows: the file is open in a running engine (os.replace: PermissionError / sharing violation): the uniform profile keeps working, the next setup tries again
-                try:
-                    out.with_name(out.name + ".part").unlink()
-                except OSError:
-                    pass
-                return "existing"
-            return "migrated"
-        return "existing"
+        if (n_layer, n_expert) != (40, 256) or out.is_symlink():
+            return "existing"
+        kind = _stock_profile_kind(out, n_layer, n_expert)
+        if not kind or (kind == "uniform" and calibrated is None):
+            return "existing"
+        try:
+            _atomic_write_bytes(out, calibrated or _uniform_profile_bytes())
+        except OSError:  # A running engine may hold the file open on Windows. Retry on the next load.
+            return "existing"
+        return "migrated" if calibrated is not None else "uniform"
     if calibrated is not None:
         _atomic_write_bytes(out, calibrated)
         return "calibrated"

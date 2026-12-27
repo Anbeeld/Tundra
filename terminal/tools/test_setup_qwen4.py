@@ -801,6 +801,22 @@ class GgufBuild(unittest.TestCase):
                     self.assertEqual(written["cfg"][key], value)
                 self.assertTrue(any(f"Effort:           {qwen4_family.EFFORT_WORDS[want]} by default" in line for line in messages))
 
+    def test_external_profile_is_selected_without_changing_the_download(self):
+        stock = qwen4_family._layer_major_profile_bytes()
+        for raw, switch, separate in ((stock, "1", True), (stock, "0", False), (b"learned", "1", False)):
+            with self.subTest(switch=switch, separate=separate):
+                def external(a, folder, own, data, build, tag):
+                    (folder / qwen4_family.GGUF_PROFILE_FILE).write_bytes(raw)
+                    return data / "prepared"
+
+                with mock.patch.object(setup, "qwen4_gguf_install_folder", external), \
+                        mock.patch.dict(os.environ, {qwen4_family.STRP_PROFILE_ENV: switch}):
+                    rc, written, _, _, _, root = self.run_install(seed=("shards",), backend_name="cuda")
+                self.assertEqual(rc, 0)
+                args = written["cfg"]["args"]
+                expected = root / "data/prepared" if separate else root / "models" / qwen4_family.FAMILY
+                self.assertEqual(Path(args[args.index("--expert-profile") + 1]), expected / qwen4_family.GGUF_PROFILE_FILE)
+
     def test_the_install_writes_the_gguf_engine_arguments_and_the_mtp_runtime_key(self):
         rc, w, says, ran, downloaded, root = self.run_install()
         self.assertEqual(rc, 0)

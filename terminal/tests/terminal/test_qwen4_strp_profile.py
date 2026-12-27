@@ -43,6 +43,54 @@ class Qwen4StrpProfileTests(unittest.TestCase):
             # Second call is a no-op preserving the already-calibrated file.
             self.assertEqual(F.ensure_gguf_profile(out, backend="cuda"), "existing")
 
+    def test_migrates_known_layer_major_profile_on_cuda(self):
+        bundled = F.CALIBRATED_PROFILE_FILE.read_bytes()
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / F.GGUF_PROFILE_FILE
+            out.write_bytes(F._layer_major_profile_bytes())
+            self.assertFalse(F.is_uniform_profile_file(out))
+            self.assertTrue(F.is_layer_major_profile_file(out))
+            self.assertTrue(F.is_uncalibrated_profile_file(out))
+            self.assertEqual(hashlib.sha256(out.read_bytes()).hexdigest(), F.LAYER_MAJOR_PROFILE_40X256_SHA256)
+
+            status = F.ensure_gguf_profile(out, backend="cuda")
+            self.assertEqual(status, "migrated")
+            self.assertEqual(out.read_bytes(), bundled)
+            self.assertFalse(F.is_layer_major_profile_file(out))
+            self.assertFalse(F.is_uncalibrated_profile_file(out))
+            self.assertEqual(F.ensure_gguf_profile(out, backend="cuda"), "existing")
+
+    def test_off_does_not_migrate_layer_major_profile(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / F.GGUF_PROFILE_FILE
+            raw = F._layer_major_profile_bytes()
+            out.write_bytes(raw)
+            self.assertEqual(F.ensure_gguf_profile(out, backend="cuda", env={"STRATA_QWEN4_STRP_PROFILE": "0"}), "existing")
+            self.assertEqual(out.read_bytes(), raw)
+
+    def test_layer_major_falls_back_to_interleaved_without_calibration(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / F.GGUF_PROFILE_FILE
+            out.write_bytes(F._layer_major_profile_bytes())
+            status = F.ensure_gguf_profile(out, backend="cuda", calibrated_path=Path(td) / "absent.bin")
+            self.assertEqual(status, "uniform")
+            self.assertTrue(F.is_uniform_profile_file(out))
+            self.assertEqual(F.ensure_gguf_profile(out, backend="cuda"), "migrated")
+
+    def test_locked_layer_major_keeps_file_and_other_writers_part(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / F.GGUF_PROFILE_FILE
+            part = out.with_name(out.name + ".part")
+            part.write_bytes(b"another writer")
+            out.write_bytes(F._layer_major_profile_bytes())
+            with mock.patch("os.replace", side_effect=PermissionError("busy")):
+                self.assertEqual(F.ensure_gguf_profile(out, backend="cuda"), "existing")
+            self.assertTrue(F.is_layer_major_profile_file(out))
+            self.assertEqual(list(Path(td).glob("*.part")), [part])
+            self.assertEqual(part.read_bytes(), b"another writer")
+            self.assertEqual(F.ensure_gguf_profile(out, backend="cuda"), "migrated")
+            self.assertEqual(part.read_bytes(), b"another writer")
+
     def test_preserves_custom_ranks_on_cuda(self):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / F.GGUF_PROFILE_FILE
@@ -132,6 +180,11 @@ class Qwen4StrpProfileTests(unittest.TestCase):
             self.assertIsNotNone(cfg)
             prof = folder / F.GGUF_PROFILE_FILE
             self.assertTrue(prof.is_file())
+            self.assertEqual(prof.read_bytes(), bundled)
+
+            prof.write_bytes(F._layer_major_profile_bytes())
+            cfg, problems = adopt.plan(**kw)
+            self.assertEqual(problems, [])
             self.assertEqual(prof.read_bytes(), bundled)
 
             # 2) Existing stock uniform profile is migrated in place on adopt.
