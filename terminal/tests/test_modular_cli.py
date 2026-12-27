@@ -611,6 +611,102 @@ class CliTests(unittest.TestCase):
                                     ("--draft-gguf", "dflash.gguf"), ("--cvec", str(self.root / "steer.gguf"))):
                     self.assertEqual(cmd[cmd.index(flag) + 1], value)
 
+    @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
+    def test_glimmer_sm86_accepts_memory_and_draft_flags(self):
+        cfg = json.loads(self.config.read_text())
+        runner = self.root / "tundra-glimmer-sm86.exe"
+        Path(cfg["exe"]).rename(runner)
+        cfg.update(
+            exe=str(runner), arch="muse-glimmer",
+            args=[
+                "--model-dir", str(self.root),
+                "--gguf", "model.gguf",
+                "--kv-type", "auto",
+                "--vram-budget", "12G",
+                "--no-draft",
+                "--gpu-embed",
+                "--gpus", "1",
+                "--max-context", "16384",
+                "--cvec", str(self.root / "steer.gguf"),
+                "--cvec-scale", "-0.5",
+                "--cvec-layers", "0:51",
+            ],
+        )
+        self.config.write_text(json.dumps(cfg))
+        code, out, err = self.run_cli("serve", "--config", str(self.config), "--plan", "--output", "json")
+        self.assertEqual(code, 0, err)
+        cmd = json.loads(out)["plan"]["server_argv"]
+        self.assertEqual(Path(cmd[0]).name, "glimmer_serve.py")
+        self.assertIn("--no-draft", cmd)
+        self.assertIn("--gpu-embed", cmd)
+        for flag, value in (("--kv-type", "auto"), ("--vram-budget", "12G"),
+                            ("--gpus", "1"), ("--max-context", "16384"), ("--cvec-scale", "-0.5")):
+            self.assertEqual(cmd[cmd.index(flag) + 1], value)
+
+        # Exercise the actual frontend parser and Runner up to the native process boundary.
+        frontend = Path(cmd[0])
+        with mock.patch.object(sys, "path", [str(frontend.parent), *sys.path]):
+            import glimmer_serve as gs
+        with mock.patch.object(sys, "argv", cmd), mock.patch.object(gs, "ChatFormat"), \
+                mock.patch.object(gs.signal, "signal"), mock.patch.object(gs.subprocess, "Popen", side_effect=InterruptedError) as start:
+            with self.assertRaises(InterruptedError):
+                gs.main()
+        native = start.call_args.args[0]
+        self.assertEqual(native[0], str(runner.resolve()))
+        for flag in ("--no-draft", "--gpu-embed", "--serve-stdio"):
+            self.assertEqual(native.count(flag), 1)
+        for flag, value in (("--kv-type", "auto"), ("--vram-budget", "12G"), ("--gpus", "1"),
+                            ("--capacity", "16384"), ("--cvec-layers", "1:51"), ("--cvec-scale", "-0.5")):
+            self.assertEqual(native[native.index(flag) + 1], value)
+        with mock.patch("subprocess.call", return_value=0) as start:
+            self.assertEqual(self.run_cli("serve", "--config", str(self.config))[0], 0)
+            self.assertEqual(start.call_args.args[0][1:], cmd)
+
+        # Single boolean switch (odd argv length) and CLI --max-context override must both work.
+        cfg["args"] = ["--model-dir", str(self.root), "--gguf", "model.gguf", "--kv-type", "q4", "--vram-budget", "11800M", "--no-draft"]
+        self.config.write_text(json.dumps(cfg))
+        code, out, err = self.run_cli("serve", "--config", str(self.config), "--max-context", "8192", "--plan", "--output", "json")
+        self.assertEqual(code, 0, err)
+        cmd = json.loads(out)["plan"]["server_argv"]
+        self.assertIn("--no-draft", cmd)
+        self.assertEqual(cmd[cmd.index("--max-context") + 1], "8192")
+        self.assertEqual(cmd[cmd.index("--vram-budget") + 1], "11800M")
+
+    @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
+    def test_glimmer_sm86_rejects_invalid_frontend_args(self):
+        cfg = json.loads(self.config.read_text())
+        runner = self.root / "tundra-glimmer-sm86"
+        Path(cfg["exe"]).rename(runner)
+        bad_cases = (
+            ["--no-draft"],
+            ["--model-dir", str(self.root), "--no-draft", "--no-draft"],
+            ["--model-dir", str(self.root), "--capacity", "32", "--max-context", "33"],
+            ["--model-dir", str(self.root), "--kv-type", "q4", "--kv-type", "int8"],
+            ["--model-dir", str(self.root), "--cvec-layers", "0:51"],
+            ["--model-dir", str(self.root), "--cvec-scale", "-0.5"],
+            *[["--model-dir", str(self.root), "--cvec", "vec.gguf", "--cvec-scale", x] for x in ("nan", "inf", "-inf", "1e100", "1e-100")],
+            *[["--model-dir", str(self.root), "--cvec", "vec.gguf", "--cvec-layers", x] for x in ("0:0", "5:2", "0:99")],
+            *[["--model-dir", str(self.root), "--vram-budget", x] for x in ("0.0M", "-12G", "9" * 400 + "G")],
+            *[["--model-dir", str(self.root), "--capacity", x] for x in ("31", "262145")],
+            ["--model-dir", str(self.root), "--gpus", "0"],
+            ["--model-dir", str(self.root), "--kv-type", "fp16"],
+            ["--model-dir", str(self.root), "--kv-type"],
+            ["--model-dir", str(self.root), "--vram-budget", "0G"],
+            ["--model-dir", str(self.root), "--vram-budget", "12g"],
+            ["--model-dir", str(self.root), "--vram-budget", "--host"],
+            ["--model-dir", str(self.root), "--gpus", "3"],
+            ["--model-dir", str(self.root), "--max-context", "16"],
+            ["--model-dir", str(self.root), "--max-context", "abc"],
+            ["--model-dir", str(self.root), "--prompt", "hi"],
+            ["--model-dir", str(self.root), "--gguf", "--host"],
+        )
+        for bad in bad_cases:
+            with self.subTest(bad=bad):
+                cfg.update(exe=str(runner), arch="muse-glimmer", args=bad)
+                self.config.write_text(json.dumps(cfg))
+                code, _out, _err = self.run_cli("serve", "--config", str(self.config), "--plan", "--output", "json")
+                self.assertEqual(code, 2, bad)
+
     def test_serve_help_lists_the_flags(self):
         code, out, _ = self.run_cli("serve", "--help")
         self.assertEqual(code, 0)

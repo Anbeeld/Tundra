@@ -97,7 +97,8 @@ def prepare(name, build=None):
         if program(build, "tundra-glimmer-sm86").is_file():
             exe = "tundra-glimmer-sm86"
             tok = root / "packed-int4"
-            args = ["--model-dir", str(root), "--gguf", target, "--draft-gguf", draft, "--capacity", "8192"]
+            args = ["--model-dir", str(root), "--gguf", target, "--draft-gguf", draft, "--capacity", "8192",
+                    "--kv-type", "auto"]
         else:
             exe = "tundra-glimmer"
             proj = one(root, "gsq-rco-gguf/mmproj*.gguf")
@@ -117,8 +118,10 @@ def prepare(name, build=None):
         extra["arch"] = "nemochonk"
         if name == "nano":
             exe = "tundra-nemochonk-sm86"
+            reserve = "1.0" if os.name == "nt" else "0.5"
             args = ["--model", str(root), "--ctx", "8192", "--placement", "split", "--dense-quant", "q6all",
-                    "--split-fast", "--cpu-q8", "--mtp", "1"]
+                    "--split-fast", "--cpu-q8", "--mtp", "1", "--vram-reserve-gb", reserve,
+                    "--route-packet", "--split-early-cpu", "--cache-budget", "4"]
         else:
             exe = "tundra-nemochonk"
             args = ["--model", one(root, "UD-Q4_K_XL/*00001*.gguf"), "--ctx", "8192", "--mtp", "1",

@@ -16,6 +16,7 @@ STRATA_QWEN4_SHOW=1.  Never the owner's R2 bucket: that one is internal.
 from __future__ import annotations
 
 import json
+import mmap
 import os
 import re
 import sys
@@ -798,9 +799,53 @@ def installed_engine_version(components=None) -> str | None:
         return None
 
 
-def engine_has(feature: str, components=None) -> bool:
-    """Is `feature` (a key of ENGINE_FEATURE_MIN) in the installed engine?  False when the version is not known: the released engines are the safe answer (an unknown flag ends a start with exit 2)."""
+_EXE_MARKER_CACHE: dict[tuple[str, int, int, int, bytes], bool] = {}
+ENGINE_BINARY_MARKERS = {
+    "rtx30_exact": b"STRATA_RTX30_Q4_EXACT",
+}
+
+
+def _exe_has_marker(exe, marker: bytes, *, cwd=None) -> bool | None:
+    """Whether a standalone engine binary on disk contains `marker`, or None when `exe` is a component reference or absent."""
+    if not exe:
+        return None
+    text = str(exe)
     try:
+        from strata_control import engine_component as ec
+        if ec.is_reference(text):
+            return None
+        path = Path(text)
+        if not path.is_absolute() and cwd:
+            path = Path(str(cwd)) / path
+        if not path.is_file():
+            return False
+        resolved = path.resolve()
+        st = resolved.stat()
+        if st.st_size <= 0:
+            return False
+        key = (str(resolved), st.st_ino, st.st_size, st.st_mtime_ns, marker)
+        hit = _EXE_MARKER_CACHE.get(key)
+        if hit is not None:
+            return hit
+        with resolved.open("rb") as fh:
+            with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                found = mm.find(marker) != -1
+        _EXE_MARKER_CACHE[key] = found
+        return found
+    except (OSError, ValueError, RuntimeError, OverflowError):
+        return False  # A different installed component cannot vouch for this file.
+
+
+def engine_has(feature: str, components=None, *, exe=None, cfg=None) -> bool:
+    """Is `feature` (a key of ENGINE_FEATURE_MIN) in the engine?  Checks a standalone engine binary on disk when named by `exe` / `cfg["exe"]` and `feature` has a compiled binary marker; otherwise checks the installed Strata component version.  False when unknown."""
+    try:
+        marker = ENGINE_BINARY_MARKERS.get(feature)
+        if marker is not None:
+            cand = exe if exe is not None else ((cfg or {}).get("exe") if isinstance(cfg, dict) else None)
+            cwd = (cfg or {}).get("cwd") if isinstance(cfg, dict) else None
+            direct = _exe_has_marker(cand, marker, cwd=cwd)
+            if direct is not None:
+                return direct
         from strata_control import engine_component as ec
         version = installed_engine_version(components)
         return bool(version) and ec._version_key(version) >= ec._version_key(ENGINE_FEATURE_MIN[feature])
@@ -1023,9 +1068,9 @@ RTX30_EXACT_ARCH = "sm_86"
 RTX30_EXACT_MIN_MIB = 20 * 1024
 
 
-def rtx30_exact_card(cfg=None, *, cards=None) -> dict | None:
+def rtx30_exact_card(cfg=None, *, cards=None, env: dict | None = None) -> dict | None:
     """The ONE NVIDIA card a start of this run config uses, when it is a discrete sm_86 card of at least RTX30_EXACT_MIN_MIB: {"index", "name", "mib"}; None for anything else: another architecture (sm_89 RTX 40,
-    sm_80 / sm_87 / sm_120 ...), a smaller card, several cards (a split is not measured), no card named while the PC has several (the engine's own default card is not known here), a card nvidia-smi cannot read.
+    sm_80 / sm_87 / sm_120 ...), a smaller card, several cards (a split is not measured), no card named while the PC has several (the engine's own default card is not known here, unless `env` pins a single numeric CUDA_VISIBLE_DEVICES ordinal), a card nvidia-smi cannot read.
     cards: [{"arch": "sm_86", "mib": 24576, "name": "..."}] in nvidia-smi order (tests); None reads nvidia-smi.  Never raises."""
     try:
         from strata_control import engine_component as ec
@@ -1033,6 +1078,17 @@ def rtx30_exact_card(cfg=None, *, cards=None) -> dict | None:
         if not present:
             return None
         named = ec.cuda_devices_of_config(cfg) if isinstance(cfg, dict) else None
+        if env is not None and "CUDA_VISIBLE_DEVICES" in env:
+            vis = str(env["CUDA_VISIBLE_DEVICES"]).strip()
+            if not re.fullmatch(r"[0-9]+", vis) or (named and named != [int(vis)]):
+                return None
+            # CUDA's default FASTEST_FIRST order need not match nvidia-smi.
+            # Only trust a bare ordinal if any possible card would qualify.
+            if len(present) > 1 and env.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID" and any(
+                c.get("arch") != RTX30_EXACT_ARCH or int(c.get("mib") or 0) < RTX30_EXACT_MIN_MIB for c in present
+            ):
+                return None
+            named = [int(vis)]
         if named:
             if len(named) != 1 or not (0 <= named[0] < len(present)):
                 return None
@@ -1050,15 +1106,18 @@ def rtx30_exact_card(cfg=None, *, cards=None) -> dict | None:
 
 
 def rtx30_exact_default_env(cfg=None, *, env: dict | None = None, components=None, cards=None) -> dict[str, str]:
-    """{STRATA_RTX30_Q4_EXACT: "1"} for a Qwen4 start on one discrete sm_86 card of 20 GiB or more (rtx30_exact_card) with an engine that has it (ENGINE_FEATURE_MIN["rtx30_exact"]), {} everywhere else.
-    env is the environment the start already has (the process's and the config's): STRATA_RTX30_Q4 or STRATA_RTX30_Q4_EXACT in it, whatever its value (=0 included), is the person's choice and nothing is added.  Never raises."""
+    """{STRATA_RTX30_Q4_EXACT: "1"} for a Qwen4 start on one discrete sm_86 card of 20 GiB or more (rtx30_exact_card) with an engine that has it (ENGINE_FEATURE_MIN["rtx30_exact"] or standalone binary marker), {} everywhere else.
+    env is the environment the start already has (the process's and the config's): STRATA_RTX30_Q4 / STRATA_RTX30_Q4_EXACT (or branded prefix) in it, whatever its value (=0 included), is the person's choice and nothing is added.  Never raises."""
     try:
-        if str((cfg or {}).get("backend") or "cuda").strip().lower() != "cuda" or not engine_has("rtx30_exact", components):
+        from strata_control import brand_names as brand
+        if str((cfg or {}).get("backend") or "cuda").strip().lower() != "cuda":
             return {}
         have = os.environ if env is None else env
-        if any(k in have for k in RTX30_EXACT_NAMES):
+        if any(k in have or brand.ENV_PREFIX + k.removeprefix(brand.LEGACY_ENV_PREFIX) in have for k in RTX30_EXACT_NAMES):
             return {}
-        return dict(RTX30_EXACT_ENV) if rtx30_exact_card(cfg, cards=cards) else {}
+        if not engine_has("rtx30_exact", components, cfg=cfg):
+            return {}
+        return dict(RTX30_EXACT_ENV) if rtx30_exact_card(cfg, cards=cards, env=have) else {}
     except Exception:                                        # noqa: BLE001
         return {}
 

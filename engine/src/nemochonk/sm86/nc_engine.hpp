@@ -85,7 +85,7 @@ struct NcEngineOpts {
     int last_slots = -1;    // override trunk slots on the last split device
     float mtp_floor = 0;    // top-1 probability required to add a verification row
     bool reclaim_prefill = false;
-    bool route_packet = false;
+    bool route_packet = true;           // single D2H of routes+latent in split_fast (T <= 4)
     bool split_segments = false;
     bool split_profile = false;
     std::vector<int> gpu_ids = {0};     // e.g. {0} for 1x3090, {0, 1} for 2x3090
@@ -94,7 +94,7 @@ struct NcEngineOpts {
     int split_block = -1;               // -1 = auto balanced split across gpu_ids
     int max_ctx = 8192;                 // max KV context length
     int max_chunk = 256;                // max prefill chunk size
-    double vram_reserve_gib = 1.25;     // safety VRAM headroom per GPU
+    double vram_reserve_gib = -1.0;     // auto: smaller reserve only on split-fast
     double vram_experts_cap_gib = -1.0; // <0 = use all remaining VRAM after dense+KV+scratch
     int cpu_threads = 0;                // 0 = auto
     int promote_thresh = 3;             // dynamic LRU promote threshold during decode (0 = off/static)
@@ -106,6 +106,16 @@ struct NcEngineOpts {
     float cvec_scale = 1.0f;
     int cvec_first = 0, cvec_last = 1000000; // inclusive block indices
     bool quiet = false;
+
+    double effective_reserve_gib() const {
+        if (vram_reserve_gib >= 0) return vram_reserve_gib;
+        if (!split_fast) return 1.25;
+#ifdef _WIN32
+        return 1.0;  // WDDM
+#else
+        return 0.50;
+#endif
+    }
 
     void resolve_freeze() {
         if (freeze_cache) cache_budget = cache_warm = stage_warm = promote_thresh = 0;

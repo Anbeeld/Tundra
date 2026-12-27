@@ -1301,7 +1301,12 @@ void fit_memory(const Weights& wt,const Weights& dr,int devices,int capacity,con
     const double usable=budget*.96;
     double weights=0;
     for(auto* w:{&wt,&dr}){
-        for(auto& [name,m]:w->matrices())if(m.ggml!=30)weights+=double(m.n)*(m.k/256)*m.bytes256;
+        for(auto& [name,m]:w->matrices()){
+            if(m.ggml!=30)weights+=double(m.n)*(m.k/256)*m.bytes256;
+            // Arena::embed maps BF16 from the host unless each rank keeps its own copy.
+            else if(w==&wt && name=="model.language_model.embed_tokens" && env("GLIMMER_GPU_EMBED",0))
+                weights+=double(m.n)*m.k*2*devices;
+        }
         for(auto& [name,t]:w->views())weights+=double(t.bytes)*devices;
     }
     const bool draft=!dr.matrices().empty(),forced=getenv("GLIMMER_KV")&&string(getenv("GLIMMER_KV"))!="auto";

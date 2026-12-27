@@ -40,12 +40,19 @@ NO_MTP_NOTE = "Qwen4-35B-A3B: this engine does not take the MTP sidecar (mtp=0 i
 
 
 def is_qwen4(cfg) -> bool:
-    """The run config is Qwen4-35B-A3B's: its arch, or its engine reference."""
+    """The run config is Qwen4-35B-A3B's: its arch, its engine reference, or a legacy v0.1.0 qwen4/ud config."""
     if not isinstance(cfg, dict):
         return False
     exe = str(cfg.get("exe") or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
     ref = cfg.get("exe")                                  # "component:strata-q4-lite" (the GGUF build) or "component:strata-q4-lite/strata-q4-lite" (a .strata build)
-    return cfg.get("arch") == ARCH or ref == REFERENCE or (isinstance(ref, str) and ref.startswith(REFERENCE + "/")) or exe.startswith(("tundra-q4-lite", "tundra-qwen4", "strata-q4-lite", "strata-qwen4"))
+    if (cfg.get("arch") == ARCH or ref == REFERENCE
+            or (isinstance(ref, str) and ref.startswith(REFERENCE + "/"))
+            or exe.startswith(("tundra-q4-lite", "tundra-qwen4", "strata-q4-lite", "strata-qwen4"))):
+        return True
+    if not cfg.get("arch") and str(cfg.get("model_name") or "").strip().lower() in ("qwen4", "ud"):
+        args = [str(a) for a in (cfg.get("args") or [])]
+        return "--native" in args and "--ple-gguf" in args
+    return False
 
 
 def parse_info(text: str) -> dict:
@@ -698,7 +705,7 @@ def with_rtx30_exact_env(cfg: dict, args: list, env: dict, *, cards=None, compon
     add = qwen4_family.rtx30_exact_default_env(cfg, env=env, components=components, cards=cards)
     if add:
         if announce:
-            card = qwen4_family.rtx30_exact_card(cfg, cards=cards) or {}
+            card = qwen4_family.rtx30_exact_card(cfg, cards=cards, env=env) or {}
             print(f"[strata] Qwen4-35B-A3B: {RTX30_EXACT_NOTE.format(name=card.get('name') or 'sm_86', gb=float(card.get('mib') or 0) / 1024.0)}", flush=True)
         env.update(add)
     return env

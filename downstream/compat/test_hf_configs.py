@@ -106,10 +106,48 @@ def test_qwen4_release_dflash_prefill(tmp_path, monkeypatch, capsys):
         assert args[args.index("--ple-gguf") + 1] == str(root / "ngram/ple.gguf")
         assert args.count("--prefill") == 1
         assert args[args.index("--prefill") + 1] == (prefill or "auto")
-        assert int(args[args.index("--spec") + 1]) >= 2
+        assert args[args.index("--spec") + 1] == "6"
         assert args[args.index("--draft") + 1] == "dflash2"
+        assert args[args.index("--draft-conf") + 1] == "0.35"
         assert args[args.index("--mtp-draft-vocab") + 1].endswith("draft_vocab_cyrillic.bin")
         assert "--vision" in args and "--mmproj" not in args
     output = capsys.readouterr().out
     assert "[tundra] drafting: draft vocabulary: draft_vocab_cyrillic.bin" in output
     assert "[strata] drafting:" not in output
+
+
+def test_prepare_nano_and_glimmer_defaults(tmp_path, monkeypatch):
+    from configs import prepare
+
+    monkeypatch.setattr(prepare, "ROOT", tmp_path)
+    build = tmp_path / "engine/build/ampere-86"
+    (build / "nemochonk").mkdir(parents=True)
+    (build / "glimmer/sm86").mkdir(parents=True)
+    suffix = ".exe" if prepare.os.name == "nt" else ""
+    (build / ("tundra" + suffix)).touch()
+    (build / "nemochonk" / ("tundra-nemochonk-sm86" + suffix)).touch()
+    (build / "glimmer/sm86" / ("tundra-glimmer-sm86" + suffix)).touch()
+
+    (tmp_path / "models/nano").mkdir(parents=True)
+    nano_cfg = prepare.prepare("nano")
+    nano_args = nano_cfg["args"]
+    expected_reserve = "1.0" if prepare.os.name == "nt" else "0.5"
+    assert nano_args[nano_args.index("--vram-reserve-gb") + 1] == expected_reserve
+    assert "--route-packet" in nano_args
+    assert "--split-early-cpu" in nano_args
+    assert nano_args[nano_args.index("--cache-budget") + 1] == "4"
+    assert compat.server.engine_args(nano_cfg) == nano_args
+    for override in (dict(vram_reserve_mib=2048), dict(user_args=["--vram-reserve-mib", "2048"])):
+        argv = compat.server.engine_args({**nano_cfg, **override})
+        assert "--vram-reserve-mib" not in argv and argv.count("--vram-reserve-gb") == 1
+        assert float(argv[argv.index("--vram-reserve-gb") + 1]) == 2.0
+    argv = compat.server.engine_args(dict(nano_cfg, user_args=["--overlap", "0", "--no-route-packet"]))
+    assert "--split-early-cpu" not in argv and argv[-1] == "--no-route-packet"
+
+    glimmer_root = tmp_path / "models/glimmer/gsq-rco-gguf"
+    glimmer_root.mkdir(parents=True)
+    (glimmer_root / "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf").touch()
+    (glimmer_root / "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf").touch()
+    glimmer_cfg = prepare.prepare("glimmer")
+    glimmer_args = glimmer_cfg["args"]
+    assert glimmer_args[glimmer_args.index("--kv-type") + 1] == "auto"

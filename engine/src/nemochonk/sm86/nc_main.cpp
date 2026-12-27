@@ -79,7 +79,8 @@ void print_usage() {
         "  --draft-slots N        Reserve N slots for the draft MoE on split-fast\n"
         "  --mtp-floor F          Stop before a draft with top-1 probability below F (0..1)\n"
         "  --reclaim-prefill      Reuse WY and staging space for decode-only trunk slots\n"
-        "  --route-packet         Single D2H of routes and latent for split decode\n"
+        "  --route-packet         Single D2H of routes and latent for split decode (default on in --split-fast)\n"
+        "  --no-route-packet      Disable route packet and its early CPU dispatch\n"
         "  --split-segments       Capture GDP mixer segments on partial split\n"
         "  --split-profile        Log split allocation details and collect timing counters\n"
         "  --stable               Fixed ordering for MoE and DSA (freeze placement for exact tests)\n"
@@ -107,7 +108,11 @@ void print_usage() {
         "  --ctx N                Max KV context length (default: 8192)\n"
         "  --chunk N              Prefill chunk size (default: 256)\n"
         "  --vram-experts-gb F    Cap VRAM expert cache per GPU in GiB (-1 = auto fill)\n"
-        "  --vram-reserve-gb F    VRAM headroom per GPU in GiB (default: 1.25)\n"
+#ifdef _WIN32
+        "  --vram-reserve-gb F    VRAM headroom per GPU in GiB (split-fast: 1.0, otherwise: 1.25)\n"
+#else
+        "  --vram-reserve-gb F    VRAM headroom per GPU in GiB (split-fast: 0.50, otherwise: 1.25)\n"
+#endif
         "  --promote N            Dynamic LRU expert promotion threshold in decode (default: 3, 0 = off)\n"
         "  --overlap 0|1          Shortcut MoE CPU/GPU overlap (default: 1)\n"
         "  --cpu-threads N        AVX2 CPU cold-expert threads (default: auto)\n"
@@ -205,6 +210,7 @@ int main(int argc, char** argv) {
     uint64_t seed = 42;
     NcHttpServerConfig http; http.port = 0;
     bool do_info = false, do_bench = false, do_serve = false;
+    bool route_requested = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -238,7 +244,8 @@ int main(int argc, char** argv) {
         else if (a == "--draft-slots") opts.draft_slots = std::stoi(nx());
         else if (a == "--mtp-floor") opts.mtp_floor = std::stof(nx());
         else if (a == "--reclaim-prefill") opts.reclaim_prefill = true;
-        else if (a == "--route-packet") opts.route_packet = true;
+        else if (a == "--route-packet") route_requested = opts.route_packet = true;
+        else if (a == "--no-route-packet") route_requested = opts.route_packet = false;
         else if (a == "--split-segments") opts.split_segments = true;
         else if (a == "--split-profile") opts.split_profile = true;
         else if (a == "--stable") opts.stable = true;
@@ -337,6 +344,13 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (do_info) return run_info(opts.model_dir);
+
+    if (route_requested && !opts.split_fast) {
+        std::fprintf(stderr, "--route-packet requires --split-fast on split placement\n");
+        return 1;
+    }
+    // Early CPU dispatch also allocates the packet. An opt-out must disable both.
+    if (!opts.route_packet) opts.split_early_cpu = false;
 
     if (num_gpus_flag > 0) {
         opts.gpu_ids.clear();

@@ -2387,7 +2387,7 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
     impl_->admissions={};
     impl_->prefill=false;
     impl_->split_fast = rank<0 && opts.split_fast;
-    if((opts.mtp_floor!=0 || opts.reclaim_prefill || opts.route_packet || opts.split_profile ||
+    if((opts.mtp_floor!=0 || opts.reclaim_prefill || opts.split_profile ||
         opts.split_segments || opts.draft_slots!=-1 || opts.last_slots!=-1) && !impl_->split_fast){
         err="split tuning requires --split-fast on split placement";return false;
     }
@@ -3114,7 +3114,7 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         NC_CUDA_CHECK(cudaSetDevice(p.dev_id));
         size_t p_free = 0, p_tot = 0;
         cudaMemGetInfo(&p_free, &p_tot);
-        size_t p_reserve = (size_t)(opts.vram_reserve_gib * 1024.0 * 1024.0 * 1024.0);
+        size_t p_reserve = (size_t)(opts.effective_reserve_gib() * 1024.0 * 1024.0 * 1024.0);
         size_t p_avail = (p_free > p_reserve) ? (p_free - p_reserve) : 0;
         int n_moe_total = cfg_.num_moe_layers + (impl_->mtp.loaded ? 1 : 0);
         if (n_moe_total > 0) {
@@ -3179,7 +3179,7 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         bool has_draft=impl_->mtp.loaded && impl_->mtp.gpu_slot==gi;
         if(has_draft)gpu_moes.push_back(&impl_->mtp.moe);
 
-        size_t reserve_b = (size_t)(opts.vram_reserve_gib * 1024.0 * 1024.0 * 1024.0);
+        size_t reserve_b = (size_t)(opts.effective_reserve_gib() * 1024.0 * 1024.0 * 1024.0);
         size_t avail_b = (free_b > reserve_b) ? (free_b - reserve_b) : 0;
         if (opts.vram_experts_cap_gib >= 0.0) {
             size_t cap_b = (size_t)(opts.vram_experts_cap_gib * 1024.0 * 1024.0 * 1024.0);

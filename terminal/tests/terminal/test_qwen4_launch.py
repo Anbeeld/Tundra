@@ -600,7 +600,10 @@ class Flags(unittest.TestCase):
                 os.chdir(previous)
 
     def test_bad_values_are_refused_in_plain_words(self):
-        for argv in (("--effort", "medium"), ("--effort", "lots"), ("--loop", "maybe"), ("--ple", "q5")):
+        # Glimmer uses the shared parser too. Its medium is not a Qwen4 effort.
+        self.assertEqual(self.parse("--family", "glimmer", "--effort", "medium").effort, "medium")
+        self.assertIsNone(F.effort_of("medium"))
+        for argv in (("--effort", "lots"), ("--loop", "maybe"), ("--ple", "q5")):
             with self.assertRaises(SystemExit):
                 with mock.patch("sys.stderr"):
                     self.parse(*argv)

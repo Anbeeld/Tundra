@@ -193,6 +193,67 @@ class TheConfigsOwnPack(Base):
         self.assertEqual(decision.drafter, "dflash2")
         self.assertEqual(self.flag(cfg["args"], "--draft-model"), str(path))
 
+    def test_qwen4_named_pack_uses_qwen4_conf_and_window_at_long_ctx_and_12g(self):
+        path = self.pack()
+        long_args = ["--pack", str(self.data / "packs" / "tag"), "--native", "trunk40.gguf",
+                     "--ple-gguf", "ple.gguf", "--max-context", "262144", "--kv", "int8", "--expert-cache", "auto"]
+        for label, extra in (
+            ("fresh_prepare", {"model_name": "qwen4", "arch": "qwen4exp_q4_lite", "drafting": "dflash2",
+                               "draft_model": str(path), "draft_tap": "block-input"}),
+            ("legacy_v010", {"model_name": "qwen4", "drafting": "dflash2",
+                             "draft_model": str(path), "draft_tap": "block-input"}),
+        ):
+            for vram in (24576, 12288):
+                with self.subTest(label=label, vram=vram):
+                    cfg = {"args": list(long_args), **extra}
+                    decision = drafting.apply(cfg, data_dir=None, backend="cuda", archs=["sm_86"],
+                                              vram_mib=vram, engine=self.exe)
+                    self.assertEqual(decision.drafter, "dflash2")
+                    self.assertEqual(self.flag(cfg["args"], "--draft-conf"), "0.35")
+                    self.assertEqual(self.flag(cfg["args"], "--spec"), "6")
+                    self.assertEqual(self.flag(cfg["args"], "--draft-tap"), "block-input")
+
+    def test_release_relative_pack_checked_before_selecting_defaults(self):
+        folder = self.root / "models" / "qwen4"
+        folder.mkdir(parents=True)
+        path = folder / "draft.pack"
+        for data in (None, df2p_pack(truncate=64), BYTES):
+            if data is not None:
+                path.write_bytes(data)
+            cfg = self.cfg(name="qwen4", cwd=str(self.root), drafting="dflash2", draft_model=r"models\qwen4\draft.pack")
+            cfg["args"] += ["--ple-gguf", "ple.gguf"]
+            decision = self.apply(cfg, archs=["sm_86"], vram_mib=16384)
+            if data == BYTES:
+                self.assertEqual(self.flag(cfg["args"], "--draft-model"), str(path))
+                self.assertEqual(self.flag(cfg["args"], "--draft-conf"), "0.35")
+            else:
+                self.assertEqual(decision.drafter, "mtp")
+                self.assertNotIn("--draft-model", cfg["args"])
+
+    def test_non_qwen4_named_pack_keeps_flash_next_threshold(self):
+        pack = self.pack(body=df2p_pack(**drafting.PACK_TARGET))
+        for name in ("flash", "coder", "other", V31):
+            cfg = self.cfg(name=name, drafting="dflash2", draft_model=str(pack))
+            self.apply(cfg, archs=["sm_86"], vram_mib=12288)
+            held = drafting.slots_of(self.args, 12288)
+            self.assertEqual(self.flag(cfg["args"], "--draft-conf"), f"{drafting.conf_for('cuda', held):g}")
+
+    def test_qwen4_named_pack_keeps_explicit_user_args_conf_and_spec(self):
+        path = self.pack()
+        cfg = {
+            "model_name": "qwen4", "arch": "qwen4exp_q4_lite", "drafting": "dflash2",
+            "draft_model": str(path), "draft_tap": "block-input",
+            "args": ["--pack", str(self.data / "packs" / "tag"), "--native", "trunk40.gguf",
+                     "--ple-gguf", "ple.gguf", "--max-context", "262144"],
+            "user_args": ["--draft-conf", "0.5", "--spec", "5"],
+        }
+        user_args.apply(cfg)
+        decision = drafting.apply(cfg, data_dir=self.data, backend="cuda", archs=["sm_86"],
+                                  vram_mib=24576, engine=self.exe)
+        self.assertEqual(decision.drafter, "dflash2")
+        self.assertEqual(self.flag(cfg["args"], "--draft-conf"), "0.5")
+        self.assertEqual(self.flag(cfg["args"], "--spec"), "5")
+
 
 class ThePinnedFlowIsUnchanged(Base):
     def put_stock(self):

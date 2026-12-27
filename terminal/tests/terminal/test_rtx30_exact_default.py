@@ -160,5 +160,85 @@ class ServeCallsIt(unittest.TestCase):
         self.assertIn("with_rtx30_exact_env", after.split("# #6497", 1)[0])
 
 
+class StandaloneTundraBinary(unittest.TestCase):
+    def test_only_the_selected_file_can_confirm_the_marker(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "tundra.exe"
+            cfg = dict(GGUF, exe=exe.name, cwd=tmp)
+            marker = F.ENGINE_BINARY_MARKERS["rtx30_exact"]
+            for data in (None, b"", b"x" * len(marker), marker):
+                if data is not None:
+                    other = exe.with_suffix(".new")
+                    other.write_bytes(data)
+                    other.replace(exe)  # also checks that mmap has closed
+                self.assertEqual(bool(run(cfg, [RTX3090])), data == marker)
+            with mock.patch.object(F.mmap, "mmap", side_effect=OSError):
+                exe.write_bytes(marker + b"!")
+                self.assertEqual(run(cfg, [RTX3090]), {})
+
+    def test_ambiguous_or_disabled_masks_never_select_a_card(self):
+        for mask in ("-1", "", " ", "GPU-uuid", "MIG-uuid", "0,1", "99"):
+            self.assertIsNone(F.rtx30_exact_card(cards=[RTX3090], env={"CUDA_VISIBLE_DEVICES": mask}))
+        cards = [RTX3060, RTX3090]
+        env = {"CUDA_VISIBLE_DEVICES": " 1 "}
+        self.assertIsNone(F.rtx30_exact_card(cards=cards, env=env))
+        env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
+        self.assertEqual(F.rtx30_exact_card(cards=cards, env=env)["index"], 1)
+        self.assertIsNone(F.rtx30_exact_card({"gpu": 1}, cards=cards, env=dict(env, CUDA_VISIBLE_DEVICES="0")))
+
+    def test_standalone_tundra_binary_probe_without_strata_component(self):
+        import tempfile
+        from strata_control import brand_names as brand
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe_yes = root / "tundra"
+            exe_yes.write_bytes(b"\x7fELF...STRATA_RTX30_Q4_EXACT...end")
+            exe_no = root / "tundra-old"
+            exe_no.write_bytes(b"\x7fELF...older-binary-without-marker")
+
+            fresh = {
+                "exe": str(exe_yes), "arch": "qwen4exp_q4_lite", "model_name": "qwen4", "backend": "cuda",
+                "args": ["--pack", "/p", "--native", "/m/trunk40.gguf", "--ple-gguf", "/m/ple.gguf"],
+            }
+            legacy = {
+                "exe": str(exe_yes), "model_name": "qwen4", "backend": "cuda",
+                "args": ["--pack", "/p", "--native", "/m/trunk40.gguf", "--ple-gguf", "/m/ple.gguf"],
+            }
+            for cfg in (fresh, legacy):
+                self.assertTrue(K.is_qwen4(cfg))
+                env = run(cfg, [RTX3090], version=None)
+                self.assertEqual(env, {"STRATA_RTX30_Q4_EXACT": "1"})
+                exported = brand.export_env(env)
+                self.assertEqual(exported.get("TUNDRA_RTX30_Q4_EXACT"), "1")
+                self.assertEqual(exported.get("STRATA_RTX30_Q4_EXACT"), "1")
+
+            old_cfg = dict(fresh, exe=str(exe_no))
+            self.assertEqual(run(old_cfg, [RTX3090], version=None), {})
+            self.assertEqual(run(fresh, [RTX3060], version=None), {})
+            self.assertEqual(run(fresh, [RTX3090], {"TUNDRA_RTX30_Q4_EXACT": "0"}, version=None),
+                             {"TUNDRA_RTX30_Q4_EXACT": "0"})
+            self.assertEqual(run(fresh, [RTX3090], {"TUNDRA_RTX30_Q4": "0"}, version=None),
+                             {"TUNDRA_RTX30_Q4": "0"})
+
+    def test_cuda_visible_devices_single_card_on_multi_gpu_rig(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "tundra"
+            exe.write_bytes(b"\x7fELF...STRATA_RTX30_Q4_EXACT...")
+            cfg = {
+                "exe": str(exe), "arch": "qwen4exp_q4_lite", "model_name": "qwen4", "backend": "cuda",
+                "args": ["--pack", "/p", "--native", "/m/trunk40.gguf", "--ple-gguf", "/m/ple.gguf"],
+            }
+            env = run(cfg, [RTX3090, RTX3090, RTX3090, RTX3090], {"CUDA_VISIBLE_DEVICES": "0"}, version=None)
+            self.assertEqual(env.get("STRATA_RTX30_Q4_EXACT"), "1")
+            env_split = run(cfg, [RTX3090, RTX3090], {"CUDA_VISIBLE_DEVICES": "0,1"}, version=None)
+            self.assertNotIn("STRATA_RTX30_Q4_EXACT", env_split)
+            env_other = run(cfg, [RTX4090, RTX3090], {"CUDA_VISIBLE_DEVICES": "0"}, version=None)
+            self.assertNotIn("STRATA_RTX30_Q4_EXACT", env_other)
+
+
 if __name__ == "__main__":
     unittest.main()

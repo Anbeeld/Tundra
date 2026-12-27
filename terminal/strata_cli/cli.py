@@ -960,17 +960,90 @@ def _move_saved_q4lite(path: Path, cfg: dict, notes) -> dict:
     return qwen4_kind.move_before_start(path, cfg, say=say)
 
 
+def _glimmer_exe_name(exe) -> str:
+    return str(exe).replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+
+
 def _glimmer_runner(cfg: dict) -> dict:
     """Resolve the packed Glimmer protocol within the selected build or archive."""
     exe = Path(cfg["exe"])
-    if exe.name != "tundra-glimmer" or "--model-dir" not in cfg["args"]:
+    if _glimmer_exe_name(exe) != "tundra-glimmer" or "--model-dir" not in cfg["args"]:
         return cfg
     root = (Path(cfg.get("cwd") or ".") / exe).absolute().parent
     for directory in (root, root / "glimmer/sm86"):
-        runner = directory / "tundra-glimmer-sm86"
+        runner = directory / ("tundra-glimmer-sm86" + exe.suffix.lower())
         if runner.is_file():
             return {**cfg, "exe": str(runner)}
     raise ProfileError("Glimmer --model-dir needs tundra-glimmer-sm86 in this build", 2)
+
+
+_GLIMMER_SM86_SWITCHES = frozenset({"--no-draft", "--gpu-embed"})
+_GLIMMER_SM86_VALUE_FLAGS = frozenset({
+    "--model-dir", "--gguf", "--draft-gguf", "--capacity", "--max-context",
+    "--vision-device", "--cvec", "--cvec-scale", "--cvec-layers",
+    "--kv-type", "--vram-budget", "--gpus",
+})
+_GLIMMER_VRAM_BUDGET_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?[GM]")
+_GLIMMER_CVEC_LAYERS_RE = re.compile(r"[0-9]{1,2}:[0-9]{1,2}")
+
+
+def _validate_glimmer_sm86_args(words: list[str]) -> None:
+    """Validate and normalize the argv forwarded to glimmer_serve.py / tundra-glimmer-sm86."""
+    seen = set()
+    i = 0
+    while i < len(words):
+        flag = words[i]
+        key = "--capacity" if flag == "--max-context" else flag
+        if key in seen:
+            raise ProfileError(f"Duplicate Glimmer SM86 option: {flag}", 2)
+        seen.add(key)
+        if flag in _GLIMMER_SM86_SWITCHES:
+            i += 1
+            continue
+        if flag not in _GLIMMER_SM86_VALUE_FLAGS or i + 1 >= len(words):
+            raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
+        val = words[i + 1]
+        if not val.strip() or "\0" in val or (flag != "--cvec-scale" and val.startswith("-")):
+            raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
+        if flag in ("--gguf", "--draft-gguf") and Path(val).suffix != ".gguf":
+            raise ProfileError(f"{flag} needs a .gguf file", 2)
+        if flag == "--kv-type" and val not in ("q4", "int8", "auto"):
+            raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
+        if flag == "--gpus" and val not in ("1", "2", "4"):
+            raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
+        if flag == "--vision-device" and val not in ("auto", "gpu", "cpu"):
+            raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
+        if flag in ("--capacity", "--max-context"):
+            if not re.fullmatch(r"[0-9]{1,6}", val) or not 32 <= int(val) <= 262144:
+                raise ProfileError(f"{flag} must be in 32..262144", 2)
+        elif flag == "--vram-budget":
+            if not _GLIMMER_VRAM_BUDGET_RE.fullmatch(val) or not 0 < float(val[:-1]) * (1024 if val[-1] == "G" else 1) < 2**31:
+                raise ProfileError("--vram-budget needs a positive size such as 12G or 12288M", 2)
+        elif flag == "--cvec-scale":
+            try:
+                scale = float(val)
+                if not math.isfinite(scale) or abs(scale) > 3.4028234663852886e38 or 0 < abs(scale) <= 2**-150:
+                    raise ValueError
+            except ValueError as exc:
+                raise ProfileError("--cvec-scale must fit a finite float", 2) from exc
+            # argparse treats negative exponents as options, not as values.
+            if val.startswith("-") and not re.fullmatch(r"-(?:[0-9]+|[0-9]*\.[0-9]+)", val):
+                words[i:i + 2] = [f"{flag}={val}"]
+                i += 1
+                continue
+        elif flag == "--cvec-layers":
+            if not _GLIMMER_CVEC_LAYERS_RE.fullmatch(val):
+                raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
+            first, last = (int(part) for part in val.split(":", 1))
+            # The modular adapter maps a zero start to the first native direction.
+            if not max(1, first) <= last <= 51:
+                raise ProfileError("--cvec-layers needs a nonempty range within layers 1..51", 2)
+            words[i + 1] = f"{max(1, first)}:{last}"
+        i += 2
+    if "--model-dir" not in seen:
+        raise ProfileError("Glimmer SM86 requires --model-dir", 2)
+    if seen.intersection(("--cvec-layers", "--cvec-scale")) and "--cvec" not in seen:
+        raise ProfileError("Glimmer SM86 control vector options require --cvec", 2)
 
 
 def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict, list[str]]:
@@ -1029,7 +1102,7 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
             "engine_exe": cfg["exe"], "engine_argv": _redact_argv(engine_argv),
             "notes": [line for line in (moved_notes.getvalue() + notes.getvalue()).splitlines() if line]}
     # The SM86 Glimmer runner speaks ATEM. Only its dedicated frontend can drive it.
-    if Path(cfg["exe"]).name == "tundra-glimmer-sm86" and getattr(cli, "engine", "strata") == "strata":
+    if _glimmer_exe_name(cfg["exe"]) == "tundra-glimmer-sm86" and getattr(cli, "engine", "strata") == "strata":
         if effective_cfg.get(modular_env.MARK, {}).get("disable") or getattr(cli, "output", None) == "jsonl":
             raise ProfileError("Glimmer SM86 does not support capability switches or lifecycle events", 2)
         if host != "127.0.0.1" or (raw_key and not explicit_no_key(raw_key)) or values["offline"] or ready_path:
@@ -1040,10 +1113,7 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
         if not frontend.exists():
             frontend = frontend.parent / "engine/src/glimmer/sm86/glimmer_serve.py"
         words = list(engine_argv)
-        allowed = {"--model-dir", "--gguf", "--draft-gguf", "--capacity", "--vision-device",
-                   "--cvec", "--cvec-scale", "--cvec-layers"}
-        if len(words) % 2 or any(w not in allowed for w in words[::2]):
-            raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
+        _validate_glimmer_sm86_args(words)
         server_args = [str(frontend), "serve", "--runner", cfg["exe"], *words,
                        "--host", host, "--port", str(values["port"])]
         plan["server_argv"] = server_args
@@ -1163,7 +1233,7 @@ def _serve(a: argparse.Namespace) -> int:
         raise
     if a.plan:
         return _success({"plan": plan}, machine=a.output == "json")
-    if Path(plan["engine_exe"]).name == "tundra-glimmer-sm86" and a.engine == "strata":
+    if _glimmer_exe_name(plan["engine_exe"]) == "tundra-glimmer-sm86" and a.engine == "strata":
         from serve import modular_env
         return subprocess.call([sys.executable, *args], env=modular_env.scrub(os.environ.copy()))
     # (#7418) `serve` starts the server in this process, not through the runtime start that points a run config's paths at the current Control / engine folder

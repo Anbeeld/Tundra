@@ -967,11 +967,19 @@ def is_qwen4_model(model_name: str | None = None, family: str | None = None, *,
         if str(cfg.get("arch") or "").strip().lower() == "qwen4exp_q4_lite":
             return True
         exe_ref = str(cfg.get("exe") or "").replace("\\", "/").lower()
-        if exe_ref == "component:strata-q4-lite" or exe_ref.startswith("component:strata-q4-lite/") or exe_ref.rsplit("/", 1)[-1].startswith("strata-q4-lite"):
+        exe_base = exe_ref.rsplit("/", 1)[-1]
+        if (exe_ref == "component:strata-q4-lite"
+                or exe_ref.startswith("component:strata-q4-lite/")
+                or exe_base.startswith(("strata-q4-lite", "strata-qwen4", "tundra-q4-lite", "tundra-qwen4"))):
             return True
         if cfg.get("model_name") and _QWEN4_MODEL_RE.search(str(cfg["model_name"]).strip()):
             return True
     items = [str(a) for a in (args if args is not None else ((cfg or {}).get("args") or []))]
+    if isinstance(cfg, dict) and not cfg.get("arch"):
+        cfg_name = str(cfg.get("model_name") or model_name or "").strip().lower()
+        if cfg_name in ("qwen4", "ud") and "--native" in items and "--ple-gguf" in items:
+            return True
+    cwd = cfg.get("cwd") if isinstance(cfg, dict) else None
     for flag in ("--model", "--native"):
         val = _flag_value(items, flag)
         if not val:
@@ -980,10 +988,26 @@ def is_qwen4_model(model_name: str | None = None, family: str | None = None, *,
         if base.lower().startswith("qwen4-35b-a3b-") or base.lower().startswith("trunk40"):
             return True
         if flag == "--native":
-            facts = gguf_facts(val)
+            facts = gguf_facts(Path(cwd) / val if cwd else val)
             if facts and facts.get("arch") == TARGET_ARCH and facts.get("hidden") == 2048 and facts.get("layers") in (40, 41):
                 return True
     return False
+
+
+def _is_qwen4_named_pack(model_name: str | None = None, family: str | None = None, *,
+                         args: list[Any] | None = None, cfg: dict[str, Any] | None = None,
+                         pack: str | Path | None = None) -> bool:
+    """Whether a run config's own DFlash2 pack targets Qwen4-35B-A3B rather than Flash-Next."""
+    name = str(model_name or (cfg or {}).get("model_name") or "").strip().lower()
+    if pack is None or name in ("flash", "coder") or name.startswith("qwen3.8-flash-next"):
+        return False
+    if is_qwen4_model(model_name, family, args=args, cfg=cfg):
+        return True
+    declared = custom_family(cfg)
+    if declared:
+        return declared.lower() in ("qwen4", "qwen4-35b-a3b", "qwen4exp_q4_lite", "q4_lite")
+    target = _pack_target(Path(pack))
+    return bool(target and all(target.get(k) == QWEN4_PACK_TARGET[k] for k in ("hidden", "taps")))
 
 
 def qwen4_sm_number(archs: Any) -> int | None:
@@ -1357,7 +1381,7 @@ def custom_pack_ok(path: str | Path | None) -> bool:
         marker = p.with_name(p.name + ".ok")
         try:
             known = json.loads(marker.read_text(encoding="utf-8"))
-            if known.get("size") == stat.st_size and known.get("mtime_ns") == stat.st_mtime_ns and known.get("sha256"):
+            if isinstance(known, dict) and known.get("size") == stat.st_size and known.get("mtime_ns") == stat.st_mtime_ns and known.get("sha256"):
                 return True
         except (OSError, ValueError):
             pass
@@ -2589,6 +2613,14 @@ def apply(cfg: dict[str, Any], *, klass: str = "other", data_dir: str | Path | N
     pinned_pack = _flag_value(mine, "--draft-model")     # the person's own drafter file, in either place: the config's keys or --draft-model in user_args
     name = cfg.get("model_name")
     named_pack = custom_pack(cfg) or (Path(pinned_pack) if pinned_pack else None)     # a named pack is the person's assertion: the family gate does not apply
+    if named_pack is not None and not named_pack.is_absolute():
+        # Probe the same file as the engine, including a copied Windows release profile.
+        if os.name != "nt" and name in ("qwen4", "ud") and "\\" in str(named_pack):
+            portable = Path(str(named_pack).replace("\\", "/"))
+            if portable.parts[:2] == ("models", name) and ".." not in portable.parts:
+                named_pack = portable
+        if cfg.get("cwd"):
+            named_pack = Path(cfg["cwd"]).absolute() / named_pack
     fit = ""
     if not supported_model(name, family, pack=named_pack):
         # the name is not one setup writes: what the FILE is decides (a renamed Flash-Next file, a hand-written config, a feed model under its own name); Coder, NVFP4 and Swift stay out by name
@@ -2700,14 +2732,20 @@ def apply(cfg: dict[str, Any], *, klass: str = "other", data_dir: str | Path | N
         decision.vocab = vocab_line
         flags = list(engine_flags(pack, vocab, form, tap=tap, engine=engine))
         kept_conf = _flag_value(mine, "--draft-conf")
-        tuned_conf = tuned_conf_for(backend, name) if Path(pack) == tuned_path(data_dir, tuned_variant(backend, name)) and not fallback_tuned else None     # Metal: the conf the tuned pack was measured with; CUDA / HIP: None, the backend's own conf stays
         held = slots_of(base, vram_mib)
-        tuned_here = Path(pack) == tuned_path(data_dir, tuned_variant(backend, name)) and not fallback_tuned
-        card_conf = big_blackwell_conf_for(backend, name, archs, vram_mib, held) if tuned_here else None      # large-VRAM Blackwell, IQ3_S, tuned pack: the measured 0.55; Strix keeps 0.35 and only widens the window
-        flags[flags.index("--draft-conf") + 1] = kept_conf if kept_conf is not None else f"{tuned_conf if tuned_conf is not None else card_conf if card_conf is not None else conf_for(backend, held):g}"
+        if named_pack is not None and _is_qwen4_named_pack(name, family, args=base, cfg=cfg, pack=named_pack):
+            conf_val = qwen4_conf_for(backend, archs, vram_mib, held)
+            win_val = qwen4_window_for(backend, archs, vram_mib, held)
+            flags[flags.index("--draft-conf") + 1] = kept_conf if kept_conf is not None else f"{conf_val:g}"
+        else:
+            tuned_here = data_dir is not None and Path(pack) == tuned_path(data_dir, tuned_variant(backend, name)) and not fallback_tuned
+            tuned_conf = tuned_conf_for(backend, name) if tuned_here else None     # Metal: the conf the tuned pack was measured with; CUDA / HIP: None, the backend's own conf stays
+            card_conf = big_blackwell_conf_for(backend, name, archs, vram_mib, held) if tuned_here else None      # large-VRAM Blackwell, IQ3_S, tuned pack: the measured 0.55; Strix keeps 0.35 and only widens the window
+            flags[flags.index("--draft-conf") + 1] = kept_conf if kept_conf is not None else f"{tuned_conf if tuned_conf is not None else card_conf if card_conf is not None else conf_for(backend, held):g}"
+            win_val = window_for(backend, archs, vram_mib, held)
         kept_spec = _flag_value(mine, "--spec")
         if kept_spec is None:
-            flags[flags.index("--spec") + 1] = str(window_for(backend, archs, vram_mib, held))
+            flags[flags.index("--spec") + 1] = str(win_val)
             base = _without_flag(base, "--spec")              # the DFlash2 window; the person's own --spec stays
         elif _flag_value(base, "--spec") == kept_spec:
             i = flags.index("--spec")

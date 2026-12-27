@@ -385,6 +385,15 @@ def memory_args(args: list[str], cfg: dict, mine: list[str], *, environ=None, ex
     model = next((str(args[i + 1]) for i, a in enumerate(args[:-1]) if a == "--model"), "")
     reserve_mib = person_vram_reserve_mib(cfg, mine)
     if not _is_ncx_model(model):
+        if _base(exe or cfg.get("exe")).removesuffix(".exe") == "strata-nemochonk-sm86":
+            # prepare.py supplies a default in GiB. This runner does not accept MiB.
+            if "--vram-reserve-mib" in args:
+                reserve_mib = person_vram_reserve_mib(cfg, args)
+            args = _drop(args, "--vram-reserve-mib")
+            if reserve_mib and "--vram-reserve-gb" not in mine:
+                args = _drop(args, "--vram-reserve-gb")
+            if _flag_value(mine, "--overlap") == "0" and "--split-early-cpu" not in mine:
+                args = [a for a in args if a != "--split-early-cpu"]
         if str(cfg.get("backend") or "").lower() != "metal" and reserve_mib and "--vram-reserve-gb" not in args:
             return [*args, ENGINE_FLAGS_GGUF_RESERVE, f"{reserve_mib / 1024.0:g}"]
         return args

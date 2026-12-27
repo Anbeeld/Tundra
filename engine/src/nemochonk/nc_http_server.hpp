@@ -657,7 +657,7 @@ inline int run_openai_http_server(NcEngine& eng,
                                   const TekkenTokenizer& tok,
                                   const NcEngineOpts& opts,
                                   const NcHttpServerConfig& scfg,
-                                  const NcSampleFn& sample_fn) {
+                                  [[maybe_unused]] const NcSampleFn& sample_fn) {
     using namespace http_detail;
 #ifdef _WIN32
     WSADATA wsa{};
