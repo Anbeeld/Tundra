@@ -411,7 +411,7 @@ int main(int argc, char** argv) {
     int64_t image_max_pixels = 4194304;
     bool load_only = false, dump = false, save_logits = false, all_logits = false, no_engram = false, no_index = false, prof = false, prof2 = false;
     int gen = 0, max_ctx = 0, chunk = 0 /* 0: auto from the card */, index_topk = 2048;
-    bool serve = false, session_reuse = false;
+    bool serve = false, session_reuse = true;
 #ifdef STRATA_HY4_DISTRIBUTED
     bool mpi_experts = false;
 #endif
@@ -510,6 +510,8 @@ int main(int argc, char** argv) {
         else if (a == "--spec-exact") scfg.exact = atoi(nxt().c_str()) != 0;
         else if (a == "--parity-m") parity_list = nxt();
         else if (a == "--session-reuse") session_reuse = atoi(nxt().c_str()) != 0;
+        else if (a == "--prompt-cache") session_reuse = atoi(nxt().c_str()) != 0;
+        else if (a == "--no-prompt-cache") session_reuse = false;
         else if (a == "--conversation-cache-dir") cc_dir = nxt();
         else if (a == "--conversation-cache-gib") cc_gib = atof(nxt().c_str());
         else if (a == "--conversation-cache-min-tokens") cc_min = atoi(nxt().c_str());
@@ -657,7 +659,7 @@ int main(int argc, char** argv) {
         so.spec = scfg;
         so.model = model;
         so.engram = engram;
-        so.max_ctx = max_ctx > 0 ? max_ctx : 32768;
+        so.max_ctx = max_ctx > 0 ? max_ctx : 262144;
         so.chunk = chunk;  // 0 = auto: plan_memory picks it from the card (max(chunk, 1) made the serve chunk 1 after the CUDA lane's chunk = 0 default)
         so.index_topk = index_topk;
         so.no_index = no_index;

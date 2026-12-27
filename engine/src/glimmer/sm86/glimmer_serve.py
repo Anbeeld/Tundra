@@ -64,11 +64,15 @@ class Runner:
         self.format = ChatFormat(args.model_dir)
         self.vision = None
         cmd = [str(args.runner.resolve()), str(args.model_dir), "--serve-stdio",
-               "--gpus", str(args.gpus), "--capacity", str(args.capacity)]
+               "--gpus", str(args.gpus)]
+        if args.capacity is not None:
+            cmd.extend(["--capacity", str(args.capacity)])
         if getattr(args, "gpu_embed", False):
             cmd.append("--gpu-embed")
         if getattr(args, "no_draft", False):
             cmd.append("--no-draft")
+        if getattr(args, "no_prompt_cache", False):
+            cmd.append("--no-prompt-cache")
         for flag in ("cvec", "cvec_scale", "cvec_layers", "gguf", "draft_gguf", "kv_type", "vram_budget"):
             value = getattr(args, flag, None)
             if value is not None:
@@ -76,8 +80,13 @@ class Runner:
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, bufsize=1)
         try:
-            if not self.read().get("ready"):
+            ready = self.read()
+            if not ready.get("ready"):
                 raise RuntimeError("runner failed to initialize")
+            if isinstance(ready.get("capacity"), int) and ready["capacity"] > 0:
+                self.args.capacity = ready["capacity"]
+            elif self.args.capacity is None:
+                raise RuntimeError("runner did not report its capacity")
         except BaseException:
             self.close()
             raise
@@ -142,8 +151,9 @@ class Runner:
                                  not -(2**63) <= params["seed"] < 2**64):
             fail("seed must be a 64-bit integer")
         feedback = bool(policy.stops)
+        reuse = not self.args.no_prompt_cache and bool(request.get("cache_prompt", request.get("prefix_cache", True)))
         params.update(ids=ids, max_tokens=limit, stream=stream or feedback,
-                      feedback=feedback, reuse=request.get("prefix_cache", True))
+                      feedback=feedback, reuse=reuse)
         meta = dict(id="chatcmpl-" + uuid.uuid4().hex, created=int(time.time()), model=MODEL)
 
         def chunk(delta, finish=None):
@@ -327,7 +337,11 @@ def main():
     parser.add_argument("--runner", type=Path, default=default_runner())
     parser.add_argument("--gpus", type=int, choices=(1, 2, 4), default=1)
     parser.add_argument("--vision-device", choices=("auto", "gpu", "cpu"), default="auto")
-    parser.add_argument("--capacity", "--max-context", "--max-ctx", type=int, default=12288)
+    parser.add_argument("--capacity", "--max-context", "--max-ctx", type=int,
+                        help="Fixed capacity. By default the runner targets 262144 and can step down to fit")
+    parser.add_argument("--no-prompt-cache", action="store_true",
+                        help="Disable KV prefix cache reuse between turns")
+    parser.add_argument("--prompt-cache", choices=(0, 1), type=int, default=1)
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--reasoning-effort", choices=EFFORTS, default="low")
     parser.add_argument("--cvec", type=Path)
@@ -337,6 +351,7 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18000)
     args = parser.parse_args()
+    args.no_prompt_cache = args.no_prompt_cache or not args.prompt_cache
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     runner = Runner(args)
     try:

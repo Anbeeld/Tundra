@@ -8,7 +8,7 @@
 //   stdout, per request:     [RESUME n]  PP <read> <total> <ms> <tok/s> (per prefill chunk)  T <id> (per token)  DONE <generated> <prompt_tokens> <prompt_ms> <decode_ms> <finish>
 //   stdin, any time:         STOP (end the running request at the next token / chunk boundary: DONE ... cancel)   QUIT (or EOF: free the GPU and exit)
 //
-// Only protocol lines go to stdout; everything else goes to stderr. v1 keeps no session between requests (each GEN reads its whole prompt) unless --session-reuse 1: then a
+// Only protocol lines go to stdout; everything else goes to stderr. Unless --session-reuse 0 or cache_prompt=0 is requested, a
 // prompt that extends the tokens whose KV is resident exactly (no rollback) reads only the rest and says RESUME n. Rollback to a shorter common prefix is not attempted (the SWA ring
 // and the IndexPool's pooled groups would need the care the design note describes); that case resets and reads everything.
 //
@@ -42,11 +42,11 @@ namespace hy4 {
 
 struct ServeOpts {
     std::string model, engram;
-    int max_ctx = 32768;
+    int max_ctx = 262144;
     int chunk = 512;
     int index_topk = 2048;
     bool no_index = false, no_engram = false;
-    bool session_reuse = false;
+    bool session_reuse = true;
     std::string cc_dir;      // --conversation-cache-dir: SSD conversation cache (hy4_convcache.h); empty = off
     double cc_gib = 40.0;    // --conversation-cache-gib
     int cc_min = 1024;       // --conversation-cache-min-tokens
@@ -133,6 +133,7 @@ struct GenReq {
     SampleOpts s;
     std::vector<int32_t> ids;
     bool prefill_only = false;
+    bool cache_prompt = true;
     std::vector<std::string> images;  // HY4-VISION: image=<path> keys (percent-decoded), one per picture in prompt order (protocol 1.6b)
 };
 
@@ -179,6 +180,7 @@ inline bool parse_gen(const std::string& line, GenReq& r, std::string& err) {
         else if (key == "penalty_last_n") r.s.last_n = (int)d;
         else if (key == "seed") r.s.seed = (uint64_t)strtoull(val.c_str(), nullptr, 10);
         else if (key == "prefill") r.prefill_only = d != 0;
+        else if (key == "cache_prompt") r.cache_prompt = d != 0;
         else if (key == "image") r.images.push_back(pct_decode(val));  // HY4-VISION
         else if (key == "pcie_frac" || key == "spec_min_p" || key == "prefill_pipe") continue;  // tuning keys of the Strata engine: not ours
         else {
@@ -392,12 +394,11 @@ inline int hy4_serve_main(const ServeOpts& o) {
         else fprintf(stderr, "[vision] disabled: %s\n", verr.c_str());
     }
     ConvCache cc;
-    if (!o.cc_dir.empty() && !cc.init(r, o.cc_dir, o.cc_gib, o.cc_min, o.model)) fprintf(stderr, "[convcache] off: cannot use %s\n", o.cc_dir.c_str());
-    const bool reuse = o.session_reuse || cc.on;
+    if (o.session_reuse && !o.cc_dir.empty() && !cc.init(r, o.cc_dir, o.cc_gib, o.cc_min, o.model)) fprintf(stderr, "[convcache] off: cannot use %s\n", o.cc_dir.c_str());
     bool dirty = false;
     proto("INFO engine=hy4-serve-0 arch=hy4flash backend=hip format=%s model=%s layers=%d vocab=%d chunk=%d session_reuse=%d drafter=%s images=%d vision_mode=%s conversation_cache=%d",
           g.is_gguf ? "gguf" : "strata", base.c_str(), r.c.n_layers, V, r.Tc,
-          reuse ? 1 : 0, use_spec ? df.drafter_name() : "none", images_ok ? 1 : 0,
+          o.session_reuse ? 1 : 0, use_spec ? df.drafter_name() : "none", images_ok ? 1 : 0,
           VisionEncoder::should_use_cpu(o.vision_mode) ? "cpu" : "gpu", cc.on ? cc.parked() : -1);
     proto("READY %d stop", max_ctx);
 
@@ -485,6 +486,7 @@ inline int hy4_serve_main(const ServeOpts& o) {
         // KV reuse: pure extension, resident rewind (live or prompt-end ring copy), or parked SSD sequence
         int start = 0;
         bool from_ck = false;
+        const bool reuse = o.session_reuse && q.cache_prompt;
         if (!has_images && reuse && fwd > 0 && (int)tok.size() >= fwd) {
             const int n = ConvCache::common(tok.data(), fwd, q.ids);
             if (n == fwd && fwd < T0) start = fwd;
@@ -499,7 +501,7 @@ inline int hy4_serve_main(const ServeOpts& o) {
             }
         }
         ConvCache::Pick pk;
-        if (cc.on && !has_images) {
+        if (reuse && cc.on && !has_images) {
             pk = cc.best(q.ids);
             if (pk.ent < 0 || pk.start <= start + 256) pk = ConvCache::Pick();
         }
@@ -550,7 +552,7 @@ inline int hy4_serve_main(const ServeOpts& o) {
             const double ms = (now_s() - t0) * 1000.0;
             proto("PP %d %d %.0f %.1f", done, T0, ms, (done - start) / std::max(1e-9, ms / 1000.0));
             fwd = done;
-            if (last && !has_images) cc.checkpoint(r, T0);
+            if (reuse && last && !has_images) cc.checkpoint(r, T0);
             if (!last && in.stop.load()) {
                 cancelled = true;
                 break;

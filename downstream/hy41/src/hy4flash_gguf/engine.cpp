@@ -941,8 +941,9 @@ int run_impl(int argc, char** argv, SessionPort* port) {
     // Keep the latent KV cache across calls to continue the same sequence.
     int reserve = (int) tokens.size() + max_new;
     if (serving) {
-        reserve = 4096;
+        reserve = g.max_context > 0 ? std::min(g.max_context, 262144) : 262144;
         if (const char* v = flag_value(argc, argv, "--context")) reserve = std::max(64, std::atoi(v));
+        else if (const char* v = flag_value(argc, argv, "--max-context")) reserve = std::max(64, std::atoi(v));
     }
     if (const char* e = std::getenv("HY4_FLASH_DIRECT_CONTEXT")) reserve = std::max(reserve, std::atoi(e));
     if (direct && reserve > g.max_context) {
@@ -2085,6 +2086,10 @@ int run_impl(int argc, char** argv, SessionPort* port) {
             !cache_option("--conversation-cache-slots", ss.conversation_cache_slots)) {
             std::fprintf(stderr, "hy4-flash conversation cache budgets require nonnegative integers\n");
             return 2;
+        }
+        ss.prompt_cache = !has_flag(argc, argv, "--no-prompt-cache");
+        if (const char* v = flag_value(argc, argv, "--prompt-cache")) {
+            ss.prompt_cache = std::atoi(v) != 0;
         }
         if (const char* shard = flag_value(argc, argv, "--vision-shard")) {
 #ifdef STRATA_HY4_FLASH_VISION

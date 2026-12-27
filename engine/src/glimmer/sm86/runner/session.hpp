@@ -18,5 +18,6 @@ struct TokenStream {
 using ResidualHook = bool (*)(void*, int, void*, int, void*);
 std::unique_ptr<TokenStream> open_stream(const std::string& model, const std::string& draft,
                                          const std::vector<int>& devices, int attention_ranks,
-                                         const Control& control, void* user, ResidualHook residual);
+                                         const Control& control, void* user, ResidualHook residual,
+                                         int capacity = 262144);
 } // namespace glimmer

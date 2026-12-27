@@ -245,12 +245,13 @@ class OtherFamilies(unittest.TestCase):
         self.assertNotIn("--draft", modular_env.apply(GLIMMER, asked("--specdec", "off"))["args"])
         bare = {**GLIMMER, "args": ["--model", "/m/glimmer.gguf"]}
         self.assertIn("the profile names no drafter file", refused(bare, "--specdec", "dflash2")[0])
-        self.assertEqual(modular_env.apply(GLIMMER, asked("--no-prompt-cache"))["args"], GLIMMER["args"])   # its switch is a key of every request
+        self.assertEqual(modular_env.apply(GLIMMER, asked("--no-prompt-cache"))["args"], GLIMMER["args"] + ["--no-prompt-cache"])
 
     def test_nano(self):
         self.assertEqual(modular_env.apply(NANO, asked("--offload", "ram", "--specdec", "mtp"))["args"], NANO["args"])
         self.assertEqual(pair(modular_env.apply(NANO, asked("--specdec", "off"))["args"], "--mtp"), ["--mtp", "0"])
-        for words in (("--offload", "nvme"), ("--tp", "2"), ("--cvec", "a.gguf"), ("--specdec", "dflash2"), ("--no-prompt-cache",)):
+        self.assertIn("--no-prompt-cache", modular_env.apply(NANO, asked("--no-prompt-cache"))["args"])
+        for words in (("--offload", "nvme"), ("--tp", "2"), ("--cvec", "a.gguf"), ("--specdec", "dflash2")):
             errors = refused(NANO, *words)
             self.assertTrue(errors and "Nano does not take it" in errors[0], (words, errors))
 
@@ -260,8 +261,9 @@ class OtherFamilies(unittest.TestCase):
                          (["--draft", "dspark"], ["--control-bank", at("bank.gguf")], False))
         off = modular_env.apply({**INKLING, "args": INKLING["args"][:-1]}, asked("--offload", "nvme", "--specdec", "off"))
         self.assertEqual((pair(off["args"], "--draft"), "--ssd-experts" in off["args"], off["drafting"]), (["--draft", "off"], True, "off"))
+        self.assertIn("--no-prompt-cache", modular_env.apply(INKLING, asked("--no-prompt-cache"))["args"])
         for words in (("--tp", "2"), ("--cvec", "a.gguf", "--cvec", "b.gguf"),
-                      ("--specdec", "mtp"), ("--no-prompt-cache",), ("--expert-predictor", "net.gguf")):
+                      ("--specdec", "mtp"), ("--expert-predictor", "net.gguf")):
             errors = refused(INKLING, *words)
             self.assertTrue(errors and "Inkling does not take it" in errors[0], (words, errors))
 

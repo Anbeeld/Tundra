@@ -83,7 +83,7 @@ struct CliLaunch {
         for (size_t i = 1; i < plan.args.size(); ++i) {
             const auto& key = plan.args[i];
             if (key == "--serve" && !serve) continue;
-            if (key == "--serve" || key == "--hy41-direct" || key == "--mtp") {
+            if (key == "--serve" || key == "--hy41-direct" || key == "--mtp" || key == "--no-prompt-cache") {
                 args.push_back(key);
                 continue;
             }

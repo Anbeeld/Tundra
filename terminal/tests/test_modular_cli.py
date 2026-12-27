@@ -510,9 +510,8 @@ class FamilyTests(unittest.TestCase):
         self.assertTrue(hybrid[0].startswith("--parallel hybrid: Hy4.1 does not take it: it shares the model by tensor parallel or by expert parallel"), hybrid)
         self.assertTrue(mf.family_errors("dsv41", parse(["--ep", "2"])[0])[0].startswith("--ep 2: DeepSeek V4.1 does not take it"))
         self.assertTrue(mf.family_errors("inkling", parse(["--cvec", "a.gguf", "--cvec", "b.gguf"])[0])[0].startswith("--cvec: Inkling"))
-        self.assertTrue(mf.family_errors("nano", parse(["--no-prompt-cache"])[0])[0].startswith("--no-prompt-cache: Nano"))
-        for family in mf.FAMILIES:                                                # the four switches and nothing else start everywhere
-            self.assertEqual(mf.family_errors(family, parse(["--no-vision", "--no-tools", "--no-thinking", "--max-context", "8192"])[0]), [], family)
+        for family in mf.FAMILIES:                                                # all four switches and 256K start everywhere
+            self.assertEqual(mf.family_errors(family, parse(["--no-vision", "--no-prompt-cache", "--no-tools", "--no-thinking", "--max-context", "262144"])[0]), [], family)
             self.assertTrue(mf.family_errors(family, parse(["--parallel", "hybrid", "--tp", "2", "--ep", "2"])[0]), family)
 
 

@@ -87,6 +87,7 @@ public:
     InklingSession(const RuntimeContext& ctx, ExecutionConfig config, ModelCapabilities caps, bool bank)
         : NativeSession(ctx, std::move(config), caps, bank) {
         ink2::BackendOpts opts;
+        if (cfg.max_context > 0) opts.max_ctx = cfg.max_context;
         opts.gpu_ids = cfg.device_ids;
         opts.gpus = int(opts.gpu_ids.size());
         opts.gpu_index = opts.gpu_ids.front();

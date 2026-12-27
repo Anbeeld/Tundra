@@ -267,11 +267,11 @@ FAMILY_SUPPORT = {
         multi_gpu="it is a dense model; two cards are a layer split set in the profile (--gpus 2)",
         notes={"offload": "a dense model has no experts to move"}),
     "nano": FamilySupport(
-        "Nano", cvec=1, offload=("vram", "ram"), specdec=("auto", "mtp", "off"), prompt_cache_switch=False, context=("--ctx",),
+        "Nano", cvec=1, offload=("vram", "ram"), specdec=("auto", "mtp", "off"), context=("--ctx",),
         multi_gpu="it serves on one or two cards set in the profile (--gpus 2)",
         notes={"offload": "the experts the card cannot hold stay in RAM; there is no NVMe tier"}),
     "inkling": FamilySupport(
-        "Inkling", offload=OFFLOAD_TIERS, specdec=("auto", "dspark", "off"), cvec=1, prompt_cache_switch=False, context=("--max-context", "--ctx"),
+        "Inkling", offload=OFFLOAD_TIERS, specdec=("auto", "dspark", "off"), cvec=1, context=("--max-context", "--ctx"),
         multi_gpu='more cards are a layer split set in the profile ("gpu": [0, 1])'),
     "dsv41": FamilySupport(
         "DeepSeek V4.1", tp=(1, 2, 4), offload=OFFLOAD_TIERS, specdec=("auto", "dspark", "dfly", "off"),
@@ -493,6 +493,12 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
         flag, eq, inline = word.partition("=") if word.startswith("--") else (word, "", "")
         if word in _SWITCHES:
             switches.add(_SWITCHES[word])
+            continue
+        # Only zero is portable. Positive counts remain native Qwen options.
+        if flag == "--prompt-cache" and (inline if eq else (words[i] if i < len(words) else None)) == "0":
+            switches.add("prompt_cache")
+            if not eq:
+                i += 1
             continue
         if flag != "--parallel" and flag not in _VALUE_FLAGS:
             rest.append(word)

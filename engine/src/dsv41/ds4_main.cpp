@@ -482,6 +482,7 @@ struct Req {
     // (-1: the whole context, which the engine caps at its window; 0: none)
     int pen_n = 0;
     float pen_repeat = 1.0f, pen_freq = 0.0f, pen_present = 0.0f;
+    bool cache_prompt = true;
     std::string file;   // GENI: the pictures
     std::vector<int> ids;
 };
@@ -629,12 +630,14 @@ bool parse_gen(const std::string& line, Req& r, bool geni) {
         else if (k == "penalty_repeat") r.pen_repeat = std::strtof(v.c_str(), nullptr);
         else if (k == "penalty_freq") r.pen_freq = std::strtof(v.c_str(), nullptr);
         else if (k == "penalty_present") r.pen_present = std::strtof(v.c_str(), nullptr);
+        else if (k == "cache_prompt") r.cache_prompt = std::atoi(v.c_str()) != 0;
         else if (k == "rid") r.rid = std::atoll(v.c_str());
     }
     return !r.ids.empty() && (!geni || !r.file.empty());
 }
 
-int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float conf_min, const std::string& pack) {
+int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float conf_min, const std::string& pack,
+          bool prompt_cache = true) {
     std::vector<int> eos = parse_ids(eos_list);
     for (const std::string& l : m.info_lines()) std::printf("%s\n", l.c_str());
     if (m.seq_count() > 1)   // (--parallel: n conversations at once, GEN rid=<id>)
@@ -684,8 +687,9 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
     const auto env_num = [](const char* k, double d) { const char* v = std::getenv(k); return v ? std::atof(v) : d; };
     const bool slot_keep =
         std::getenv("STRATA_DS4_SLOT_KEEP") != nullptr && std::atoi(std::getenv("STRATA_DS4_SLOT_KEEP")) != 0;
-    const bool reuse = std::getenv("STRATA_DS4_REUSE") == nullptr || std::atoi(std::getenv("STRATA_DS4_REUSE")) != 0;
-    int slot_max = slot_keep ? std::max(0, (int) env_num("STRATA_DS4_SLOT_CAP", 4)) : 0;
+    const bool reuse = prompt_cache &&
+        (std::getenv("STRATA_DS4_REUSE") == nullptr || std::atoi(std::getenv("STRATA_DS4_REUSE")) != 0);
+    int slot_max = reuse && slot_keep ? std::max(0, (int) env_num("STRATA_DS4_SLOT_CAP", 4)) : 0;
     const size_t slot_min = (size_t) std::max(1.0, env_num("STRATA_DS4_SLOT_MIN", 1024));
     const double slot_days = env_num("STRATA_DS4_SLOT_DAYS", 7);
     const uint64_t slot_budget = (uint64_t) (env_num("STRATA_DS4_SLOT_GB", 16) * 1073741824.0);
@@ -1163,7 +1167,8 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
                 return false;
             }
         }
-        if (!reuse) {   // (STRATA_DS4_REUSE=0, for A/Bs and tests: every request is a fresh read of its whole prompt)
+        const bool use_cache = reuse && r.cache_prompt;
+        if (!use_cache) {
             m.reset();
             held.clear();
         }
@@ -1186,7 +1191,10 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
         // the conversation continues, reused in place - a conversation has to be in the model first: a fresh engine
         // (the start of a run, so every restart) holds 0 tokens, and every prompt "continues" that to token 0; taken
         // as a continuation, the take below would never run for the folder's conversations, the case they are for
-        if ((n_state > 0 || slot_max <= 0) && c == n_state && n_state < r.ids.size()) {   // (slots off: as before)
+        if (!use_cache) {
+            // A cleared live session must not fall through to prefix_find / slot_take.
+            continued = true;
+        } else if ((n_state > 0 || slot_max <= 0) && c == n_state && n_state < r.ids.size()) {
             from = n_state;
             continued = true;
         }
@@ -1280,7 +1288,7 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
         int64_t& tail_at = P.tail_at;
         tail_at = -1;
         P.ms_main = P.ms_tail = 0.0;
-        if (m.marks_cap() > 0) {
+        if (use_cache && m.marks_cap() > 0) {
             std::vector<int64_t> asked = r.marks;
             if (r.tail > (long long) from && r.tail < (long long) total - 1) {
                 const bool was = tail_cost.costly();
@@ -1952,8 +1960,10 @@ int serve(strata::ds4::Model& m, const std::string& eos_list, bool spec, float c
                 size_t c = 0;
                 while (c < st.size() && c < r.ids.size() && st[c] == r.ids[c]) ++c;
                 int64_t u = 0;
-                if (!st.empty() && c == st.size() && st.size() < r.ids.size()) u = (int64_t) st.size();
-                else if (c > 0) u = std::max<int64_t>(0, m.restorable((int64_t) std::min(c, r.ids.size() - 1)));
+                if (reuse && r.cache_prompt) {
+                    if (!st.empty() && c == st.size() && st.size() < r.ids.size()) u = (int64_t) st.size();
+                    else if (c > 0) u = std::max<int64_t>(0, m.restorable((int64_t) std::min(c, r.ids.size() - 1)));
+                }
                 const bool better = best < 0 || u > best_u ||
                                     (u == best_u && (st.empty() != m.seq_tokens(best).empty()
                                                          ? st.empty()
@@ -2629,6 +2639,7 @@ int main(int argc, char** argv) {
     unsigned long long cli_seed = 1;
     bool serve_mode = false, multi_check = false, vision_resident = false, vision_lazy_asked = false;   // (--vision-lazy: the default now, still accepted)
     bool pack_info_mode = false;
+    bool prompt_cache = true;
     std::string images, enc_rgb, enc_out;
     std::string score_ids, score_out, prof_ids, spec_ids;
     int enc_w = 0, enc_h = 0;
@@ -2671,6 +2682,8 @@ int main(int argc, char** argv) {
             o.ssd_policy = v == "lfu" ? 1 : v == "lfulru" ? 2 : 0;
         }
         else if (a == "--eos") eos = val("--eos");
+        else if (a == "--no-prompt-cache") prompt_cache = false;
+        else if (a == "--prompt-cache") prompt_cache = std::atoi(val("--prompt-cache").c_str()) != 0;
         else if (a == "--no-expert-cache") o.expert_cache = false;
         else if (a == "--dspark") {
             const std::string v = val("--dspark");
@@ -2792,7 +2805,7 @@ int main(int argc, char** argv) {
     }
     if (!o.vision_only) std::fprintf(stderr, "%s", m.describe().c_str());
     if (const char* idle = std::getenv("DS4_TEST_IDLE_MS")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(idle)));   // (tests: a person typing)
-    if (serve_mode) return serve(m, eos, spec, o.dspark_conf, o.pack);
+    if (serve_mode) return serve(m, eos, spec, o.dspark_conf, o.pack, prompt_cache);
     const int window_given = window;
     if (window == 0) window = 16;   // (the scoring / profiling runs; the plain run below takes the model's feed unit)
     if (!prof_ids.empty()) return profile_run(m, prof_ids, window);

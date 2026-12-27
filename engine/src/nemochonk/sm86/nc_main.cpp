@@ -105,7 +105,7 @@ void print_usage() {
         "  --peer-device ID       Asymmetric Peer Experts GPU (keeps all dense/KV on GPU0, MoE tier on ID)\n"
         "  --peer-direct 0|1      Direct PCIe mapped-flag signal for --peer-device (default: env STRATA_PEER_DIRECT_SIGNAL)\n"
         "  --split B              Block split index for 2-GPU pipeline (default: auto=21)\n"
-        "  --ctx N                Max KV context length (default: 8192)\n"
+        "  --ctx N                Max KV context (default: 262144; 32768 for a tight single-GPU BF16 trunk)\n"
         "  --chunk N              Prefill chunk size (default: 256)\n"
         "  --vram-experts-gb F    Cap VRAM expert cache per GPU in GiB (-1 = auto fill)\n"
 #ifdef _WIN32
@@ -209,8 +209,9 @@ int main(int argc, char** argv) {
     int top_k = 0;
     uint64_t seed = 42;
     NcHttpServerConfig http; http.port = 0;
-    bool do_info = false, do_bench = false, do_serve = false;
+    bool do_info = false, do_bench = false, do_serve = false, prompt_cache = true;
     bool route_requested = false;
+    bool context_given = false;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -283,6 +284,8 @@ int main(int argc, char** argv) {
         else if (a == "--vision-mode") opts.vision_mode=nx();
         else if (a == "--mmproj") opts.mmproj_path=nx();
         else if (a == "--serve") do_serve = true;
+        else if (a == "--no-prompt-cache") prompt_cache = false;
+        else if (a == "--prompt-cache") prompt_cache = (std::atoi(nx().c_str()) != 0);
         else if (a == "--model") opts.model_dir = nx();
         else if (a == "--chat") chat_msg = nx();
         else if (a == "--system") system_msg = nx();
@@ -295,7 +298,10 @@ int main(int argc, char** argv) {
         else if (a == "--peer-device") opts.peer_device = std::atoi(nx().c_str());
         else if (a == "--peer-direct") opts.peer_direct_signal = std::atoi(nx().c_str());
         else if (a == "--split") opts.split_block = std::atoi(nx().c_str());
-        else if (a == "--ctx") opts.max_ctx = std::atoi(nx().c_str());
+        else if (a == "--ctx" || a == "--max-context") {
+            opts.max_ctx = std::atoi(nx().c_str());
+            context_given = true;
+        }
         else if (a == "--chunk") opts.max_chunk = std::atoi(nx().c_str());
         else if (a == "--vram-experts-gb") opts.vram_experts_cap_gib = std::atof(nx().c_str());
         else if (a == "--vram-reserve-gb") opts.vram_reserve_gib = std::atof(nx().c_str());
@@ -356,6 +362,22 @@ int main(int argc, char** argv) {
         opts.gpu_ids.clear();
         for (int g = 0; g < num_gpus_flag; ++g) opts.gpu_ids.push_back(g);
     }
+    // The BF16 trunk with MTP and full DSA needs 11.52 GiB before expert
+    // slots and driver headroom. Split Q6 budgets experts after KV and can
+    // keep the full target on a 12 GiB device. Never shrink a user request.
+    if (!context_given && opts.dense_quant == "bf16" && opts.gpu_ids.size() == 1) {
+        size_t free_bytes = 0, total_bytes = 0;
+        if (cudaSetDevice(opts.gpu_ids.front()) != cudaSuccess ||
+            cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) {
+            std::fprintf(stderr, "Cannot query free memory on GPU %d\n", opts.gpu_ids.front());
+            return 1;
+        }
+        if (free_bytes < (14ull << 30)) {
+            opts.max_ctx = 32768;
+            std::fprintf(stderr, "[nc] BF16: %zu MiB free, reducing default context to %d; use --placement split --split-fast --dense-quant q6all for 256K\n",
+                         free_bytes >> 20, opts.max_ctx);
+        }
+    }
 #if defined(TUNDRA_NATIVE_ENTRY) && defined(SM_GN_GPU_PLUGINS)
     // NCV1 is native. GGUF projections share the adapter's per-rank bank;
     // both callbacks must outlive the engine, including captured graphs.
@@ -391,8 +413,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    http.prompt_cache = prompt_cache;
     if (http.port) return run_openai_http_server(eng,tok,opts,http,sample_logits);
-    if (do_serve) return run_serve(eng, opts);
+    if (do_serve) return run_serve(eng, opts, prompt_cache);
 
     if (do_bench) {
         auto pp_lens = parse_csv_ints(pp_csv);

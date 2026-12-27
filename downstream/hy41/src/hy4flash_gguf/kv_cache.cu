@@ -485,8 +485,16 @@ bool kv_cache_init(KvCache& c, const Geometry& g, int max_tokens, int prefill_ch
     std::vector<bool> is_sliding((std::size_t) n_blocks, false);
     for (int b = 0; b < n_blocks; ++b)
         is_sliding[(std::size_t) b] = (g.layers[(std::size_t) b].attention == Attention::Sliding);
-    return kv_cache_init_hybrid(c, is_sliding, g.sliding_window, g.kv_lora_rank, g.rope_dim, max_tokens,
-                                prefill_chunk, kv_cache_format_default(), err);
+    int format = kv_cache_format_default();
+    if (format == kKvF16 && max_tokens > 32768 &&
+        std::getenv("STRATA_HY4_FLASH_KV") == nullptr &&
+        std::getenv("STRATA_HY4_FLASH_KV_F32") == nullptr) {
+        format = kKvQ8;
+    }
+    const bool auto_tiered = max_tokens > 32768 && !strata::tp::enabled() &&
+        std::getenv("STRATA_HY4_FLASH_DSA_TIERED") == nullptr;
+    return init_hybrid_layers(c, is_sliding, g.sliding_window, g.kv_lora_rank, g.rope_dim, max_tokens,
+                              prefill_chunk, format, err, -1, auto_tiered ? 1 : -1, -1, 0);
 }
 
 namespace {

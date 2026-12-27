@@ -1156,7 +1156,7 @@ struct Session final : TokenStream {
             each([&](Rank& r){CU((i<early?r.early:i<chunks?r.pre:r.tail)->replay(r.stream));});
             capture_taps();
             int end=cached+std::min(i+1,chunks)*batch+std::max(0,i+1-chunks)*16;
-            if(resident&&end-saved==d::W)snapshot(end);
+            if(resident&&options->reuse&&end-saved==d::W)snapshot(end);
             if(i==0||i%8==7){sync();if(!i)mesh.verify();}
         }
         sync();
@@ -1178,10 +1178,13 @@ struct Session final : TokenStream {
         sync();
         capture_taps();
         if(mesh.nr>1)cerr<<"prefill complete\n";
-        if(resident){
+        if(resident&&options->reuse){
             snapshot(p);
             previous=test.ids;
             previous_image=std::move(options->image);
+        }else if(resident){
+            previous.clear();
+            previous_image.clear();
         }
         int first=ranks[0]->anchor();
         each([&](Rank& r){require(r.anchor()==first,"TP anchor disagreement");});
@@ -1286,18 +1289,31 @@ struct Session final : TokenStream {
     }
 };
 }
+static void glimmer_setenv(const char* name,const char* value,int overwrite){
+#ifdef _WIN32
+    if(!overwrite&&getenv(name))return;
+    _putenv_s(name,value);
+#else
+    setenv(name,value,overwrite);
+#endif
+}
 #ifdef GLIMMER_GGUF
 // Pick the best global KV and prefill width that keep the process below
 // 96% of the budget. The constant is the CUDA context, kernels and graphs as
 // nvidia-smi counts them.
-void fit_memory(const Weights& wt,const Weights& dr,int devices,int capacity,const vector<Case>& tests,double budget){
+void fit_memory(const Weights& wt,const Weights& dr,int devices,int& capacity,const vector<Case>& tests,double budget,
+                bool allow_step_down=false){
     for(auto& t:tests)devices=std::max(devices,t.topology=="hybrid"?4:std::stoi(t.topology));
-    if(!budget){
-        // --kv-type auto without a budget: what is free now on GPU 0.
+    // Every rank must fit, including on a partially occupied second GPU.
+    int original=0;
+    CU(cudaGetDevice(&original));
+    for(int device=0;device<devices;++device){
+        CU(cudaSetDevice(device));
         size_t available,total;
         CU(cudaMemGetInfo(&available,&total));
-        budget=available/1048576.;
+        if(!budget||available/1048576.<budget)budget=available/1048576.;
     }
+    CU(cudaSetDevice(original));
     const double usable=budget*.96;
     double weights=0;
     for(auto* w:{&wt,&dr}){
@@ -1310,34 +1326,45 @@ void fit_memory(const Weights& wt,const Weights& dr,int devices,int capacity,con
         for(auto& [name,t]:w->views())weights+=double(t.bytes)*devices;
     }
     const bool draft=!dr.matrices().empty(),forced=getenv("GLIMMER_KV")&&string(getenv("GLIMMER_KV"))!="auto";
-    auto need=[&](bool wide,int batch){
-        double kv=double(capacity)*(wide?6968:5512)+39.*t::ring8*536;
+    auto need=[&](int cap,bool wide,int batch){
+        double kv=double(cap)*(wide?6968:5512)+39.*t::ring8*536;
         double rows=double(batch)*(2.*(2*H+3*I+2*4096+2*256+5*H)+(draft?10.*H:0)+(devices>1?8.*H:0));
         double fixed=(24+48+16+14)*1048576.+(draft?48.*1048576:0);
         return ((weights+kv)/devices+rows+fixed)/1048576+(draft?755:685);
     };
-    for(int batch:{512,256,128})for(bool wide:{true,false}){
-        if(forced&&wide!=(string(getenv("GLIMMER_KV"))=="int8"))continue;
-        if(need(wide,batch)>usable)continue;
-        setenv("GLIMMER_KV",wide?"int8":"q4",1);
-        setenv("GLIMMER_PREFILL",std::to_string(batch).c_str(),0);
-        cerr<<"vram budget "<<int(budget)<<" MiB: context "<<capacity<<", global KV "<<(wide?"int8":"q4")
-            <<", prefill "<<batch<<", estimated "<<int(need(wide,batch))<<" MiB\n";
-        return;
+    vector<int> caps={capacity};
+    if(allow_step_down){
+        for(int c:{131072,65536,32768,16384,8192})if(c<capacity)caps.push_back(c);
     }
-    throw std::runtime_error("needs about "+std::to_string(int(need(false,128)))+" MiB per GPU for context "+
-                             std::to_string(capacity)+", lower --max-ctx or use a smaller quantization");
+    for(int cap:caps){
+        for(int batch:{512,256,128})for(bool wide:{true,false}){
+            if(forced&&wide!=(string(getenv("GLIMMER_KV"))=="int8"))continue;
+            if(need(cap,wide,batch)>usable)continue;
+            capacity=cap;
+            glimmer_setenv("GLIMMER_KV",wide?"int8":"q4",1);
+            glimmer_setenv("GLIMMER_PREFILL",std::to_string(batch).c_str(),0);
+            cerr<<"vram budget "<<int(budget)<<" MiB: context "<<capacity<<", global KV "<<(wide?"int8":"q4")
+                <<", prefill "<<batch<<", estimated "<<int(need(cap,wide,batch))<<" MiB\n";
+            return;
+        }
+    }
+    const int smallest=caps.back();
+    throw std::runtime_error("needs about "+std::to_string(int(need(smallest,forced&&string(getenv("GLIMMER_KV"))=="int8",128)))+
+                             " MiB per GPU for context "+std::to_string(smallest)+
+                             (draft?", try --specdec off with tundra serve, --no-draft with the standalone runner, or a smaller quantization":", lower --max-ctx or use a smaller quantization"));
 }
 #endif
 std::unique_ptr<glimmer::TokenStream> glimmer::open_stream(const string& model,const string& draft,
-        const vector<int>& devices,int attention,const Control& control,void* user,ResidualHook residual){
+        const vector<int>& devices,int attention,const Control& control,void* user,ResidualHook residual,
+        int capacity){
     const int n=int(devices.size());
     require((n==1||n==2||n==4)&&(attention==1||attention==2||attention==4)&&attention<=n,"bad rank group");
     require(!getenv("GLIMMER_TEACHER")&&!getenv("GLIMMER_AUDIT")&&!getenv("GLIMMER_PP_SAVE")
             &&!env("GLIMMER_REPLAY_ACCEPTANCE",0),"disable diagnostics for modular sessions");
     Weights wt(model,false);
     Weights dr=draft.empty()?Weights{}:Weights(draft,true);
-    auto session=std::make_unique<Session>(n,attention,wt,dr,12288,control,devices);
+    int cap=capacity>0?std::min(capacity,262144):262144;
+    auto session=std::make_unique<Session>(n,attention,wt,dr,cap,control,devices);
     for(auto& rank:session->ranks){rank->cfg.user=user;rank->cfg.residual=residual;}
     return session;
 }
@@ -1350,15 +1377,19 @@ int glimmer::runner_main(int argc,char** argv){
         string path=setting("GLIMMER_CVEC",""),scale=setting("GLIMMER_CVEC_SCALE","1.0");
         string layers=setting("GLIMMER_CVEC_LAYERS","1:51");
         string gguf_path,draft_path;
-        bool serve=false,no_draft=false,vision=true,reuse=true,explicit_devices=false;
+        bool serve=false,no_draft=false,vision=true,reuse=true,explicit_devices=false,explicit_capacity=false;
         double budget=0; // MiB for the whole process on each GPU
-        int devices=1,capacity=12288;
+        int devices=1,capacity=262144;
         int pos=1;
         for(int i=1;i<argc;i++){
             string key=argv[i];
             if(key=="--serve-stdio")serve=true;
             else if(key=="--no-vision")vision=false;
             else if(key=="--no-prompt-cache")reuse=false;
+            else if(key=="--prompt-cache"){
+                require(++i<argc,"missing --prompt-cache value");
+                reuse=std::stoi(argv[i])!=0;
+            }
 #ifdef GLIMMER_GGUF
             else if(key=="--gguf"||key=="--draft-gguf"){
                 require(++i<argc&&std::filesystem::path(argv[i]).extension()==".gguf","expected .gguf path");
@@ -1368,7 +1399,7 @@ int glimmer::runner_main(int argc,char** argv){
                 require(++i<argc,"missing --kv-type value");
                 string kind=argv[i];
                 require(kind=="q4"||kind=="int8"||kind=="auto","--kv-type is q4, int8 or auto");
-                setenv("GLIMMER_KV",kind.c_str(),1);
+                glimmer_setenv("GLIMMER_KV",kind.c_str(),1);
             }else if(key=="--vram-budget"){
                 require(++i<argc,"missing --vram-budget value");
                 size_t used=0;
@@ -1376,17 +1407,22 @@ int glimmer::runner_main(int argc,char** argv){
                 string unit=argv[i]+used;
                 require(budget>0&&(unit=="G"||unit=="M"),"--vram-budget takes a size such as 12G or 11800M");
                 if(unit=="G")budget*=1024;
-            }else if(key=="--gpu-embed")setenv("GLIMMER_GPU_EMBED","1",1);
+            }else if(key=="--gpu-embed")glimmer_setenv("GLIMMER_GPU_EMBED","1",1);
 #endif
             else if(key=="--gpus"||key=="--tensor-degree"||key=="--capacity"||key=="--max-context"||key=="--max-ctx"){
                 require(++i<argc,"missing "+key+" value");
                 size_t used=0;
                 int value=std::stoi(argv[i],&used);
                 require(used==strlen(argv[i]),"invalid "+key);
-                (key=="--gpus"||key=="--tensor-degree"?devices:capacity)=value;
-                if(key=="--tensor-degree") {
-                    require(value==1||value==2||value==4,"invalid tensor degree");
-                    explicit_devices=true;
+                if(key=="--gpus"||key=="--tensor-degree"){
+                    devices=value;
+                    if(key=="--tensor-degree") {
+                        require(value==1||value==2||value==4,"invalid tensor degree");
+                        explicit_devices=true;
+                    }
+                }else{
+                    capacity=value;
+                    explicit_capacity=true;
                 }
             }else if(key=="--cvec"||key=="--cvec-scale"||key=="--cvec-layers"){
                 require(++i<argc && *argv[i],"missing "+key+" value");
@@ -1410,7 +1446,7 @@ int glimmer::runner_main(int argc,char** argv){
                     "capacity must be in [32,262144]; TP1 global KV uses 4160 bytes/token");
             require(!getenv("GLIMMER_TEACHER")&&!getenv("GLIMMER_AUDIT")&&!getenv("GLIMMER_PP_SAVE")
                     &&!env("GLIMMER_REPLAY_ACCEPTANCE",0),"disable diagnostics for stdio");
-            if(devices>1)setenv("GLIMMER_DRAFT_TP","2",0);
+            if(devices>1)glimmer_setenv("GLIMMER_DRAFT_TP","2",0);
         }else if(argc==3){
             std::ifstream f(argv[2]);string line;
             while(std::getline(f,line)){
@@ -1437,8 +1473,11 @@ int glimmer::runner_main(int argc,char** argv){
         if(!gguf_path.empty())for(auto& t:tests)t.precision="a16";
         cerr<<"verified weights in "<<now()-started<<" s\n";
 #ifdef GLIMMER_GGUF
-        if(budget>0||(getenv("GLIMMER_KV")&&string(getenv("GLIMMER_KV"))=="auto"))
-            fit_memory(wt,dr,serve?devices:0,serve?capacity:cap,tests,budget);
+        const bool auto_fit=serve&&!gguf_path.empty()&&!getenv("GLIMMER_KV");
+        if(budget>0||auto_fit||(getenv("GLIMMER_KV")&&string(getenv("GLIMMER_KV"))=="auto")){
+            int& target_cap=serve?capacity:cap;
+            fit_memory(wt,dr,serve?devices:0,target_cap,tests,budget,serve&&!explicit_capacity);
+        }
 #endif
         if(serve){
             Session session(devices,devices,wt,dr,capacity,control);

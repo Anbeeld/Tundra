@@ -1085,6 +1085,7 @@ struct Options {
     std::vector<int64_t> tokens;      // the prompt, PRE-TOKENIZED
     int64_t max_new = 16;
     int64_t max_context = 4096;
+    bool max_context_given = false;
     bool greedy = true;
     uint64_t seed = 0;
     int top_k = 20;
@@ -4551,7 +4552,7 @@ int main(int argc, char** argv) {
             have_tokens = true;
         }
         else if (a == "--max-new") o.max_new = std::atoll(next("--max-new"));
-        else if (a == "--max-context") o.max_context = std::atoll(next("--max-context"));
+        else if (a == "--max-context") { o.max_context = std::atoll(next("--max-context")); o.max_context_given = true; }
         else if (a == "--rope-scaling") o.rope_scaling = next("--rope-scaling");
         else if (a == "--rope-scale") o.rope_scale = std::atof(next("--rope-scale"));
         else if (a == "--rope-freq-base") o.rope_freq_base = std::atof(next("--rope-freq-base"));
@@ -4758,6 +4759,7 @@ int main(int argc, char** argv) {
         else if (a == "--vision") o.vision = true;
         else if (a == "--session-save-reclaim") o.session_save_reclaim = true;
         else if (a == "--prompt-cache") o.prompt_cache = std::max(0, std::atoi(next("--prompt-cache")));
+        else if (a == "--no-prompt-cache") o.prompt_cache = 0;
 #if defined(STRATA_GPU_METAL)  // loop-metal
         else if (a == "--loop-adapter") o.loop_adapter = next("--loop-adapter");
         else if (a == "--loop-coda") o.loop_coda = next("--loop-coda");
@@ -5506,6 +5508,12 @@ int main(int argc, char** argv) {
         } else (void) cudaGetLastError();
     }
 #endif
+    if (o.serve && !o.max_context_given) {
+        o.max_context = 262144;
+    }
+    if (o.serve && !o.kv_given && o.max_context >= 131072) {
+        o.kv = "int8";
+    }
     strata::core::set_coupled_draft(o.coupled_draft);
 #if defined(__linux__) && !defined(STRATA_GPU_METAL)
     {   // THE CARD'S NUMA NODE (strata/kernels/cpu/card_node.hpp): on a machine with two or more memory nodes the process
@@ -27505,6 +27513,7 @@ int main(int argc, char** argv) {
             // parked after it.  It still resumes from a checkpoint it matches, and still saves the system-prompt root
             // when that reaches --prompt-cache-root.  Absent = checkpointed as before.
             int req_ckpt = 1;
+            bool req_cache_prompt = true;
             // prefill=1 (with max_new 0): split serving.  Read the prompt as a request would, up to the place where the first
             // verify window starts (the session holds n - 1 tokens, exactly what a next turn that continues it needs), and
             // stop: no token is made.  A SAVE after it is the hand-over to another engine (docs/SPLIT_SERVE.md).
@@ -27555,6 +27564,7 @@ int main(int argc, char** argv) {
                     else if (key == "loop_cd_thinking") req_loop_cd_thinking = std::atoi(tok.c_str() + eq + 1) != 0;
 #endif
                     else if (key == "ckpt") req_ckpt = std::atoi(tok.c_str() + eq + 1) != 0;
+                    else if (key == "cache_prompt") req_cache_prompt = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "prefill") req_prefill_only = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "pin") req_pin = std::max<long long>(0, std::atoll(tok.c_str() + eq + 1));
                     else if (key == "hold") {
@@ -27609,6 +27619,7 @@ int main(int argc, char** argv) {
                     // unknown keys are skipped: the ids start at the first token without '='
                 }
             }
+            if (!req_cache_prompt) req_ckpt = 0;
             strata::prefill::Prefill::set_pipe_request(req_pipe);   // every request sets it: none carries over
 #ifdef STRATA_WITH_LOOP
             if (req_loop_passes_set) {
@@ -27850,6 +27861,7 @@ int main(int argc, char** argv) {
             // ---- where this request starts reading: the live session, or a checkpoint, whose tokens AND pictures are
             // exactly the start of this prompt - at most n - 1 of them, the last token is always the first window
             auto starts_with = [&](const std::vector<int32_t>& pre, const std::vector<ImgKey>& pre_imgs) -> bool {
+                if (!req_cache_prompt) return false;
                 const int64_t L = (int64_t) pre.size();
                 if (L < 1 || L > n - 1) return false;
                 for (int64_t i = 0; i < L; ++i)
@@ -28133,9 +28145,9 @@ int main(int argc, char** argv) {
                 }
             }
 #ifdef STRATA_WITH_LOOP
-            auto parked = conversations.best(ids, req_imgs, want_cvec, want_loop_key);   // (found again when the SSD read evicts)
+            auto parked = req_cache_prompt ? conversations.best(ids, req_imgs, want_cvec, want_loop_key) : strata::core::ConversationCache::Match{};
 #else
-            auto parked = conversations.best(ids, req_imgs, want_cvec);   // (found again when the SSD read evicts)
+            auto parked = req_cache_prompt ? conversations.best(ids, req_imgs, want_cvec) : strata::core::ConversationCache::Match{};
 #endif
             // STRATA_SLOT_READ (opt-in: =1, with STRATA_PIPED_MTP; asked for by the server with slot_read=1, which then
             // takes DONE and BADM without a token): the next turn of the conversation an idle slot holds is read IN
@@ -28411,7 +28423,7 @@ int main(int argc, char** argv) {
             strata::core::ConversationCache::Match taken = parked;   // the match whose image is restored: RAM's, or the SSD tier's
             // 2c: a conversation the background writer still holds is still in RAM: when it serves this prompt best it is taken
             // back as it is (waiting for the one write in flight, if it is that one) and its SSD copy dropped - no read.
-            if (spill_writer && stages.empty()) {
+            if (req_cache_prompt && spill_writer && stages.empty()) {
                 const int64_t floor_tokens = std::max({resume, slot_tokens, parked.tokens});
                 int64_t held = 0;
                 spill_writer->for_each_held([&](const strata::core::SavedConversation& s) {
@@ -28480,7 +28492,7 @@ int main(int argc, char** argv) {
                 bs[(size_t) direct_slot].pad_ready = false;
             }
             spill_reclaim();   // what the writer finished meanwhile is on the SSD tier: its RAM goes back before this request parks
-            if (!from_ssd && spill.enabled() && spill.size() > 0 && stages.empty()) {
+            if (req_cache_prompt && !from_ssd && spill.enabled() && spill.size() > 0 && stages.empty()) {
 #ifdef STRATA_WITH_LOOP
                 const auto sp = spill.best(ids, req_imgs, want_cvec, want_loop_key);
 #else
@@ -32168,7 +32180,7 @@ int main(int argc, char** argv) {
             const int64_t last_turn = turn_at;   // ckpt=0 drops the split there, the root is still looked for before it
             if (!req_ckpt) turn_at = -1;
             int64_t root_at = -1;
-            if (o.prompt_cache > 0 && o.turn_token >= 0 && o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0))
+            if (req_cache_prompt && o.prompt_cache > 0 && o.turn_token >= 0 && o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0))
                 for (int64_t i = 1; i < last_turn; ++i)
                     if (ids[(size_t) i] == o.turn_token) {
                         if (i >= o.prompt_cache_root) root_at = i;
@@ -32180,7 +32192,7 @@ int main(int argc, char** argv) {
             }();
             // Only add a snapshot; the existing token and image checks still decide reuse.
             // #6533: allow final turns up to 16384 tokens so branching follow-ups still find the message boundary.
-            const int64_t message_at = message_checkpoint && !multi_gpu && o.prompt_cache > 0
+            const int64_t message_at = req_cache_prompt && message_checkpoint && !multi_gpu && o.prompt_cache > 0
                 ? strata::program::message_checkpoint_boundary(ids, resume, turn_at, o.turn_token, 8192, 16384) : -1;
             // pin=N (opt-in): one more place the prompt is read to and checkpointed.  One pinned prefix at a time: a
             // new pin replaces the old; it needs room for the root, the pin and a rotating checkpoint

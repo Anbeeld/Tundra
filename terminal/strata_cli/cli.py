@@ -977,7 +977,7 @@ def _glimmer_runner(cfg: dict) -> dict:
     raise ProfileError("Glimmer --model-dir needs tundra-glimmer-sm86 in this build", 2)
 
 
-_GLIMMER_SM86_SWITCHES = frozenset({"--no-draft", "--gpu-embed"})
+_GLIMMER_SM86_SWITCHES = frozenset({"--no-draft", "--gpu-embed", "--no-prompt-cache"})
 _GLIMMER_SM86_VALUE_FLAGS = frozenset({
     "--model-dir", "--gguf", "--draft-gguf", "--capacity", "--max-context",
     "--vision-device", "--cvec", "--cvec-scale", "--cvec-layers",
@@ -1103,7 +1103,8 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
             "notes": [line for line in (moved_notes.getvalue() + notes.getvalue()).splitlines() if line]}
     # The SM86 Glimmer runner speaks ATEM. Only its dedicated frontend can drive it.
     if _glimmer_exe_name(cfg["exe"]) == "tundra-glimmer-sm86" and getattr(cli, "engine", "strata") == "strata":
-        if effective_cfg.get(modular_env.MARK, {}).get("disable") or getattr(cli, "output", None) == "jsonl":
+        disables = effective_cfg.get(modular_env.MARK, {}).get("disable") or []
+        if any(d != "prompt-cache" for d in disables) or getattr(cli, "output", None) == "jsonl":
             raise ProfileError("Glimmer SM86 does not support capability switches or lifecycle events", 2)
         if host != "127.0.0.1" or (raw_key and not explicit_no_key(raw_key)) or values["offline"] or ready_path:
             raise ProfileError("Glimmer SM86 requires loopback without API keys, --offline or --ready-file", 2)

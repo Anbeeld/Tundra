@@ -119,13 +119,13 @@ void print_usage() {
         "  --peer-auto 0|1        Peer-Direct: measure both host links at start and make the card on the faster link the\n"
         "                         primary when both cards are alike (default 0: the order given is used)\n"
         "  --split B              Block split index for 2-GPU pipeline (default: auto=21)\n"
-        "  --ctx N                Max KV context length (default: 8192)\n"
+        "  --ctx N                Max KV context length (default: 262144)\n"
         "  --chunk N              Prefill chunk size (default: 0 = auto 256..4096)\n"
         "  --vram-experts-gb F    Cap VRAM expert cache per GPU in GiB (-1 = auto fill)\n"
         "  --vram-reserve-gb F    VRAM headroom per GPU in GiB (default: 0.375)\n"
-        "  --elastic 0|1          Enable CUDA VMM elastic KV <-> experts VRAM borrowing (default: 0)\n"
+        "  --elastic 0|1          CUDA VMM KV borrowing (automatic above 32768 tokens on CUDA)\n"
         "  --kv-init N            Initial mapped KV tokens when --elastic 1 (default: 4096)\n"
-        "  --kv bf16|q8_0|q4_0    DSA K/V cache quantization format (default: bf16)\n"
+        "  --kv bf16|q8_0|q4_0    DSA KV format (default: q8_0 above 32768 tokens, bf16 otherwise)\n"
         "  --promote N            Dynamic LRU expert promotion threshold in decode (default: 3, 0 = off)\n"
         "  --expert-profile P     Hot-expert preload: auto (writable cache) | off | PATH (read-only)\n"
         "  --overlap 0|1          Shortcut MoE CPU/GPU overlap (default: 1)\n"
@@ -318,6 +318,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
             uint64_t seed = 0;
             bool has_seed = false;
             bool prefill_only = false;
+            bool req_cache_prompt = true;
             std::vector<std::string> image_paths;
             std::string tok_csv;
             std::string tok;
@@ -344,6 +345,9 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                     } else if (k == "prefill") {
                         int iv = 0;
                         if (parse_i32_safe(v, iv) && iv != 0) prefill_only = true;
+                    } else if (k == "cache_prompt") {
+                        int iv = 1;
+                        if (parse_i32_safe(v, iv)) req_cache_prompt = (iv != 0);
                     } else if (k == "image") {
                         image_paths.push_back(nc_decode_serve_path(v));
                     } else if (k == "hold") {
@@ -381,7 +385,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
             const int step_chunk = std::max(1, eng.max_chunk());
             bool prefill_err = false;
             bool stopped_prefill = false;
-            if (!prompt_cache) eng.reset_state();
+            const bool use_cache = prompt_cache && req_cache_prompt;
             int reused = 0;
             size_t effective_prompt_tokens = ids.size();
             double pp_ms = 0.0;
@@ -452,7 +456,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                 }
 
                 const int first_img_pos = replace_placeholders ? img_pos[0] : fallback_pos;
-                if (first_img_pos > 0) {
+                if (use_cache && first_img_pos > 0) {
                     const int reuse_lim = std::min<int>(first_img_pos + 1, (int)ids.size());
                     reused = eng.reuse_prefix(ids.data(), reuse_lim, err);
                     if (reused < 0) {
@@ -552,7 +556,8 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                 pp_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
             } else {
-                reused = eng.reuse_prefix(ids.data(), (int)ids.size(), err);
+                if (use_cache) reused = eng.reuse_prefix(ids.data(), (int)ids.size(), err);
+                else eng.reset_state();
                 if (reused < 0) {
                     std::printf("ERR %s\n", err.c_str());
                     std::fflush(stdout);
@@ -564,9 +569,9 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                 }
 
                 const int delta = (int)ids.size() - reused;
-                const int split_pos = nc_prefix_split_pos(
+                const int split_pos = use_cache ? nc_prefix_split_pos(
                     ids.data(), (int)ids.size(), reused,
-                    TekkenTokenizer::ID_EOS, TekkenTokenizer::ID_INST_END);
+                    TekkenTokenizer::ID_EOS, TekkenTokenizer::ID_INST_END) : 0;
 
                 eng.reset_stats();
                 auto t0 = std::chrono::steady_clock::now();
@@ -606,7 +611,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                     std::chrono::steady_clock::now() - t0).count();
             }
 
-            if (!stopped_prefill && image_paths.empty() && eng.cur_pos() >= 16) {
+            if (use_cache && !stopped_prefill && image_paths.empty() && eng.cur_pos() >= 16) {
                 eng.save_prefix_checkpoint();
             }
             if (stopped_prefill) {
@@ -728,7 +733,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
 
             const double tg_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - tg0).count();
-            if (gen_cnt > 0 && image_paths.empty() && eng.cur_pos() >= 16 &&
+            if (use_cache && gen_cnt > 0 && image_paths.empty() && eng.cur_pos() >= 16 &&
                 std::strcmp(finish, "hold") != 0 && std::strcmp(finish, "stopped") != 0) {
                 eng.save_prefix_checkpoint();
             }
@@ -759,6 +764,7 @@ int main(int argc, char** argv) {
     int bench_tg = 128;
     int bench_repeats = 1;
     bool explicit_gpu_ids = false, prompt_cache = true;
+    bool elastic_given = false, kv_given = false;
     bool peer_auto = false;
     int num_gpus_flag = -1;
     float temp = 0.0f, top_p = 1.0f, min_p = 0.005f;
@@ -781,6 +787,7 @@ int main(int argc, char** argv) {
         else if (a == "--bench") do_bench = true;
         else if (a == "--serve") do_serve = true;
         else if (a == "--no-prompt-cache") prompt_cache = false;
+        else if (a == "--prompt-cache") prompt_cache = (std::atoi(nx().c_str()) != 0);
         else if (a == "--port") http_port = std::atoi(nx().c_str());
         else if (a == "--host") http_cfg.host = nx();
         else if (a == "--served-model-name") http_cfg.served_model_name = nx();
@@ -797,13 +804,14 @@ int main(int argc, char** argv) {
         else if (a == "--peer-direct") opts.peer_direct_signal = std::atoi(nx().c_str());
         else if (a == "--peer-auto") peer_auto = std::atoi(nx().c_str()) != 0;
         else if (a == "--split") opts.split_block = std::atoi(nx().c_str());
-        else if (a == "--ctx") opts.max_ctx = std::atoi(nx().c_str());
+        else if (a == "--ctx" || a == "--max-context") opts.max_ctx = std::atoi(nx().c_str());
         else if (a == "--chunk") opts.max_chunk = std::max(0, std::atoi(nx().c_str()));
         else if (a == "--vram-experts-gb") opts.vram_experts_cap_gib = std::atof(nx().c_str());
         else if (a == "--vram-reserve-gb") opts.vram_reserve_gib = std::atof(nx().c_str());
         else if (a == "--elastic") {
             const std::string v = nx();
             opts.elastic = (v == "1" || v == "on" || v == "true");
+            elastic_given = true;
         }
         else if (a == "--kv-init") opts.kv_init_tokens = std::max(256, std::atoi(nx().c_str()));
         else if (a == "--kv") {
@@ -816,6 +824,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "Unknown --kv format '%s' (expected bf16, q8_0, or q4_0)\n", v.c_str());
                 return 2;
             }
+            kv_given = true;
         }
         else if (a == "--promote") opts.promote_thresh = std::atoi(nx().c_str());
         else if (a == "--expert-profile") opts.expert_profile = nx();
@@ -905,6 +914,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[nc] Tekken v15 tokenizer loaded (%d vocab) in %.2fs\n", tok.vocab_size, ts);
     }
 
+    if (opts.max_ctx > 32768) {
+        if (!kv_given) opts.kv_type = strata::nemochonk::NcKvType::Q8_0;
+#ifndef NEMOCHONK_HIP
+        if (!elastic_given) opts.elastic = true;
+#endif
+    }
+
     NcEngine eng;
     if (!eng.load(opts, err)) {
         std::fprintf(stderr, "ERROR loading engine: %s\n", err.c_str());
@@ -914,6 +930,7 @@ int main(int argc, char** argv) {
     if (do_serve) return run_serve(eng, opts, prompt_cache);
     if (http_port > 0) {
         http_cfg.port = http_port;
+        http_cfg.prompt_cache = prompt_cache;
         http_cfg.default_reasoning_effort = reasoning_effort;
         http_cfg.default_temp = temp;
         http_cfg.default_top_p = top_p;

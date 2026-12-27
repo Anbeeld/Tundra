@@ -190,8 +190,8 @@ int serve_loop(const ServeState& s) {
     std::string line;
     // Reuse only the cache prefix that matches the next request.
     std::vector<std::int32_t> cached;
-    // Disable prefix reuse when measuring full prefill.
-    const bool no_reuse = [] {
+    // Disable prefix reuse when measuring full prefill or explicitly opted out.
+    const bool no_reuse = !s.prompt_cache || [] {
         const char* v = std::getenv("STRATA_HY4_FLASH_NO_REUSE");
         return v != nullptr && *v == '1';
     }();
@@ -259,6 +259,7 @@ int serve_loop(const ServeState& s) {
         std::size_t reuse = 0;
         const std::vector<std::int32_t> no_stops;
         const auto& stop_tokens = ignore_eos ? no_stops : s.stop_tokens;
+        if (no_reuse || !reuse_prompt) keep_turn = false;
         if (!no_reuse && reuse_prompt) {
             try {
                 reuse = conversations.resume(s, hidden.p, cached, ids, keep_turn);

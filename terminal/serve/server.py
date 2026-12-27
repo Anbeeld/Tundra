@@ -1785,6 +1785,9 @@ class StrataEngine:
 
     @staticmethod
     def sampling_keys(sampling: dict, *, hy4: bool = False, inkling: bool = False, ling32: bool = False, split: bool = False, nemochonk: bool = False, muse: bool = False) -> str:
+        # Only emit the opt-out. Never override a process-wide disable with a
+        # request default, or send unfamiliar keys to split and Ling engines.
+        skip_cache = not split and not ling32 and sampling.get("cache_prompt", True) in (False, 0)
         if muse:
             keys = ""
             t = sampling.get("temperature")
@@ -1805,13 +1808,13 @@ class StrataEngine:
                 keys += f" seed={seed}"
             for p in sampling.get("strata_hy4_images") or []:
                 keys += " image=" + muse_kind.encode_path(p)
-            if StrataEngine.prefix_cache_off:      # --no-prompt-cache / TUNDRA_DISABLE=prompt-cache: this engine's switch is a key of the request (glimmer_protocol.hpp)
+            if StrataEngine.prefix_cache_off or skip_cache:
                 keys += " cache_prompt=0"
             return keys
         if nemochonk:
             # NemoChonk-Nano-95B-A7B (serve/nemochonk_kind.py): the GEN keys it takes are temperature, top_p, top_k, min_p and seed (+ image=<path> per picture); the model's own sampling
             # is temperature 1.0, top_p 1.0, min_p 0.005 (the card's contract, applied by model_card_sampling), penalties are refused before this (nemochonk_kind.refuse)
-            keys = ""
+            keys = " cache_prompt=0" if skip_cache else ""
             t = sampling.get("temperature")
             if isinstance(t, (int, float)) and float(t) > 0.0:
                 keys += f" temperature={float(t)!r}"
@@ -1865,6 +1868,8 @@ class StrataEngine:
         if raw is not None:
             reuse, ignore = raw
             keys += f" temperature=0 cache_prompt={int(reuse)} ignore_eos={int(ignore)}"
+        elif skip_cache:
+            keys += " cache_prompt=0"
         t = sampling.get("temperature")
         if isinstance(t, (int, float)) and float(t) > 0.0:
             keys += f" temperature={float(t)!r}"

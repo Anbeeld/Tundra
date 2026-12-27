@@ -92,7 +92,7 @@ struct NcEngineOpts {
     int peer_device = -1;               // >=0: asymmetric Peer Experts GPU (all dense/KV on gpu_ids[0], cold MoE tier on peer_device)
     int peer_direct_signal = -1;        // -1 = read STRATA_PEER_DIRECT_SIGNAL env (default 0), 0 = off, 1 = hardware PCIe mapped flag handoff
     int split_block = -1;               // -1 = auto balanced split across gpu_ids
-    int max_ctx = 8192;                 // max KV context length
+    int max_ctx = 262144;               // max KV context length
     int max_chunk = 256;                // max prefill chunk size
     double vram_reserve_gib = -1.0;     // auto: smaller reserve only on split-fast
     double vram_experts_cap_gib = -1.0; // <0 = use all remaining VRAM after dense+KV+scratch

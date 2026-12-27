@@ -34,7 +34,7 @@ struct Options {
     std::string engram_meta;          // optional GGUF carrying Engram hash metadata
     std::string dspark_gguf;          // optional Direct-GGUF DSpark-3 file (arch=dflash)
     std::string mmproj;               // optional Direct-GGUF Vision tower file (deepseek41v)
-    int64_t max_context = 32768;
+    int64_t max_context = 262144;
     std::vector<int> gpus;            // empty: every visible GPU
     std::string gpu_mode = "split";   // "split" (layer-split) or "peer" (GPU 0 dense/KV + GPU 1+ parallel expert tier)
     int64_t reserve_mib = 600;        // VRAM left free on each GPU

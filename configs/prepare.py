@@ -9,6 +9,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 TERMINAL = ROOT / "terminal"
 TOOLS = TERMINAL / "tools"
+DEFAULT_CONTEXT = "262144"
 
 
 def _ensure_qwen4_profile(root):
@@ -78,7 +79,7 @@ def prepare(name, build=None):
         subprocess.run([sys.executable, TOOLS / "iq_pack.py", "--gguf", model, "--out", pack, "--compat-bf16"], check=True)
         tok = pack / "tokenizer"
         args = ["--pack", str(pack), "--native", model, "--ple-gguf", ple, "--ple-io", "ram" if lite else "direct",
-                "--max-context", "8192", "--kv", "int8", "--expert-cache", "auto",
+                "--max-context", DEFAULT_CONTEXT, "--kv", "int8", "--expert-cache", "auto",
                 "--cvec-mode", "project", "--cvec-dir", "per-layer"]
         if name == "qwen4":
             extra.update(drafting="dflash2", draft_model=one(root, "dflash*.pack"), draft_tap="block-input")
@@ -97,40 +98,42 @@ def prepare(name, build=None):
         if program(build, "tundra-glimmer-sm86").is_file():
             exe = "tundra-glimmer-sm86"
             tok = root / "packed-int4"
-            args = ["--model-dir", str(root), "--gguf", target, "--draft-gguf", draft, "--capacity", "8192",
+            # Omit --capacity so the runner may lower its 256K target to fit.
+            args = ["--model-dir", str(root), "--gguf", target, "--draft-gguf", draft,
                     "--kv-type", "auto"]
         else:
             exe = "tundra-glimmer"
             proj = one(root, "gsq-rco-gguf/mmproj*.gguf")
             extra.update(glimmer_mmproj=proj, glimmer_vision_device="cpu")
-            args = ["--model", target, "--draft", draft, "--ctx", "8192", "--mmproj", proj, "--vision-mode", "cpu"]
+            args = ["--model", target, "--draft", draft, "--ctx", DEFAULT_CONTEXT, "--mmproj", proj, "--vision-mode", "cpu"]
     elif name == "hy40":
         exe = "tundra-hy4"
         extra["arch"] = "hy4-flash"
-        args = ["--native", one(root, "*00001*.gguf"), "--hy41-direct", "--context", "8192",
+        args = ["--native", one(root, "*00001*.gguf"), "--hy41-direct", "--context", DEFAULT_CONTEXT,
                 "--expert-vram", "12.5", "--engram-mode", "nvme", "--vision-shard", one(root, "mmproj*.gguf")]
     elif name == "inkling":
         exe = "tundra-inkling"
         extra["arch"] = "inkling2_loop"
         args = ["--native", one(root, "Inkling*.gguf"), "--vision", one(root, "mmproj*.gguf"),
-                "--dspark", one(root, "dspark*.gguf"), "--draft", "dspark", "--max-context", "8192"]
+                "--dspark", one(root, "dspark*.gguf"), "--draft", "dspark", "--max-context", DEFAULT_CONTEXT]
     elif name in ("nano", "nano-gguf"):
         extra["arch"] = "nemochonk"
         if name == "nano":
             exe = "tundra-nemochonk-sm86"
             reserve = "1.0" if os.name == "nt" else "0.5"
-            args = ["--model", str(root), "--ctx", "8192", "--placement", "split", "--dense-quant", "q6all",
+            args = ["--model", str(root), "--ctx", DEFAULT_CONTEXT, "--placement", "split", "--dense-quant", "q6all",
                     "--split-fast", "--cpu-q8", "--mtp", "1", "--vram-reserve-gb", reserve,
                     "--route-packet", "--split-early-cpu", "--cache-budget", "4"]
         else:
             exe = "tundra-nemochonk"
-            args = ["--model", one(root, "UD-Q4_K_XL/*00001*.gguf"), "--ctx", "8192", "--mtp", "1",
+            args = ["--model", one(root, "UD-Q4_K_XL/*00001*.gguf"), "--ctx", DEFAULT_CONTEXT,
+                    "--elastic", "1", "--kv", "q8_0", "--mtp", "1",
                     "--mtp-gguf", one(root, "mtp*.gguf"), "--mmproj", one(root, "mmproj*.gguf")]
     else:
         exe = "tundra-dsv41"
         extra["arch"] = "deepseek41"
         args = ["--model", one(root, "*00001*.gguf"), "--engram", one(root, "*Engram*.gguf"),
-                "--mmproj", one(root, "mmproj*.gguf"), "--max-context", "8192"]
+                "--mmproj", one(root, "mmproj*.gguf"), "--max-context", DEFAULT_CONTEXT]
     return dict(exe=binary(exe), cwd=str(ROOT), tokenizer=str(tok), backend="cuda", model_name=name,
                 port=8080, args=args, **extra)
 

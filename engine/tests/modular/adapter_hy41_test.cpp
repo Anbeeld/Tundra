@@ -3,6 +3,7 @@
 #include "tundra/core/adapter_registry.hpp"
 #include "strata/hy41/session_channel.hpp"
 #include "strata/hy41/session_plan.hpp"
+#include "../../../downstream/hy41/src/hy4flash_gguf/cli_launch.hpp"
 #include <cstdio>
 #include <thread>
 
@@ -23,6 +24,14 @@ std::string option(const SessionPlan& p, std::string_view key) {
 }
 
 void plans() {
+    {
+        std::vector<std::string> words{"tundra-hy4", "--native", "model.gguf", "--serve", "--no-prompt-cache"};
+        std::vector<char*> argv;
+        for (auto& word : words) argv.push_back(word.data());
+        CliLaunch cli(static_cast<int>(argv.size()), argv.data());
+        check(std::count(cli.args.begin(), cli.args.end(), "--no-prompt-cache") == 1, "unpaired opt-out");
+        check(cli.settings.at("STRATA_HY4_FLASH_NO_REUSE") == "1", "native reuse disabled");
+    }
     ExecutionConfig c;
     c.model_path = "Hy4.1-Flash-Maya-S-IQ2_S.gguf";
     c.drafter_path = "dfly.gguf";
@@ -30,6 +39,7 @@ void plans() {
     for (int cards : {1, 2, 4}) {
         c.tp_degree = cards;
         SessionPlan p(c, cards);
+        check(p.context == 262144, "default 256K context");
         check(option(p, "--tp") == std::to_string(cards), "degree");
         check(option(p, "--context") == std::to_string(p.context), "resolved context");
         check(option(p, "--draft-max") == "7" && option(p, "--draft") == "dfly", "auto dfly");
@@ -71,7 +81,8 @@ void plans() {
     c.ep_degree = 1;
     SessionPlan tp(c, 2);
     check(option(tp, "--vision-shard").empty() && option(tp, "--conversation-cache-slots").empty() &&
-          option(tp, "--draft").empty(), "explicit opt outs");
+          option(tp, "--draft").empty() &&
+          std::find(tp.args.begin(), tp.args.end(), "--no-prompt-cache") != tp.args.end(), "explicit opt outs");
     check(tp.settings.at("STRATA_HY4_FLASH_EP_LIVE_SLOTS") == "8" &&
           tp.settings.at("STRATA_HY4_FLASH_EP_THREADS") == "12", "CPU lane");
     check(tp.settings.at("STRATA_HY4_FLASH_EP_PROFILE") == "immutable" &&

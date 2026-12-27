@@ -25,7 +25,7 @@ struct SessionPlan {
         if constexpr (requires { cfg.max_context; })
             if (cfg.max_context) return parse_context(std::to_string(cfg.max_context));
         if (auto* s = launch_env("MAX_CONTEXT")) return parse_context(s);
-        return 16384;
+        return 262144;
     }
     explicit SessionPlan(const tundra::core::ExecutionConfig& config, int ranks, int requested_context = 0)
         : context(requested_context ? parse_context(std::to_string(requested_context)) : context_of(config)) {
@@ -61,6 +61,8 @@ struct SessionPlan {
         if (config.defaults.prompt_cache) {
             option("--conversation-cache-mib", "256");
             option("--conversation-cache-slots", "2");
+        } else {
+            args.emplace_back("--no-prompt-cache");
         }
         if (!config.expert_profile_path.empty()) {
             settings[ranks == 1 ? "STRATA_HY4_FLASH_SMART_PROFILE" : "STRATA_HY4_FLASH_EP_PROFILE"] =

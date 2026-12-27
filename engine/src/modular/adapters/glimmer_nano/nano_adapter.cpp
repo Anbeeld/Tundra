@@ -88,7 +88,7 @@ NcEngineOpts native_options(const AdapterPlan& plan, bool have_bank) {
     o.gpu_ids = c.device_ids;
     o.cpu_threads = c.cpu_lane_threads;
     o.mmproj_path = c.vision_path;
-    o.max_ctx = 8704;
+    o.max_ctx = c.max_context > 0 ? c.max_context : 262144;
     o.load_mtp = c.specdec_kind == Kind::MTP;
     if (o.load_mtp) o.mtp_depth = c.specdec_max_draft;
     o.expert_profile = c.expert_profile_path;
@@ -184,7 +184,8 @@ class NanoSession final : public detail::Session {
     std::string error_;
 public:
     NanoSession(const AdapterPlan& p, const core::RuntimeContext& ctx)
-        : Session(262144, 8704), steering_(ctx.hooks, p.config, 40, 3072),
+        : Session(262144, p.config.max_context > 0 ? p.config.max_context : 262144),
+          steering_(ctx.hooks, p.config, 40, 3072),
           hooks_(ctx.hooks), store_(ctx.expert_store), cache_(p.config.defaults.prompt_cache),
           depth_(p.config.specdec_kind == Kind::MTP ? p.config.specdec_max_draft : 0) {
 #ifdef SM_GN_GPU_PLUGINS

@@ -160,9 +160,12 @@ class GlimmerSession final : public detail::Session {
     }
 public:
     GlimmerSession(const AdapterPlan& plan, const core::RuntimeContext& ctx)
-        : Session(202048, 12288-17), cache_(plan.config.defaults.prompt_cache),
+        : Session(202048, (plan.config.max_context > 0 ? plan.config.max_context : 262144) - 17),
+          cache_(plan.config.defaults.prompt_cache),
           steering_(ctx.hooks, plan.config, 52, 6656) {
         const auto& c = plan.config;
+        const int cap = c.max_context > 0 ? c.max_context : 262144;
+        if (cap < 32 || cap > 262144) throw std::invalid_argument("Glimmer context must be in 32..262144");
         const bool external = bind(ctx, c);
         glimmer::Control control;
         if (!steering_.active() && !c.control_vectors.empty()) {
@@ -172,7 +175,7 @@ public:
                          ":" + std::to_string(v.layer_end < 0 ? 51 : v.layer_end));
         }
         engine_ = glimmer::open_stream(c.model_path, external ? "" : c.drafter_path, c.device_ids,
-            c.tp_degree, control, &steering_, steering_.active() ? residual : nullptr);
+            c.tp_degree, control, &steering_, steering_.active() ? residual : nullptr, cap);
     }
     int start(const std::vector<int>& ids) override { return engine_->start(ids, cache_); }
     bool round(std::vector<int>& ids) override { return engine_->next(ids); }

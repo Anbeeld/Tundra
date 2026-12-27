@@ -20,8 +20,8 @@ family's engine cannot take stops the start with a ModularFlagError (exit code 2
                               others --max-context.  A profile that spells it another way its engine reads (--ctx on
                               glimmer) keeps that spelling
     --no-vision               every family: no picture reader and no picture flags ("ui_vision_enabled": false)
-    --no-prompt-cache         hy41: STRATA_HY4_FLASH_NO_REUSE=1; qwen4: --prompt-cache 0; glimmer: cache_prompt=0 with every request;
-                              dsv41: STRATA_DS4_REUSE=0; hy4 (.strata): --session-reuse 0
+    --no-prompt-cache         hy41: STRATA_HY4_FLASH_NO_REUSE=1; qwen4: --prompt-cache 0; dsv41: STRATA_DS4_REUSE=0;
+                              hy4 (.strata): --session-reuse 0; glimmer, nano and inkling: --no-prompt-cache
     --no-tools                every family: a request's tools are not shown to the model and no MCP server is started
     --no-thinking             every family: a request that names no thinking level runs without thinking ("reasoning_effort": "none")
 
@@ -279,10 +279,15 @@ def _glimmer(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
     _native_vector(args, config, label, 51, "tundra-glimmer-sm86")
     if args.has("--model-dir"):
         if config.specdec == "off":
-            _refuse("--specdec off", label, "use the standard runner or the SM86 frontend with --no-draft")
+            args.drop("--draft-gguf")
+            args.put("--no-draft")
         if config.specdec == "dflash2" and args.has("--gguf") and not args.has("--draft-gguf"):
             _refuse("--specdec dflash2", label, "set --draft-gguf in the profile")
+        if not config.prompt_cache:
+            args.put("--no-prompt-cache")
         return
+    if not config.prompt_cache:
+        args.put("--no-prompt-cache")
     if config.specdec == "off":
         args.drop("--draft")
     elif config.specdec == "dflash2" and args.value("--draft") is None:
@@ -298,6 +303,8 @@ def _nano(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
         args.put("--mtp", "0")
     elif config.specdec == "mtp" and not (cfg.get("nemochonk_dmtp5") or args.has("--dmtp5")):
         args.put("--mtp", "1")
+    if not config.prompt_cache:
+        args.put("--no-prompt-cache")
 
 
 def _inkling(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
@@ -312,6 +319,8 @@ def _inkling(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
         cfg["drafting"] = "dspark"
         args.put("--draft", "dspark")
     _native_vector(args, config, label, 23)
+    if not config.prompt_cache:
+        args.put("--no-prompt-cache")
 
 
 def _dsv41(args: _Args, config, cfg: dict, env: dict, label: str) -> None:

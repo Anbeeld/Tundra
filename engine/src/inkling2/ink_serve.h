@@ -290,6 +290,7 @@ struct ParsedGen {
     bool prefill_only = false;
     bool slot_read = false;
     bool no_ckpt = false; // ckpt=0: save no prompt-end checkpoint for this request and keep the slot's (a continuation pass)
+    bool cache_prompt = true; // cache_prompt=0: bypass prefix reuse & checkpoints for this request
 };
 
 inline bool parse_id_list(const std::string& s, std::vector<int32_t>& out, std::string& err) {
@@ -371,6 +372,7 @@ inline bool parse_gen_cmd(const std::string& line, ParsedGen& r, std::string& er
         else if (key == "cvec") r.control_on = (d != 0.0);
         else if (key == "slot_read") r.slot_read = (d != 0.0);
         else if (key == "ckpt") r.no_ckpt = (d == 0.0);
+        else if (key == "cache_prompt") r.cache_prompt = (d != 0.0);
         else if (key == "image") r.images.push_back(pct_decode(val));
         else if (key == "hold") {
             size_t col = val.find(':');
@@ -522,6 +524,7 @@ struct ServeConfig {
     std::string draft_mode = "auto";  // auto | dspark | off
     bool force_cpu = false;
     bool anti_loop = true;
+    bool prompt_cache = true;
     // --tail-role-token ID (#7241, opt-in, -1 = off): the id of the token that opens a system turn (<|message_system|>).  A prompt that ends with a
     // short turn of that role (the thinking-effort turn Control puts at the END of the prompt, effort_position "end") has its prompt checkpoint one
     // token in front of that turn instead of at the end of the prompt, so a request that changes only the level reads only the tail.
@@ -820,7 +823,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         rq.slot = pg.slot;
         const uint64_t key=pg.control_on ? backend.control_digest() : 0;
         if (rq.bank_key!=key) {
-            park_current(rq);
+            if (cfg.prompt_cache) park_current(rq);
             rq.cached_prefix.clear();
             rq.shared_prefix.clear();
             rq.prompt_ckpt_prefix.clear();
@@ -916,7 +919,8 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         // A prompt with pictures (STRATA_INK_PIC_REUSE, default on) takes the same test, plus: the pictures inside the resident prefix must be the same pictures
         // (a SHA-256 of the exact pixels and the pad run's position, ink_pic_reuse.h). The shared (pinned) prefix stays text only.
         int reuse = 0;
-        if (pg.images.empty() || pic_reuse) {
+        const bool use_cache = cfg.prompt_cache && pg.cache_prompt;
+        if (use_cache && (pg.images.empty() || pic_reuse)) {
             int full_match = 0;
             if (!rq.cached_prefix.empty() && static_cast<int>(rq.cached_prefix.size()) < rq.prompt_len) {
                 const int clen = static_cast<int>(rq.cached_prefix.size());
@@ -1038,12 +1042,12 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         rq.cached_pics = rq.prompt_pics;
         if (reuse < static_cast<int>(rq.shared_prefix.size())) rq.shared_prefix.clear();
         rq.pin = pg.images.empty() ? pg.pin : 0;
-        rq.shared_pending = rq.pin > reuse && static_cast<int>(rq.shared_prefix.size()) != rq.pin;
+        rq.shared_pending = use_cache && rq.pin > reuse && static_cast<int>(rq.shared_prefix.size()) != rq.pin;
         rq.reused_tokens = reuse;
         // ckpt=0 (a later pass of one request: the thinking budget's wrap-up, a reply written again): the checkpoint of the
         // request's first pass, at the end of the prompt the client sends back, stays; this pass's longer prompt would replace it.
         // A prompt with pictures (pic_reuse) takes the checkpoint at its end too (or at the tail-role position when that is not inside a picture).
-        const bool ckpt_ok = pg.images.empty() || pic_reuse;
+        const bool ckpt_ok = use_cache && (pg.images.empty() || pic_reuse);
         rq.ckpt_at = pg.images.empty() ? prompt_ckpt_position(rq.prompt_ids, cfg.tail_role_token) : rq.prompt_len - 1;
         if (!pg.images.empty() && pic_reuse && cfg.tail_role_token >= 0) {
             const int at = prompt_ckpt_position(rq.prompt_ids, cfg.tail_role_token);
@@ -1772,7 +1776,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     if (disk_on) {
         const uint64_t w0 = conv_disk.written_bytes();
         for (int s = 0; s < P && conv_disk.written_bytes() - w0 < conv_disk.cap(); ++s) {
-            if (!reqs[s].active) park_current(reqs[s]);          // with a RAM park cache this parks it; without one it writes the file
+            if (cfg.prompt_cache && !reqs[s].active) park_current(reqs[s]);          // with a RAM park cache this parks it; without one it writes the file
         }
         // what the RAM park cache holds goes to files now (most recently used first)
         std::vector<size_t> order(parked.size());

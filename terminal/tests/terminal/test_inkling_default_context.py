@@ -31,7 +31,7 @@ class TheDefaultIs128K(unittest.TestCase):
     def test_the_engine_default_is_128k_too(self):
         # `strata-inkling` with no --max-context (BackendOpts::max_ctx); the plan lowers it with a line when the card cannot hold it
         text = (TERMINAL.parent / "engine" / "src" / "inkling2" / "ink_backend.h").read_text(encoding="utf-8")
-        self.assertRegex(text, r"int max_ctx = 131072;")
+        self.assertRegex(text, r"int max_ctx = 262144;")
 
     def test_there_is_no_smaller_default_for_any_kind_of_machine(self):
         # the per-class table of an earlier draft is gone: one number, 128K

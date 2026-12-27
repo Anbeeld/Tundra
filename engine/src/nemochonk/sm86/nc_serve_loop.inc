@@ -59,7 +59,7 @@ int sample_logits(const std::vector<float>& logits, float temp, float top_p, flo
     return nc_sample_logits(logits.data(), (int)logits.size(), NcSamplingParams{temp, top_p, min_p, top_k}, rng);
 }
 
-int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache = true) {
     const auto& cfg = eng.config();
     const auto& pl  = eng.placement();
     const int total_gpu_experts = pl.total_vram_experts + pl.total_peer_experts;
@@ -170,6 +170,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
             uint64_t seed = 0;
             bool has_seed = false;
             bool prefill_only = false;
+            bool req_cache_prompt = true;
             std::vector<std::string> image_paths;
             std::string tok_csv;
             std::string tok;
@@ -196,6 +197,9 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     } else if (k == "prefill") {
                         int iv = 0;
                         if (parse_i32_safe(v, iv) && iv != 0) prefill_only = true;
+                    } else if (k == "cache_prompt") {
+                        int iv = 1;
+                        if (parse_i32_safe(v, iv)) req_cache_prompt = (iv != 0);
                     } else if (k == "image") {
                         image_paths.push_back(nc_decode_serve_path(v));
                     } else if (k == "hold") {
@@ -233,6 +237,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
             const int step_chunk = std::max(1, eng.max_chunk());
             bool prefill_err = false;
             bool stopped_prefill = false;
+            const bool use_cache = prompt_cache && req_cache_prompt;
             int reused = 0;
             size_t effective_prompt_tokens = ids.size();
             double pp_ms = 0.0;
@@ -303,7 +308,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                 }
 
                 const int first_img_pos = replace_placeholders ? img_pos[0] : fallback_pos;
-                if (first_img_pos > 0) {
+                if (use_cache && first_img_pos > 0) {
                     const int reuse_lim = std::min<int>(first_img_pos + 1, (int)ids.size());
                     reused = eng.reuse_prefix(ids.data(), reuse_lim, err);
                     if (reused < 0) {
@@ -403,21 +408,26 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                 pp_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0).count();
             } else {
-                reused = eng.reuse_prefix(ids.data(), (int)ids.size(), err);
-                if (reused < 0) {
-                    std::printf("ERR %s\n", err.c_str());
-                    std::fflush(stdout);
-                    continue;
-                }
-                if (reused > 0) {
-                    std::printf("RESUME %d\n", reused);
-                    std::fflush(stdout);
+                if (!use_cache) {
+                    eng.reset_state();
+                    reused = 0;
+                } else {
+                    reused = eng.reuse_prefix(ids.data(), (int)ids.size(), err);
+                    if (reused < 0) {
+                        std::printf("ERR %s\n", err.c_str());
+                        std::fflush(stdout);
+                        continue;
+                    }
+                    if (reused > 0) {
+                        std::printf("RESUME %d\n", reused);
+                        std::fflush(stdout);
+                    }
                 }
 
                 const int delta = (int)ids.size() - reused;
-                const int split_pos = nc_prefix_split_pos(
+                const int split_pos = use_cache ? nc_prefix_split_pos(
                     ids.data(), (int)ids.size(), reused,
-                    TekkenTokenizer::ID_EOS, TekkenTokenizer::ID_INST_END);
+                    TekkenTokenizer::ID_EOS, TekkenTokenizer::ID_INST_END) : 0;
 
                 eng.reset_stats();
                 auto t0 = std::chrono::steady_clock::now();
@@ -464,7 +474,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
                     std::chrono::steady_clock::now() - t0).count();
             }
 
-            if (!stopped_prefill && image_paths.empty() && eng.cur_pos() >= 16) {
+            if (use_cache && !stopped_prefill && image_paths.empty() && eng.cur_pos() >= 16) {
                 eng.save_prefix_checkpoint();
             }
             if (stopped_prefill) {
@@ -586,7 +596,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
 
             const double tg_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - tg0).count();
-            if (gen_cnt > 0 && image_paths.empty() && eng.cur_pos() >= 16 &&
+            if (use_cache && gen_cnt > 0 && image_paths.empty() && eng.cur_pos() >= 16 &&
                 std::strcmp(finish, "hold") != 0 && std::strcmp(finish, "stopped") != 0) {
                 eng.save_prefix_checkpoint();
             }

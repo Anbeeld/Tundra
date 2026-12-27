@@ -1197,6 +1197,10 @@ int main(int argc, char** argv) {
             cfg.bopts.spec_plain = std::atof(next().c_str());
         } else if (a == "--dspark") {
             cfg.bopts.dspark_path = next();
+        } else if (a == "--no-prompt-cache") {
+            cfg.prompt_cache = false;
+        } else if (a == "--prompt-cache") {
+            cfg.prompt_cache = std::atoi(next().c_str()) != 0;
         } else if (a == "--vram-experts-gb") {
             cfg.bopts.vram_experts_gb = std::atof(next().c_str());
         } else if (a == "--ram-experts-gb") {

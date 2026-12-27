@@ -80,7 +80,7 @@ struct Options {
 
 // Prefer an explicit companion. Ambiguity is an error, not a dependence
 // on directory enumeration order or on which quantization was installed last.
-std::string companion(const std::string& model, std::string_view prefix) {
+[[maybe_unused]] std::string companion(const std::string& model, std::string_view prefix) {
     if (model.empty()) return {};
     const fs::path path(model);
     auto dir = fs::is_directory(path) ? path : path.parent_path();
@@ -96,13 +96,13 @@ std::string companion(const std::string& model, std::string_view prefix) {
     return found;
 }
 
-std::string strength(float value) {
+[[maybe_unused]] std::string strength(float value) {
     char buffer[48];
     auto result = std::to_chars(buffer, buffer+sizeof(buffer), value);
     return {buffer, result.ptr};
 }
 
-void translate(Options& o, ExecutionConfig& c, bool spec, bool offload, bool tp) {
+void translate(Options& o, ExecutionConfig& c, bool spec, [[maybe_unused]] bool offload, [[maybe_unused]] bool tp) {
     auto* adapter = AdapterRegistry::instance().find_by_family(family);
     require(adapter != nullptr, "missing model adapter");
     const auto caps = adapter->capabilities();
@@ -144,8 +144,27 @@ void translate(Options& o, ExecutionConfig& c, bool spec, bool offload, bool tp)
         require(!o.has("--port"), "tool/thinking policy must be set by the HTTP frontend");
         if (serve) std::fprintf(stderr, "%s: tools and thinking are controlled by the caller supplying token IDs\n", family);
     }
+    if (c.max_context > 0) {
+        const std::string ctx = std::to_string(c.max_context);
+#if defined(SM_RUN_glimmer)
+#ifdef SM_RUN_SM86
+        o.drop("--max-ctx");
+        o.set("--capacity", ctx);
+#else
+        o.drop("--capacity");
+        o.set("--ctx", ctx);
+#endif
+#elif defined(SM_RUN_nano)
+        o.set("--ctx", ctx);
+#elif defined(SM_RUN_inkling)
+        o.drop("--ctx");
+        o.set("--max-context", ctx);
+#else
+        o.set("--max-context", ctx);
+#endif
+    }
     const bool nvme = c.offload_tier == OffloadTier::NVMe;
-    const bool ram = c.offload_tier == OffloadTier::RAM;
+    [[maybe_unused]] const bool ram = c.offload_tier == OffloadTier::RAM;
 #if defined(SM_RUN_glimmer)
     require(!ram && !nvme, "dense Glimmer supports only --offload vram");
 #ifdef SM_RUN_SM86
@@ -208,16 +227,13 @@ void translate(Options& o, ExecutionConfig& c, bool spec, bool offload, bool tp)
     }
     if (!c.defaults.vision && serve && !gguf)
         throw std::invalid_argument("embedded Pixtral cannot be disabled in this native server");
-    if (serve && !c.defaults.prompt_cache) throw std::invalid_argument("SM86 Nano server cannot disable prefix reuse");
+    if (!c.defaults.prompt_cache) o.args.push_back("--no-prompt-cache");
 #else
     require(c.tp_degree == 1, "Nano TP4 requires tundra-nemochonk-sm86");
     require(!nvme, "NVMe requires tundra-nemochonk-sm86");
     if (!c.drafter_path.empty()) o.set("--mtp-dir", c.drafter_path);
     if (ram && !o.has("--vram-reserve-gb")) o.set("--vram-reserve-gb", "0.5");
-    if (!c.defaults.prompt_cache) {
-        require(!o.has("--port"), "the Nano HTTP server cannot disable prefix reuse");
-        o.args.push_back("--no-prompt-cache");
-    }
+    if (!c.defaults.prompt_cache) o.args.push_back("--no-prompt-cache");
 #endif
     if (!c.defaults.thinking) o.set("--reasoning", "none");
     if (spec) {
@@ -229,7 +245,7 @@ void translate(Options& o, ExecutionConfig& c, bool spec, bool offload, bool tp)
     require(c.ep_degree <= 2 && (c.ep_degree == 1 || !o.has("--layer-split")), "Inkling supports only EP2 without layer splitting");
     o.ranks(c.ep_degree);
     if (!c.defaults.vision) o.drop("--vision");
-    if (serve && !c.defaults.prompt_cache) throw std::invalid_argument("native Inkling server cannot disable prefix reuse");
+    if (!c.defaults.prompt_cache) o.args.push_back("--no-prompt-cache");
     if (nvme && !o.has("--ssd-experts")) o.args.push_back("--ssd-experts");
     if (offload && !nvme) require(!o.has("--ssd-experts"), "--ssd-experts conflicts with --offload");
     if (ram && !o.has("--vram-reserve-mib")) o.set("--vram-reserve-mib", "512");
@@ -272,8 +288,8 @@ void translate(Options& o, ExecutionConfig& c, bool spec, bool offload, bool tp)
     if (!c.expert_profile_path.empty() && !o.has("--profile-readonly")) o.args.push_back("--profile-readonly");
 #endif
     if (!c.control_vectors.empty()) {
-        const auto& v = c.control_vectors.front();
 #if defined(SM_RUN_SM86)
+        const auto& v = c.control_vectors.front();
         o.set("--cvec", v.path);
         o.set("--cvec-scale", strength(v.scale));
 #ifdef SM_RUN_glimmer

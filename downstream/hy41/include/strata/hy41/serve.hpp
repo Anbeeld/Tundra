@@ -42,6 +42,7 @@ struct ServeState {
     DflyWindow dfly_window = DflyWindow::fixed;   ///< `--draft-window`: how much of the window a round uses
     int conversation_cache_mib = 0;
     int conversation_cache_slots = 4;
+    bool prompt_cache = true;
 };
 
 /// Read requests until QUIT or end of input. Returns the process's exit code.

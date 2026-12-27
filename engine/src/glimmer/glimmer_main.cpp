@@ -477,6 +477,16 @@ int run_serve_line_proto(GlimmerEngine& engine, int capacity, int gpus, bool pro
                 double prompt_ms = 0.0;
                 int reused = 0;
                 std::string berr;
+                // Paged admission may share any other live slot's pages. Never
+                // cancel somebody else's request or silently reuse on opt-out.
+                if (n_slots > 1 && !r.cache_prompt) {
+                    if (engine.batch_active_count() > 0) {
+                        std::printf("ERR BGEN: cache_prompt=0 needs an idle batch or --no-prompt-cache\n");
+                        std::fflush(stdout);
+                        continue;
+                    }
+                    for (int i = 0; i < n_slots; ++i) engine.batch_cancel(i);
+                }
                 const bool admitted = engine.batch_admit(
                     bg.slot, r.ids, r.max_new, to_sample_options(r.smp),
                     first_tok, done, prompt_ms, reused, berr);
@@ -1589,6 +1599,7 @@ int main(int argc, char** argv) {
         }
 
         GlimmerEngineOptions opts;
+        opts.max_context = 262144;
         int max_tokens = 128;
         std::string ids_arg;
         SampleOptions cli_opts;
@@ -1606,6 +1617,8 @@ int main(int argc, char** argv) {
                 return export_tokenizer(argv[i + 1], argv[i + 2]);
             } else if (a == "--no-prompt-cache") {
                 prompt_cache = false;
+            } else if (a == "--prompt-cache" && i + 1 < argc) {
+                prompt_cache = std::atoi(argv[++i]) != 0;
             } else if (a == "--model" && i + 1 < argc) {
                 opts.target_gguf = argv[++i];
             } else if (a == "--draft" && i + 1 < argc) {
@@ -1784,6 +1797,10 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (serve_line_proto && !prompt_cache && opts.parallel_slots > 1) {
+            std::fprintf(stderr, "[glimmer] --no-prompt-cache: using one slot to disable shared KV pages\n");
+            opts.parallel_slots = 1;
+        }
         GlimmerEngine engine(opts);
         for (int d = 0; d < opts.gpus; ++d) {
             std::fprintf(stderr, "rank %d device bytes %zu (%.2f GiB)\n",
@@ -1865,7 +1882,7 @@ int main(int argc, char** argv) {
                 if (get_json_num(line, "seed", v)) sopts.seed = static_cast<uint64_t>(v);
                 const bool stream = get_json_bool(line, "stream", false);
                 const bool feedback = get_json_bool(line, "feedback", false);
-                const bool reuse = get_json_bool(line, "reuse", true);
+                const bool reuse = prompt_cache && get_json_bool(line, "reuse", true);
 
                 RunStats stats;
                 auto gen = engine.generate(ids, lim, sopts, reuse, stats,

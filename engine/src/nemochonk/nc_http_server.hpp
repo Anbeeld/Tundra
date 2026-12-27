@@ -64,6 +64,7 @@ struct NcHttpServerConfig {
     uint64_t default_seed = 42;
     bool has_default_seed = false;
     int default_max_tokens = 2048;
+    bool prompt_cache = true;
 };
 
 using NcSampleFn = std::function<int(const std::vector<float>&, float, float, float, int, std::mt19937_64&)>;
@@ -927,7 +928,9 @@ inline int run_openai_http_server(NcEngine& eng,
 #endif
         const bool has_images = !image_urls.empty() && eng.has_mmproj();
         // Pictures are not in prompt_ids, so a reused text prefix would skip them (the image path needs cache_n == 0): start a picture request fresh (#11017).
-        const int cache_n = nc_http_should_reuse_prefix(has_images)
+        const auto* cache = jreq.get("cache_prompt");
+        const bool use_cache = scfg.prompt_cache && (!cache || cache->as_bool(cache->type == JVal::Num && cache->n != 0));
+        const int cache_n = use_cache && nc_http_should_reuse_prefix(has_images)
                                 ? eng.reuse_prefix(prompt_ids.data(), (int)prompt_ids.size(), err)
                                 : (eng.reset_state(), 0);
         if (cache_n < 0) {
@@ -949,7 +952,7 @@ inline int run_openai_http_server(NcEngine& eng,
         const int split_pos = nc_prefix_split_pos(
             prompt_ids.data(), (int)prompt_ids.size(), cache_n,
             TekkenTokenizer::ID_EOS, TekkenTokenizer::ID_INST_END);
-        if (nc_http_should_split_prefix(has_images, split_pos, cache_n, (int)prompt_ids.size())) {
+        if (use_cache && nc_http_should_split_prefix(has_images, split_pos, cache_n, (int)prompt_ids.size())) {
             if (!eng.forward_tokens(prompt_ids.data() + cache_n, split_pos - cache_n, false, nullptr, nullptr, err)) {
                 send_json_response(cli, 500, "Internal Server Error", "{\"error\":{\"message\":\"" + json_escape(err) + "\",\"type\":\"server_error\"}}", cors_hdrs);
                 nc_close_sock(cli);
@@ -998,7 +1001,7 @@ inline int run_openai_http_server(NcEngine& eng,
         }
         auto t_pp1 = std::chrono::steady_clock::now();
         double pp_ms = std::chrono::duration<double, std::milli>(t_pp1 - t_pp0).count();
-        if ((int)prompt_ids.size() >= 16) eng.save_prefix_checkpoint();
+        if (use_cache && !has_images && (int)prompt_ids.size() >= 16) eng.save_prefix_checkpoint();
 
         bool client_alive = true;
         if (stream) {
@@ -1242,7 +1245,7 @@ inline int run_openai_http_server(NcEngine& eng,
         }
 
         auto t_tg1 = std::chrono::steady_clock::now();
-        if (gen_cnt > 0 && eng.cur_pos() >= 16) eng.save_prefix_checkpoint();
+        if (use_cache && !has_images && gen_cnt > 0 && eng.cur_pos() >= 16) eng.save_prefix_checkpoint();
         double tg_ms = std::chrono::duration<double, std::milli>(t_tg1 - t_tg0).count();
         const int pp_total_n = (int)prompt_ids.size();
         const int pp_n = delta_n;
