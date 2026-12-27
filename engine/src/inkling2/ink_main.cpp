@@ -1385,7 +1385,8 @@ int main(int argc, char** argv) {
         const char* q8e = std::getenv("STRATA_INK_Q8_0_DENSE");
         ink2::gguf_detail::keep_q8_0_dense() = !(q8e && q8e[0] == '0');
     }
-    ink2::gguf_detail::compact_trunk_allowed() = ink2::gguf_detail::compact_policy(cfg, ink2::ink_cuda_compact_trunk_supported);
+    ink2::gguf_detail::compact_trunk_allowed() = ink2::gguf_detail::compact_policy(
+        cfg, ink2::ink_cuda_ampere_gsq_supported, ink2::ink_cuda_compact_trunk_supported);
 #endif
 #if defined(INKLING_ENABLE_HIP) && !defined(INKLING_ENABLE_CUDA)
     // One HIP GPU: a GSQ-RCO file may compact its trunk (Q8_ROW unembed, embedding in pinned host RAM; the loader decides per file, STRATA_INK_GGUF_COMPACT=0 / 1 overrides)

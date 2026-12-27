@@ -5,9 +5,11 @@ everywhere else it expands them to BF16 (a larger trunk). The two shares were ca
 (RTX 3060 Ti 7.66 GiB free, RTX 3060 11.63 GiB free, UD-IQ4_XS and UD-Q4_K_XL alike); one NVFP4 expert takes 4.479 MB on the card."""
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TERMINAL = Path(__file__).resolve().parents[2]
 if str(TERMINAL) not in sys.path:
@@ -77,6 +79,27 @@ class DenseShare(unittest.TestCase):
             self.assertEqual(F.dense_gb_for("UD-Q4_K_XL", be, 86), bf16, be)
         for b in ("SQ-10", "SQ-15", "SQ-20"):                                         # .strata packs have no Q8_0 dense path
             self.assertEqual(F.dense_gb_for(b, "cuda", 86), F.BUILDS[b]["dense_gb"])
+
+    def test_gsq_rco_uses_compact_share_on_sm80_sm86_sm89(self):
+        compact = F.BUILDS["GSQ-RCO-IQ3_S"]["dense_gb_q8"]
+        bf16 = F.BUILDS["GSQ-RCO-IQ3_S"]["dense_gb"]
+        for sm in (80, 86, 89):
+            self.assertEqual(F.dense_gb_for("GSQ-RCO-IQ3_S", "cuda", sm), compact, sm)
+        for sm in (None, 61, 70, 75, 120, 121):
+            self.assertEqual(F.dense_gb_for("GSQ-RCO-IQ3_S", "cuda", sm), bf16, sm)
+        self.assertEqual(F.dense_gb_for("GSQ-RCO-IQ3_S", "cuda", 89, split=True), bf16)
+        for be in (None, "hip", "sycl", "metal"):
+            self.assertEqual(F.dense_gb_for("GSQ-RCO-IQ3_S", be, 89), bf16, be)
+
+    def test_compact_veto_and_brand_precedence(self):
+        build = "GSQ-RCO-IQ3_S"
+        for name in ("INK_Q8_0_DENSE", "INK_GGUF_COMPACT"):
+            for prefix in ("STRATA_", "TUNDRA_"):
+                with mock.patch.dict(os.environ, {prefix + name: "0"}, clear=True):
+                    self.assertEqual(F.dense_gb_for(build, "cuda", 89), F.BUILDS[build]["dense_gb"])
+                    self.assertEqual(F.dense_gb_for("UD-Q4_K_XL", "cuda", 89), F.BUILDS["UD-Q4_K_XL"]["dense_gb"])
+            with mock.patch.dict(os.environ, {"TUNDRA_" + name: "1", "STRATA_" + name: "0"}, clear=True):
+                self.assertEqual(F.dense_gb_for(build, "cuda", 89), F.BUILDS[build]["dense_gb_q8"])
 
     def test_an_unknown_card_never_gets_the_smaller_share(self):
         no_sm = _plan("UD-Q4_K_XL", 11.63)

@@ -402,13 +402,15 @@ struct GgufAdapter {
         bool compact_trunk = false;
         gguf_detail::ampere_planar = false;
         if (gguf_detail::compact_trunk_allowed() && is_rewrite_layout) {
-            bool rco = false;
+            bool has_rco_type = false, has_nvfp4 = false;
             for (int il = 0; il < 64; ++il) {
                 const strata::TensorInfo* tg = model->find("blk." + std::to_string(il) + ".ffn_gate_up_exps.weight");
                 const strata::TensorInfo* td = model->find("blk." + std::to_string(il) + ".ffn_down_exps.weight");
                 if (!tg || !td) break;
-                if (gguf_detail::type_is_rco_only(tg->type) || gguf_detail::type_is_rco_only(td->type)) rco = true;
+                if (gguf_detail::type_is_rco_only(tg->type) || gguf_detail::type_is_rco_only(td->type)) has_rco_type = true;
+                if (tg->type == 40 || td->type == 40) has_nvfp4 = true;
             }
+            const bool rco = gguf_detail::ink_gsq_experts(has_rco_type, has_nvfp4);
             const char* ce = std::getenv("STRATA_INK_GGUF_COMPACT");
             compact_trunk = (ce && ce[0] == '0') ? false : ((ce && ce[0] == '1') ? true : rco);
             gguf_detail::ampere_planar = gguf_detail::ampere_compact && compact_trunk && rco;

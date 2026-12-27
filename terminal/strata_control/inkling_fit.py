@@ -272,19 +272,25 @@ N_EXPERTS_TOTAL = 3072
 # dense_gb (2.45) is the share when the loader expands the Q8_0 matrices to BF16; dense_gb_q8 (1.60) when it keeps them as the file has them (INKSPEED's
 # c60259fa6, load line trunk= 3.93 -> 2.9 GB on an sm_86 card). Both are what the engine really placed with no cap (--vram-experts-gb 50):
 #   BF16: RTX 3060 Ti 7.66 GiB free 2.24 GB, RTX 3060 11.63 GiB free 6.49 GB;  Q8_0: 3060 Ti 3.19 GB (703 / 721 experts), 3060 7.49 GB (1663 / 1681).
-# A GGUF build's dense share of the card depends on how the loader keeps the file's Q8_0 matrices: on ONE CUDA card of compute capability 8.0 or
-# newer, without a layer split, they stay Q8_0 (int8 tensor cores; the embedding too); everywhere else they are expanded to BF16 (c60259fa6,
-# STRATA_INK_Q8_0_DENSE=0 forces the BF16 way). The card's compute capability is not always known: unknown means the BF16 way (the larger share).
-# Only consumer Ampere (sm 86) keeps them: the int8 dense GEMM is slower than BF16 at one token on an RTX 4090 (sm 89: 95.4 against 103.7 tok/s) and on an
+# GSQ-RCO uses a separate compact trunk on one SM80/86/89. Unknown or split cards get the larger estimate.
+# Only consumer Ampere (sm 86) keeps the regular Q8_0 matrices: the int8 dense GEMM is slower than BF16 at one token on an RTX 4090 (sm 89: 95.4 against 103.7 tok/s) and on an
 # RTX 5090 (sm 120: 98 against 133), and sm 80 is unmeasured (ink_cuda_q8f_supported in the engine returns the same set).
 Q8_DENSE_SMS = (86,)
+GSQ_COMPACT_SMS = (80, 86, 89)
 
 
 def dense_gb_for(build: str, backend: str | None = None, sm: int | None = None, split: bool = False) -> float:
     info = BUILDS[build]
+    gsq = build.startswith("GSQ-RCO-")
+    sms = GSQ_COMPACT_SMS if gsq else Q8_DENSE_SMS
     if (info.get("format") == "gguf" and "dense_gb_q8" in info and str(backend or "").strip().lower() == "cuda"
-            and sm is not None and int(sm) in Q8_DENSE_SMS and not split):
-        return float(info["dense_gb_q8"])
+            and sm is not None and int(sm) in sms and not split):
+        # Match the native startup aliases and compact_policy. A forced non-planar
+        # layout has no measured compact share here, so reserve the larger amount.
+        q8 = os.getenv("TUNDRA_INK_Q8_0_DENSE", os.getenv("STRATA_INK_Q8_0_DENSE", ""))
+        compact = os.getenv("TUNDRA_INK_GGUF_COMPACT", os.getenv("STRATA_INK_GGUF_COMPACT", ""))
+        if not q8.startswith("0") and (not gsq or compact in ("", "1")):
+            return float(info["dense_gb_q8"])
     return float(info["dense_gb"])
 
 

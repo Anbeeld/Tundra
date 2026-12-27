@@ -427,7 +427,7 @@ __global__ void __launch_bounds__(128, 2) k_ink_attn_tc(
     // Delay the deepest FP16 refill to keep the score tile in registers.
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
     constexpr bool late_load = FMT == 0 && D == 3;
-#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 860
+#elif defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890)
     constexpr bool late_load = FMT == 0 && D == 3 && NBUF == 2;
 #else
     constexpr bool late_load = false;

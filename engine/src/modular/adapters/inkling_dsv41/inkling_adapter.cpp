@@ -60,7 +60,8 @@ struct LoadPolicy {
         // The native CLI normally sets the drafter environment in compact_policy.
         // Selection here is scoped to the loader thread instead.
         struct { const ink2::BackendOpts& bopts; std::string_view draft_mode; } loader{opts, "off"};
-        compact_trunk_allowed() = compact_policy(loader, ink2::ink_cuda_compact_trunk_supported);
+        compact_trunk_allowed() = compact_policy(
+            loader, ink2::ink_cuda_ampere_gsq_supported, ink2::ink_cuda_compact_trunk_supported);
         strata::ink::modular_dspark = opts.enable_dspark;
     }
     ~LoadPolicy() {

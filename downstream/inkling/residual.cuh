@@ -8,7 +8,7 @@
 template<int Columns>
 __device__ __forceinline__ bool ink_mix_weights(const float (*part)[Columns][8],
         float (*prob)[8], int queries, int states, int D, float inv_width) {
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860)
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890)
     if (threadIdx.x < 32) {
         const int q=threadIdx.x/8, state=threadIdx.x%8;
         const bool valid=q<queries && state<states;

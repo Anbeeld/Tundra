@@ -2384,7 +2384,7 @@ __device__ __forceinline__ void sk_unpack64_g_to_u32(const uint8_t* pl, int g, u
 #pragma unroll
         for (int i = 0; i < 16; ++i) {
             const int b0 = g * 64 + i * 4;
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860)
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860 || __CUDA_ARCH__ == 890)
             const int byte = b0 / 5, offset = b0 % 5;
             uint32_t word = uint32_t(kS15Packed[pl[byte]] >> (8 * offset));
             if (offset > 1) word |= uint32_t(kS15Packed[pl[byte + 1]]) << (8 * (5 - offset));

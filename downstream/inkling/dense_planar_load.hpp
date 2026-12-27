@@ -16,22 +16,34 @@
 inline constexpr int kFmtQ8_0P_Load = 106;
 
 // The front end has already checked single-device support. Only opt in
-// automatically for an SM86 GSQ trunk; never compact unrelated GGUF files.
+// automatically for an SM80/SM86/SM89 GSQ trunk; never compact unrelated GGUF files.
 inline bool ampere_compact = false;
 inline bool ampere_planar = false;
 inline bool& keep_q8_0_dense();
-template<class Config, class Supported>
-inline bool compact_policy(const Config& cfg, Supported supported) {
-    const bool explicit_dspark = cfg.draft_mode != "off" && !cfg.bopts.dspark_path.empty();
-    const char* e = std::getenv("STRATA_INK_GGUF_COMPACT");
-    ampere_compact = allow_prefold && keep_q8_0_dense();
-    if (ampere_compact && explicit_dspark && !std::getenv("STRATA_INK_DRAFTER")) {
+inline constexpr bool ink_gsq_cc(int cc) { return cc == 80 || cc == 86 || cc == 89; }
+
+// Legacy UD builds can mix IQ and NVFP4 experts. Do not extend the old
+// SM86 heuristic to those builds on cards that normally use BF16 dense.
+inline bool ink_gsq_experts(bool has_rco_type, bool has_nvfp4) {
+    return has_rco_type && (!has_nvfp4 || !ampere_compact || keep_q8_0_dense());
+}
+
+template<class Config, class AutoSupported, class Supported>
+inline bool compact_policy(const Config& cfg, AutoSupported auto_supported, Supported supported) {
+    const bool explicit_dspark = cfg.draft_mode != "off" && cfg.draft_mode != "dflash2" && !cfg.bopts.dspark_path.empty();
+    const bool named_dspark = cfg.draft_mode == "dspark";
+    const char* q8e = std::getenv("STRATA_INK_Q8_0_DENSE");
+    const bool dense_ok = !(q8e && q8e[0] == '0');
+    ampere_compact = allow_prefold && dense_ok && auto_supported(cfg.bopts.gpu_index);
+    if ((named_dspark || (ampere_compact && explicit_dspark)) && !std::getenv("STRATA_INK_DRAFTER")) {
 #ifdef _WIN32
         _putenv_s("STRATA_INK_DRAFTER", "dspark");
 #else
         setenv("STRATA_INK_DRAFTER", "dspark", 0);
 #endif
     }
+    // Read after updating the environment: do not retain a CRT pointer across _putenv_s.
+    const char* e = std::getenv("STRATA_INK_GGUF_COMPACT");
     if (e && *e) return allow_prefold && !std::strcmp(e, "1") && supported(cfg.bopts.gpu_index);
     return ampere_compact;
 }

@@ -1,6 +1,6 @@
 # Inkling 2 Mini GSQ-RCO on a single CUDA device
 
-Use a public IQ3_XXS or IQ2_S target and the matching projector and drafter from
+Use an IQ3_S, IQ3_XXS or IQ2_S target and the matching projector and drafter from
 [ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF).
 
 ```sh
@@ -22,11 +22,13 @@ interleaved RGB input. The original weight files stay unchanged.
 ## Reproducing comparisons
 
 - Plain decoding uses `--draft off` with no drafter path.
-- A single SM86 CUDA card selects the compact GSQ-RCO trunk with planar
-  Q8_0 attention, BF16 sink and Q8_ROW controllers and output projection.
-  An explicit DSpark path selects DSpark when drafting is enabled. Keep
-  `TUNDRA_INK_DRAFTER=dspark` explicit on other targets. The compact
-  trunk changes dense and output arithmetic relative to BF16.
+- A single SM80, SM86 or SM89 CUDA card selects the compact GSQ-RCO trunk
+  with planar Q8_0 attention, BF16 sink and Q8_ROW controllers and output
+  projection. Use `--draft dspark --dspark FILE` for the three-layer sidecar:
+  selecting the mode alone does not import the prefolded layout. With
+  automatic compaction, `--draft auto --dspark FILE` also selects DSpark.
+  An explicit `TUNDRA_INK_DRAFTER` takes priority, including `off`.
+  The compact trunk changes dense and output arithmetic relative to BF16.
 - `TUNDRA_INK_STOCK_IQ1_M=1` additionally reproduces the v0.2.43 SF4
   conversion of IQ1_M layers for comparisons. Leave it unset to run native
   IQ1_M. A conversion can change generated tokens.
@@ -35,8 +37,8 @@ interleaved RGB input. The original weight files stay unchanged.
   1 through 8. To compare with G32 use `TUNDRA_INK_VERIFY_IQ=1` and
   `TUNDRA_INK_M1_IQ_TC=0` together. To disable grouped dispatch set
   both switches to 0.
-- Prefix lookup lets single-slot DSpark on sm_86 propose a repeated
-  suffix before running the drafter. It looks back up to 8192 tokens, matches
+- Prefix lookup lets single-slot DSpark on sm_80, sm_86 and sm_89 propose a
+  repeated suffix before running the drafter. It looks back up to 8192 tokens, matches
   3 to 32 IDs, and offers up to 7 tokens. The target still verifies every
   proposal. No match falls through to the existing beam search. Defaults
   for this path are beam 1, cost 18 and plain 1. Explicit spec options
@@ -67,6 +69,8 @@ double accumulation of decoded weights, both with and without rounded inputs.
 ```sh
 c++ -std=c++20 -O2 downstream/inkling/test_lookup.cpp -o "$TMPDIR/lookup_test"
 "$TMPDIR/lookup_test"
+c++ -std=c++20 -O2 downstream/inkling/test_policy.cpp -o "$TMPDIR/policy_test"
+"$TMPDIR/policy_test"
 inc="-Iengine/src/inkling2/cuda -Iengine/include -I$B/strata_geometry"
 nvcc -O3 -arch=sm_86 -std=c++20 --expt-relaxed-constexpr $inc \
   -DINK_VERIFY_IQ_CPU_REFERENCE engine/src/inkling2/cuda/ink_verify_iq_test.cu \
