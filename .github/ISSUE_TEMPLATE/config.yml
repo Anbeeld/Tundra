@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Troubleshooting and known issues
-    url: https://github.com/Niko1221/Strata/blob/main/docs/TROUBLESHOOTING.md
-    about: Symptom-to-fix table for crashes, out of memory, hangs, and port problems.
+  - name: Build & Model Guides
+    url: https://github.com/alesha-pro/Tundra/blob/main/downstream/docs/BUILDING.md
+    about: Build presets, CUDA 12.8 setup, and model configuration notes.
+  - name: RTX 3090 Benchmarks
+    url: https://github.com/alesha-pro/Tundra/blob/main/downstream/docs/BENCHMARKS.md
+    about: Reference single-card and multi-GPU Ampere measurements.

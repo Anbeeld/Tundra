@@ -7,7 +7,7 @@ body:
     value: |
       The title must start with **[Benchmark]**. Keep it, and add the GPU and model after it.
 
-      To share a full report, follow the [community benchmark guide](https://github.com/Niko1221/Strata/blob/main/docs/COMMUNITY_BENCHMARKS.md) and open a results-only pull request. The standard protocol is a [draft](https://github.com/Niko1221/Strata/blob/main/docs/BENCHMARK_PROTOCOL.md); existing tools do not implement it yet.
+      To share a full report, follow the [community benchmark guide](https://github.com/alesha-pro/Tundra/blob/main/downstream/docs/BENCHMARKS.md) and open a results-only pull request. The standard protocol is a [draft](https://github.com/alesha-pro/Tundra/blob/main/downstream/docs/BENCHMARKS.md); existing tools do not implement it yet.
 
       Report only real measurements you produced yourself, including both decode and prefill numbers, poor results, and failed requests. Unverified estimates or AI-generated benchmark claims will be closed.
   - type: dropdown
@@ -31,7 +31,7 @@ body:
     id: what
     attributes:
       label: What did you measure, or what went wrong
-      description: Hardware (GPU and VRAM, CPU, RAM, OS), Strata version or commit SHA, model and quantization, exact command, decode and prefill numbers, and raw logs or PR link.
+      description: Hardware (GPU and VRAM, CPU, RAM, OS), Tundra version or commit SHA, model and quantization, exact command, decode and prefill numbers, and raw logs or PR link.
     validations:
       required: true
   - type: dropdown
