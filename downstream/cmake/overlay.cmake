@@ -30,6 +30,12 @@ function(tundra_outputs dir)
       continue()
     endif()
     set_target_properties("${target}" PROPERTIES OUTPUT_NAME "${name}")
+    if(target STREQUAL "nc_tp_probe" OR target STREQUAL "glimmer86_probe")
+      target_compile_definitions("${target}" PRIVATE
+        "$<$<COMPILE_LANGUAGE:CUDA>:main=tundra_probe_main>"
+        "$<$<COMPILE_LANGUAGE:CXX>:TUNDRA_PROBE_NAME=\"${name}\">")
+      target_sources("${target}" PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../brand/probe_main.cpp")
+    endif()
   endforeach()
   get_property(children DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
   foreach(child IN LISTS children)

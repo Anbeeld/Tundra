@@ -956,9 +956,9 @@ class Assembler:
             "total_tokens": prompt + n}
         # #3796 / (a): the markers /v1/chat/completions carries, at the top level of the response object
         if done.get("rejected_tool_calls"):
-            self.response["strata_rejected_tool_calls"] = done["rejected_tool_calls"]
+            self.response["tundra_rejected_tool_calls"] = done["rejected_tool_calls"]
         if done.get("unread_tool_markup"):
-            self.response["strata_unread_tool_markup"] = done["unread_tool_markup"]
+            self.response["tundra_unread_tool_markup"] = done["unread_tool_markup"]
         if length:
             self.response["status"] = "incomplete"
             self.response["incomplete_details"] = {"reason": "max_output_tokens"}

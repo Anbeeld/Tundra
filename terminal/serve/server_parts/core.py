@@ -196,7 +196,7 @@ def slot_save_dir(value, base: str | None = None) -> str:
 
 def closest_declared(name: str, declared: list[str]) -> str | None:
     """#5904 / #5933: the declared tool name an undeclared one comes closest to (`read_file` -> `read`), for the hint in
-    strata_rejected_tool_calls; None when none is clearly close.  The one declared name the written one contains or is
+    tundra_rejected_tool_calls; None when none is clearly close.  The one declared name the written one contains or is
     contained in (ignoring case and `_` / `-` / `.`), else the best difflib match at a ratio of 0.75 or more."""
     import difflib
     if not name or not declared:
@@ -291,7 +291,7 @@ _EMPTY_ENVELOPES = re.compile(r"\s*(?:<tool_call>\s*</tool_call>\s*)+")   # only
 class ToolMarkupHold:
     """(a) The answer's text from a tool-call opener at a line start is held back until the reply goes on past the block
     (then it is sent as it is) or ends in it (then the server may write the reply's end again, once, in place of it).
-    Unarmed it holds nothing; it always keeps the text it sent, for strata_unread_tool_markup."""
+    Unarmed it holds nothing; it always keeps the text it sent, for tundra_unread_tool_markup."""
 
     def __init__(self, armed: bool):
         self.armed = armed

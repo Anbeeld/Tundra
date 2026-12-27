@@ -128,7 +128,7 @@ def run() -> None:
 
         async def monitor():
             src = ov.Source(ov.metrics("reading"))
-            info = {"url": "http://127.0.0.1:8080", "urls": ["http://127.0.0.1:8080", "http://192.168.88.21:8080"], "key": "sk-strata-abcdefghijklmn",
+            info = {"url": "http://127.0.0.1:8080", "urls": ["http://127.0.0.1:8080", "http://192.168.88.21:8080"], "key": "sk-tundra-abcdefghijklmn",
                     "model": "qwen3.8-flash-next-iq3_xxs", "context": 32768, "profile": "launch-x", "name": "Demo"}
             app = LaunchMonitor(src, None, info=info, interval=30)
             async with app.run_test(size=(120, 36)) as pilot:

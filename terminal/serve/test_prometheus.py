@@ -84,7 +84,7 @@ class Units(unittest.TestCase):
     def test_decoding_slots_count_as_generating(self):
         slots = [{"state": state} for state in ("idle", "reading", "decoding", "generating")]
         got = parse(render({"engine": {"model": "m"}, "live": {"slots": slots}}, Latencies().snapshot()))
-        counts = {labels: count for (name, labels), count in got.items() if name == "strata:live_slots"}
+        counts = {labels: count for (name, labels), count in got.items() if name == "tundra:live_slots"}
         self.assertEqual(counts, {'model_name="m",state="idle"': 1, 'model_name="m",state="reading"': 1,
                                   'model_name="m",state="generating"': 2})
 
@@ -98,15 +98,15 @@ class Units(unittest.TestCase):
                           "cpu": 12.5, "ram_used": 8 << 30, "ram_total": 64 << 30}}
         got = parse(render(m, Latencies().snapshot()))
         lab = 'model_name="m"'
-        self.assertEqual(got[("strata:live_state", lab + ',state="reading"')], 1)
-        self.assertEqual(got[("strata:live_state", lab + ',state="generating"')], 0)
-        self.assertEqual(got[("strata:live_prompt_read", lab)], 300)
-        self.assertEqual(got[("strata:totals_decode_seconds_total", lab)], 2.0)
-        self.assertEqual(got[("strata:last_hit_rate", lab)], 0.97)
-        self.assertEqual(got[("strata:gpu_util", lab + ',gpu="1"')], 50)
-        self.assertEqual(got[("strata:gpu_mem_used_bytes", lab + ',gpu="0"')], 1 << 30)
-        self.assertNotIn(("strata:gpu_power_watts", lab + ',gpu="0"'), got)   # not measured: no sample
-        self.assertEqual(got[("strata:ram_total_bytes", lab)], 64 << 30)
+        self.assertEqual(got[("tundra:live_state", lab + ',state="reading"')], 1)
+        self.assertEqual(got[("tundra:live_state", lab + ',state="generating"')], 0)
+        self.assertEqual(got[("tundra:live_prompt_read", lab)], 300)
+        self.assertEqual(got[("tundra:totals_decode_seconds_total", lab)], 2.0)
+        self.assertEqual(got[("tundra:last_hit_rate", lab)], 0.97)
+        self.assertEqual(got[("tundra:gpu_util", lab + ',gpu="1"')], 50)
+        self.assertEqual(got[("tundra:gpu_mem_used_bytes", lab + ',gpu="0"')], 1 << 30)
+        self.assertNotIn(("tundra:gpu_power_watts", lab + ',gpu="0"'), got)   # not measured: no sample
+        self.assertEqual(got[("tundra:ram_total_bytes", lab)], 64 << 30)
 
 
 class Endpoint(unittest.TestCase):

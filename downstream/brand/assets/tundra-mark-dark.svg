@@ -1,8 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img">
 <title>Tundra</title>
-<rect x="0" y="0" width="256" height="256" fill="#0B0C0F"/>
+<rect x="0" y="0" width="256" height="256" fill="#0B1220"/>
 <g aria-label="T">
-<path fill="#FF4A1C" d="M16 84 48 28H240L208 84Z"/>
-<path fill="#C9CED3" d="M88 100H168V228L128 205 88 228Z"/>
+<path fill="#7DD3FC" d="M24 40H88L100 96H52Z"/>
+<path fill="#38BDF8" d="M88 40H168L156 96H100Z"/>
+<path fill="#0EA5E9" d="M168 40H232L204 96H156Z"/>
+<path fill="#CBD5E1" d="M100 96H128V232L100 176Z"/>
+<path fill="#F1F5F9" d="M128 96H156V176L128 232Z"/>
 </g>
 </svg>

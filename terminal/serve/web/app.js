@@ -1,4 +1,4 @@
-// serve/web/app.js - the Strata web app: Chat, Monitor, About. No framework, no network beyond this server.
+// serve/web/app.js - the Tundra web app: Chat, Monitor, About. No framework, no network beyond this server.
 // The Monitor tab rebuilds PR #22's dashboard idea (code-martin) on the server's own /metrics.
 "use strict";
 
@@ -22,12 +22,20 @@ const kfmt = (n) => (n == null ? "–" : n >= 1000 ? `${fmt(n / 1000, n >= 10000
 const ctxfmt = (n) => (n && n % 1024 === 0 ? `${fmt(n / 1024)}K` : kfmt(n));
 const gb = (b, d = 1) => (b == null ? "–" : fmt(b / 1073741824, d));   // memory: binary GB, as Windows shows it
 
+// What this browser keeps is under "tundra.". A value an earlier page left under "strata." is still read, never written.
+// the release this page belongs to, as the server wrote it into the page ("v0.1.0")
+const productVersion = (document.querySelector("[data-product-version]")?.textContent || "").trim();
 const store = {
-  get(k, d) { try { const v = localStorage.getItem("strata." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem("strata." + k, JSON.stringify(v)); return true; } catch (e) { return false; } },
+  get(k, d) {
+    try {
+      const v = localStorage.getItem("tundra." + k) ?? localStorage.getItem("strata." + k);
+      return v === null ? d : JSON.parse(v);
+    } catch (e) { return d; }
+  },
+  set(k, v) { try { localStorage.setItem("tundra." + k, JSON.stringify(v)); return true; } catch (e) { return false; } },
 };
 
-// #10010: the "Experts in VRAM" bar is the share of the model's experts held in VRAM (expert_slots / experts), as `strata monitor`
+// #10010: the "Experts in VRAM" bar is the share of the model's experts held in VRAM (expert_slots / experts), as `tundra monitor`
 // draws it; only an engine that does not report its expert count falls back to the cache's share of the card's memory.
 function expertsInVramPct(eng, hw) {
   if (eng.expert_slots > 0 && eng.experts > 0) return Math.min(100, (100 * eng.expert_slots) / eng.experts);
@@ -93,26 +101,34 @@ async function copyText(text, btn) {
 }
 
 // ------------------------------------------------------------------ theme and tabs
-// Follow the system unless About has an explicit local override.
+// Arctic Light is the default. The header button switches to Polar Night and back; About can also follow the system.
+// The choice is kept in this browser ("tundra.theme": light, dark or system).
 const systemDark = matchMedia("(prefers-color-scheme: dark)");
-let appearance = "system";
-try { appearance = localStorage.getItem("strata.theme") || "system"; } catch {}
+const THEMES = ["light", "dark", "system"];
+let appearance = "light";
+try { appearance = localStorage.getItem("tundra.theme") || localStorage.getItem("strata.theme") || "light"; } catch {}
 function setTheme(choice, save = true) {
-  appearance = ["light", "dark"].includes(choice) ? choice : "system";
+  appearance = THEMES.includes(choice) ? choice : "light";
   const t = appearance === "system" ? (systemDark.matches ? "dark" : "light") : appearance;
-  if (save) try {
-    if (appearance === "system") localStorage.removeItem("strata.theme");
-    else localStorage.setItem("strata.theme", t);
-  } catch {}
+  if (save) try { localStorage.setItem("tundra.theme", appearance); } catch {}
   document.documentElement.dataset.theme = t;
   $("appearance").value = appearance;
+  const toggle = $("theme-toggle"), night = t === "dark";
+  const label = night ? tr("theme.toLight", "Switch to Arctic Light") : tr("theme.toNight", "Switch to Polar Night");
+  toggle.setAttribute("aria-pressed", String(night));
+  // the label names the theme the button switches to; its catalog key rides along, so a language change translates it
+  toggle.dataset.i18nTitle = toggle.dataset.i18nLabel = night ? "theme.toLight" : "theme.toNight";
+  toggle.title = label;
+  toggle.setAttribute("aria-label", label);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", night ? "#0B1220" : "#F8FAFC");
   refreshPreviews();
-  StrataExperts.redraw?.();
+  TundraExperts.redraw?.();
 }
 window.addEventListener("storage", event => {
-  if (event.key === "strata.theme" || event.key === null) setTheme(event.newValue, false);
+  if (event.key === "tundra.theme" || event.key === null) setTheme(event.newValue, false);
 });
 $("appearance").onchange = e => setTheme(e.target.value);
+$("theme-toggle").onclick = () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 setTheme(appearance, false);
 systemDark.addEventListener("change", () => { if (appearance === "system") setTheme(appearance, false); });
 
@@ -120,9 +136,9 @@ let tab = "chat";
 let requestedView = location.hash.slice(1), imageMode = false;
 let expertReady = false, authBlocked = false, engineName = "", healthEpoch = 0, healthRetry;
 function connectExperts() {
-  if (tab !== "monitor") return StrataExperts.stop();
+  if (tab !== "monitor") return TundraExperts.stop();
   if (!expertReady || authBlocked) return;
-  StrataExperts.start($("monitor-experts"), requestedView === "experts");
+  TundraExperts.start($("monitor-experts"), requestedView === "experts");
   requestedView = "monitor";
 }
 function showTab(name) {
@@ -208,7 +224,8 @@ $("api-key").onkeydown = e => {
   if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); $("api-key").value = apiKey; }
 };
 
-const unknownModel = {model:"strata", family:null, images:false, image_generation:false, max_context:0};
+const UNNAMED = "tundra";   // what stands for "no model name yet": never shown
+const unknownModel = {model:UNNAMED, family:null, images:false, image_generation:false, max_context:0};
 let health = unknownModel;
 function resetModelInfo() {
   // A queued follow-up was meant for the previous model and credentials.
@@ -257,7 +274,36 @@ function renderEmptyChat() {
   $("attach-btn").title = health.images ? tr("composer.attachPictures", "Attach a text file or a picture (or drop it here)")
                                         : tr("composer.attach", "Attach a text file (or drop it here). Pictures are not available with this model.");
   $("drop-types").textContent = health.images ? tr("file.types", "Pictures up to 20 MB · Text files up to 512 KB") : tr("file.textTypes", "Text files up to 512 KB");
-  $("chat-empty-sub").textContent = health.model && health.model !== "strata" ? tr("chat.emptyModel", "{model}", {model: health.model}) : "";
+  const named = health.model && health.model !== UNNAMED;
+  $("chat-empty-sub").textContent = named ? tr("chat.emptyModel", "{model}", {model: health.model}) : "";
+  // the header's model chip and the hero's line of what this server offers
+  $("tm-model").hidden = !named;
+  $("tm-model-text").textContent = named ? health.model : "";
+  $("tm-model").title = named ? health.model : "";
+  $("tm-vision").hidden = !health.images;
+  $("hero-caps").hidden = !named;
+  $("hc-vision").hidden = !health.images;
+  $("hc-context").hidden = !health.max_context;
+  $("hc-context").textContent = health.max_context ? tr("hero.context", "{n} context", {n: ctxfmt(health.max_context)}) : "";
+  fitHeader();
+}
+// The header's live numbers: the speed while a reply is written, else the last request's; its prompt and cached tokens; the thinking
+// tokens of this page's last reply (the stream's usage says them).
+let lastReasoning = null;
+function renderTelemetry(live = {}, last = null) {
+  const lastSpeed = last && last.output_tokens > 1 && Number.isFinite(last.decode_tok_s) ? last.decode_tok_s : null;
+  const speed = live.state === "generating" && live.tok_s > 0 ? live.tok_s : lastSpeed;
+  $("tm-speed").hidden = speed == null;
+  if (speed != null) $("tm-speed-text").textContent = `${fmt(speed, 1)} tok/s`;
+  const prompt = last && last.prompt_tokens != null ? last.prompt_tokens : null;
+  $("tm-prompt").hidden = prompt == null;
+  if (prompt != null) {
+    $("tm-prompt-text").textContent = last.reused > 0
+      ? tr("telemetry.promptCached", "{prompt} prompt · {cached} cached", {prompt: kfmt(prompt), cached: kfmt(last.reused)})
+      : tr("telemetry.prompt", "{prompt} prompt", {prompt: kfmt(prompt)});
+  }
+  $("tm-reason").hidden = !(lastReasoning > 0);
+  if (lastReasoning > 0) $("tm-reason-text").textContent = tr("telemetry.reasoning", "{n} reasoning", {n: kfmt(lastReasoning)});
 }
 // Short metadata reads have a deadline. Generation and model loads can take much longer.
 function metadata(endpoint) {
@@ -272,7 +318,7 @@ async function loadHealth() {
     const result = await r.json();
     if (request !== healthEpoch || authBlocked) return;
     if (!result || typeof result !== "object" || result.error) throw new Error("No model information");
-    health = {...result, model:result.model || "strata"};
+    health = {...result, model:result.model || UNNAMED};
     // Inkling-2-Mini: a page that never saved a thinking level starts at the server's own default level (low), not at the Qwen default (high)
     if (health.family === "inkling2" && typeof settings !== "undefined" && !(store.get("sampling", {}) || {}).thinking) settings.thinking = "low";
     renderEmptyChat();
@@ -293,7 +339,7 @@ async function loadHealth() {
     fitHeader();
     if (tab === "about" && lastMetrics) renderAbout(lastMetrics.engine, lastMetrics.hardware || {}, lastMetrics.hardware_static || {});
     expertReady = true;
-    StrataExperts.init({headers, timeStr, model: engineName || health.model});
+    TundraExperts.init({headers, timeStr, model: engineName || health.model});
     connectExperts();
   } catch {
     if (request === healthEpoch && !authBlocked) healthRetry = setTimeout(loadHealth, 3000);
@@ -387,13 +433,13 @@ function metricsAgree(live, state) {
   return s !== "" && s !== "unloaded";
 }
 // #7063: the 401 messages say where the key comes from, in one more sentence
-const keyFrom = () => tr("toast.keyFrom", "That is the key the server was started with: --api-key, STRATA_API_KEY, the run config's api_key, or the sk-strata- key that strata launch made when sharing beyond this computer.");
+const keyFrom = () => tr("toast.keyFrom", "That is the key the server was started with: --api-key, TUNDRA_API_KEY, the run config's api_key, or the sk-tundra- key that tundra launch made when sharing beyond this computer.");
 function clearProtectedReadings() {
   document.querySelector("dialog.snapshot[open]")?.close();
   if (!authBlocked) clearToolMedia();
   authBlocked = true;
   expertReady = false;
-  StrataExperts.reset();
+  TundraExperts.reset();
   speedWin = new Map(); speedWinSince = null;
   hwWin = hwKey = hwLast = null;
   lastMetrics = metricsHold = null;
@@ -453,7 +499,7 @@ async function poll() {
         const reconnecting = authBlocked;
         authBlocked = expertReady = false;
         if (reconnecting) hydrateToolImages($("chat"));
-        StrataExperts.reset();
+        TundraExperts.reset();
         if (changedModel) {
           resetModelInfo();
           configVersion++;
@@ -665,6 +711,7 @@ function render(m) {
     setPill("idle", tr("pill.idle", "Idle"));
   }
   modelButton(live);
+  renderTelemetry(live, last);
   if (tab === "monitor") renderMonitor(live, hw, st, eng, h, last, m.requests || [], m.totals, m.requests_kept);
   if (tab === "monitor") renderConvCache(m.conversation_cache);
   if (tab === "about") renderAbout(eng, hw, st);
@@ -1008,8 +1055,8 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   $("mv-model").textContent = eng.model || "–";
   $("mv-model").title = eng.model || "";
   $("ms-model").textContent = [eng.max_context ? `${ctxfmt(eng.max_context)} context` : null,
-                               eng.version ? `engine v${eng.version}` : null].filter(Boolean).join(" · ");
-  $("ms-model").title = "The context window this model runs with, and the engine's version.";
+                               `Tundra ${productVersion}`].filter(Boolean).join(" · ");
+  $("ms-model").title = "The context window this model runs with, and the Tundra release that serves it.";
   const avg = [];
   if (totals && totals.requests) {
     const read = totals.prompt_tokens - (totals.reused || 0);
@@ -1103,7 +1150,7 @@ function renderAbout(eng, hw, st) {
   const kv = {int8: "8-bit", q4_0: "4-bit (Hadamard-rotated)", fp16: "16-bit"}[eng.kv] || eng.kv;
   facts($("facts-engine"), [
     ["Model", eng.model],
-    ["Engine", eng.version ? `v${eng.version}` : "built from source"],
+    ["Engine", `Tundra ${productVersion}`],
     ["Context", eng.max_context ? `${fmt(eng.max_context)} tokens` : null],
     ["KV cache", kv ? `${kv}${eng.kv_resident ? `, streamed: ${fmt(eng.kv_resident)} positions per layer in VRAM, the rest in RAM` : ", all in VRAM"}` : null],
     ["Experts in VRAM", eng.expert_slots ? `${fmt(eng.expert_slots)} (${gb((eng.expert_cache_mib || 0) * 1048576)} GB)` : null],
@@ -1134,7 +1181,7 @@ $("req-all").addEventListener("click", () => { reqShowAll = !reqShowAll; if (las
 
 // ------------------------------------------------------------------ MCP servers (GET /mcp)
 // Tools from the MCP servers in the run config: the chat offers them to the model (opt-in per request,
-// "strata_mcp": true, which only this page sends); the Monitor lists the servers and what they offer.
+// "tundra_mcp": true, which only this page sends); the Monitor lists the servers and what they offer.
 let mcpInfo = {servers: [], tools: 0}, mcpRetry = null, mcpVersion = 0;
 async function loadMcp() {
   if (authBlocked) return;
@@ -1175,7 +1222,7 @@ function renderMcp() {
 }
 
 // ------------------------------------------------------------------ Model settings (GET / POST /config, #564)
-// A few documented keys of the run config (strata-<model>.json), for every client, from the next start on.  The
+// A few documented keys of the run config (<model>.json), for every client, from the next start on.  The
 // server lists them, checks every value and keeps every other key of the file as it is.
 let cfgKeys = [], configVersion = 0, cfgDirty = false;
 $("cfg-form").addEventListener("input", () => { cfgDirty = true; $("cfg-msg").textContent = ""; });
@@ -1273,7 +1320,7 @@ function inline(s, row = false) {
     (raw, escaped, wide, code, label, url) => {
       if (escaped) return keep(esc(escaped));
       if (!url) return keep('<code class="inline">' + esc(wide || code) + '</code>');
-      if (url.includes("STRATAMATHPLACEHOLDER")) return raw;
+      if (url.includes("TUNDRAMATHPLACEHOLDER")) return raw;
       return keep('<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + inline(label) + '</a>');
     });
   const format = part => {
@@ -1299,8 +1346,8 @@ function pageTheme() {
 }
 function fillPreview(fr, scripts, blank) {
   const box = fr.closest(".st-code");
-  const doc = blank ? null : StrataPreview.previewDoc(fr.dataset.lang, box.querySelector("pre").textContent, scripts, pageTheme(), window);
-  const nf = StrataPreview.makeFrame(doc, {scripts, title: fr.title, lang: fr.dataset.lang});
+  const doc = blank ? null : TundraPreview.previewDoc(fr.dataset.lang, box.querySelector("pre").textContent, scripts, pageTheme(), window);
+  const nf = TundraPreview.makeFrame(doc, {scripts, title: fr.title, lang: fr.dataset.lang});
   fr.replaceWith(nf);
   box.classList.toggle("st-code--run", !!(doc && scripts));
   const rb = box.querySelector("[data-preview-scripts]");
@@ -1311,8 +1358,8 @@ function fillPreview(fr, scripts, blank) {
 }
 function refreshPreviews() { for (const fr of document.querySelectorAll("iframe[data-opened]")) fillPreview(fr, fr.dataset.scripts === "1"); }
 function codeBlock(lang, code, complete) {
-  const ok = complete && StrataPreview.canPreview(lang || "", code);
-  const kind = ok ? StrataPreview.kindOf(lang) : null;
+  const ok = complete && TundraPreview.canPreview(lang || "", code);
+  const kind = ok ? TundraPreview.kindOf(lang) : null;
   const label = kind === "svg" ? tr("preview.showSvg", "Preview the picture") : tr("preview.showPage", "Preview the page");
   const head = `<div class="st-code__head"><span>${esc(lang || tr("code.label", "code"))}</span><span class="st-code__btns">` +
     (kind === "page" ? `<button class="st-btn st-btn--icon" data-preview-scripts aria-label="${esc(tr("preview.runScripts", "Run scripts"))}" aria-pressed="false" title="${esc(tr("preview.runScripts", "Run scripts"))}">${icon("warning")}</button>` : "") +
@@ -1461,7 +1508,7 @@ function msgEl(m, i) {
       const wrap = document.createElement("div");
       wrap.className = "msg-images";
       for (const im of m.images) {
-        const shownSrc = im.url || (StrataHistory.validThumb(im.thumb) ? im.thumb : "");   // a stored preview only when it is one this page makes
+        const shownSrc = im.url || (TundraHistory.validThumb(im.thumb) ? im.thumb : "");   // a stored preview only when it is one this page makes
         if (shownSrc) wrap.appendChild(pictureButton(im, false));
         else { const c = document.createElement("span"); c.className = "chip"; c.innerHTML = icon("image", "st-icon st-icon--sm"); c.append(im.name || tr("chat.image", "image")); wrap.appendChild(c); }
       }
@@ -1554,7 +1601,7 @@ function hydrateToolImages(root) {
 // the answer's text with the tool blocks where the model called them
 // math (opt-in, serve/web/math.js): formulas become placeholders before the Markdown runs and are drawn after it
 function answerMarkdown(text) {
-  return settings.math ? StrataMath.markdown(text, markdown) : markdown(text);
+  return settings.math ? TundraMath.markdown(text, markdown) : markdown(text);
 }
 function answerHtml(m) {
   if (!m.tools || !m.tools.length) return answerMarkdown(m.text || "");
@@ -1567,7 +1614,7 @@ function answerHtml(m) {
   });
   return html + answerMarkdown(m.text.slice(pos));
 }
-// a tool event from the stream (the `strata_mcp` field of a chunk)
+// a tool event from the stream (the `tundra_mcp` field of a chunk)
 function onTool(m, x) {
   if (x.event === "limit") { m.limit = x.max_rounds; return; }
   m.tools = m.tools || [];
@@ -1642,7 +1689,7 @@ function updateAssistant(el, m, streaming) {
       bubble.append(error);
     }
     hydrateToolImages(bubble);
-    if (!streaming && settings.math) StrataMath.hydrate(bubble);
+    if (!streaming && settings.math) TundraMath.hydrate(bubble);
   }
   bubble.classList.toggle("cursor", streaming && !!m.text);
   el.querySelector(".meta-text").textContent = m.meta || (streaming ? "" : m.stopped ? tr("chat.stopped", "Stopped") : "");
@@ -1796,7 +1843,7 @@ function assistantMessages(m) {
     for (const t of calls) {
       const pictures = t.vision ? (t.images || []).filter((im) => safeToolMedia(im.url)) : [];
       const content = pictures.length ? [{type: "text", text: t.result}, ...pictures.map((im) =>
-        ({type: "image_url", image_url: {url: "strata-tool-media:" + im.url.split("/").pop()}}))] : t.result;
+        ({type: "image_url", image_url: {url: "tundra-tool-media:" + im.url.split("/").pop()}}))] : t.result;
       out.push({role: "tool", tool_call_id: t.id, content});
     }
     pos = at;
@@ -1948,8 +1995,8 @@ async function send(payload) {
 }
 // #5508: Stop stays a plain stop. When it left thinking but no answer, the reply offers "Answer from this thinking": one new request,
 // with thinking off, that hands the model what it worked out and asks for the answer only (history.js finishTurn).
-const canFinishFromThinking = (m) => StrataHistory.canFinishFromThinking(messages, m, !!busy);
-const finishMessages = (m) => [...apiMessages(), StrataHistory.finishTurn(m.reasoning)];
+const canFinishFromThinking = (m) => TundraHistory.canFinishFromThinking(messages, m, !!busy);
+const finishMessages = (m) => [...apiMessages(), TundraHistory.finishTurn(m.reasoning)];
 function finishFromThinking(m) {
   if (panel || pending || chatsLoading || !canFinishFromThinking(m)) return;
   clearUndo();
@@ -1995,7 +2042,7 @@ async function generateReply(opts = {}) {
     delete body.top_p; delete body.top_k;
   }
   if (projectionLoaded()) body.experimental_speed_projection = !!settings.esp;
-  if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // this server may run MCP tools for it
+  if (settings.mcp !== false && mcpInfo.tools > 0) body.tundra_mcp = true;   // this server may run MCP tools for it
 
   const cacheKey = qwen4CacheKey(health.family, body.model, body.reasoning_effort);
   let finishReason = null, streamDone = false;
@@ -2065,8 +2112,8 @@ async function generateReply(opts = {}) {
         try { j = JSON.parse(data); } catch { throw new Error(tr("chat.interrupted", "Interrupted")); }
         if (j.error) throw new Error(j.error.message || tr("toast.engineError", "the engine reported an error"));
         if (j.usage) usage = j.usage;
-        if (j.strata_mcp) {
-          onTool(m, j.strata_mcp);
+        if (j.tundra_mcp) {
+          onTool(m, j.tundra_mcp);
           // an interjection waited for a running tool: it has its result now, so the answer can stop
           if (busy.cutAfterTool && !busy.cut && !(m.tools || []).some((t) => t.state === "running")) { busy.cut = true; controller.abort(); }
         }
@@ -2115,6 +2162,7 @@ async function generateReply(opts = {}) {
   }
   if (thinkStart && m.thinkSecs == null) m.thinkSecs = (performance.now() - thinkStart) / 1000;
   const n = usage ? usage.completion_tokens : null;
+  if (usage) lastReasoning = usage.completion_tokens_details?.reasoning_tokens ?? null;
   const ended = m.interrupted ? tr("chat.interruptedLower", "interrupted") : tr("chat.stoppedLower", "stopped");
   if (n && firstAt) {
     const secs = (performance.now() - firstAt) / 1000;
@@ -2140,7 +2188,7 @@ async function generateReply(opts = {}) {
 
 $("composer").onsubmit = (e) => { e.preventDefault(); send(); };
 $("stop-btn").onclick = () => { if (busy) { busy.cut = busy.cutAfterTool = false; busy.controller.abort(); } };
-const composerIme = StrataIme.watch($("input"));    // the Enter that commits an IME conversion does not send (#5071; Safari)
+const composerIme = TundraIme.watch($("input"));    // the Enter that commits an IME conversion does not send (#5071; Safari)
 $("input").addEventListener("keydown", (e) => {
   if (composerIme(e)) return;
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
@@ -2205,7 +2253,7 @@ $("export-btn").onclick = () => {
     `## ${health.model}\n\n${m.reasoning ? `<details><summary>Thinking</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${m.text || m.error || ""}\n`).join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([md], {type: "text/markdown"}));
-  a.download = `strata-chat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
+  a.download = `tundra-chat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 };
@@ -2255,7 +2303,7 @@ async function readAttachment(file, entry) {
     return;
   }
   let invalid = false;
-  const thumb = await StrataHistory.makeThumb(data, {
+  const thumb = await TundraHistory.makeThumb(data, {
     makeImage: () => new Image(), makeCanvas: () => document.createElement("canvas"),
     onDecodeError: () => { invalid = true; },
   });
@@ -2318,7 +2366,7 @@ function pictureButton(a, draft, generated = false) {
   const img = node("img");
   img.alt = name;
   img.decoding = "async";
-  const thumb = StrataHistory.validThumb(a.thumb) ? a.thumb : "";
+  const thumb = TundraHistory.validThumb(a.thumb) ? a.thumb : "";
   img.src = generated && a.url ? a.url : thumb || a.url;
   img.draggable = false;
   img.onerror = () => { button.replaceChildren(node("span", "chip-name", name)); button.disabled = true; };
@@ -2376,8 +2424,8 @@ function renderAttachments() {
       c.append(node("span", "file-symbol"), node("span", "file-caption"), x);
     }
     const ready = !a.reading;
-    if (c.ready !== ready || c.langCode !== StrataI18n.lang) {
-      c.langCode = StrataI18n.lang;
+    if (c.ready !== ready || c.langCode !== TundraI18n.lang) {
+      c.langCode = TundraI18n.lang;
       c.lastElementChild.setAttribute("aria-label", `${tr("file.remove", "Remove")} · ${a.name}`);
       c.ready = ready;
       c.classList.toggle("is-reading", !ready);
@@ -2482,7 +2530,7 @@ $("sidebar-toggle").addEventListener("click", () => requestAnimationFrame(() => 
   if (!sidebarOpen) $("open-list").focus({preventScroll: true});
 }));
 compactHistory.addEventListener("change", e => setSidebar(!e.matches && store.get("sidebar", true), false));
-document.addEventListener("strata-chat-change", () => {
+document.addEventListener("tundra-chat-change", () => {
   if (compactHistory.matches && sidebarOpen) hideHistory();
 });
 let drawerVersion = 0;
@@ -2642,7 +2690,7 @@ $("s-apply").onclick = async () => {
   const feedback = saved ? tr("drawer.saved", "Chat settings saved") :
     tr("drawer.temporary", "This browser couldn't save your settings. Changes apply in this tab until reload.");
   const mathChanged = settings.math !== prev.math;
-  if (mathChanged) StrataMath.reset();
+  if (mathChanged) TundraMath.reset();
   if (settings.chatList !== !!prev.chatList) await setChatList(settings.chatList, true);
   if (settings.chatEdit !== !!prev.chatEdit) { clearUndo(); syncActions(); }
   if (settings.whileBusy === "wait" && pending) releasePending();    // "wait" parks nothing: a waiting message goes back to the box
@@ -2687,9 +2735,9 @@ $("scrim").onclick = () => openDrawer(false);
 // ------------------------------------------------------------------ language (serve/web/i18n.js)
 // The user's own choice, kept in this browser: English until they pick another. /?lang=de shows one for this visit only.
 const urlLang = new URLSearchParams(location.search).get("lang");
-$("lang").innerHTML = StrataI18n.LANGUAGES.map(([code, name]) => `<option value="${esc(code)}">${esc(name)}</option>`).join("");
+$("lang").innerHTML = TundraI18n.LANGUAGES.map(([code, name]) => `<option value="${esc(code)}">${esc(name)}</option>`).join("");
 function showLanguage() {
-  $("lang").value = StrataI18n.lang;
+  $("lang").value = TundraI18n.lang;
   renderEmptyChat();
   setImageMode(imageMode);
   setSidebar(sidebarOpen, false);
@@ -2701,14 +2749,14 @@ function showLanguage() {
 }
 $("lang").onchange = async () => {
   store.set("lang", $("lang").value);
-  await StrataI18n.setLanguage($("lang").value);
+  await TundraI18n.setLanguage($("lang").value);
   showLanguage();
 };
 
 // ------------------------------------------------------------------ start
 async function start() {
-  await StrataI18n.setLanguage(urlLang || store.get("lang", "en"));
-  $("lang").value = StrataI18n.lang;
+  await TundraI18n.setLanguage(urlLang || store.get("lang", "en"));
+  $("lang").value = TundraI18n.lang;
   renderEmptyChat();
   initChats();
   if (settings.chatList) await setChatList(true, false);       // the saved-chats list is read before the first draw
@@ -2782,7 +2830,7 @@ function renderImageResult(el, m, prompt) {
   const controls = node("div", "result-actions");
   if (images.length) {
     for (const im of images) {
-      if (!im.url && !StrataHistory.validThumb(im.thumb)) continue;
+      if (!im.url && !TundraHistory.validThumb(im.thumb)) continue;
       result.append(pictureButton({...im, name:prompt}, false, true));
       if (!im.url) continue;
       const link = node("a", "st-btn st-btn--secondary");
@@ -2833,7 +2881,7 @@ function renderImageResult(el, m, prompt) {
   controls.append(reuse);
   result.append(controls);
   if (images.length) {
-    const hasPreview = StrataHistory.validThumb(images[0].thumb);
+    const hasPreview = TundraHistory.validThumb(images[0].thumb);
     const hint = images[0].url
       ? (hasPreview ? tr("image.original", "Save the PNG before reloading. Only a preview stays in this chat.") : tr("image.noPreview", "Preview unavailable"))
       : (hasPreview ? tr("image.preview", "Saved preview") : tr("image.noPreview", "Preview unavailable"));
@@ -2878,11 +2926,11 @@ async function generateImage() {
       if (signal.aborted || typeof d?.b64_json !== "string" || !d.b64_json.startsWith("iVBOR")) throw new Error();
       const url = "data:image/png;base64," + d.b64_json;
       let invalid = false;
-      const thumb = await StrataHistory.makeThumb(url, {
+      const thumb = await TundraHistory.makeThumb(url, {
         makeImage:() => new Image(), makeCanvas:() => document.createElement("canvas"), onDecodeError:() => { invalid = true; }
       });
       if (invalid || signal.aborted) throw new Error();
-      images.push({name:`strata-${m.time}-${images.length+1}.png`, size:Math.floor(d.b64_json.replace(/=+$/, "").length*.75), url, thumb});
+      images.push({name:`tundra-${m.time}-${images.length+1}.png`, size:Math.floor(d.b64_json.replace(/=+$/, "").length*.75), url, thumb});
     }
     const seed = json.data[0].seed ?? body.seed;
     const size = /^\d{1,5}x\d{1,5}$/.test(json.size) ? json.size : body.size;

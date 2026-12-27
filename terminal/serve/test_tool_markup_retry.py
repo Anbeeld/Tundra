@@ -1,6 +1,6 @@
 """serve/test_tool_markup_retry.py - (a): a reply to a request with tools that ends in tool-call markup that is no call (a
 name the request did not declare, a call cut before its end, a block that reads as no call) is written again once, inside
-the same request; strata_unread_tool_markup marks a reply that still ends in such markup.  The 43 forms are the shapes of a
+the same request; tundra_unread_tool_markup marks a reply that still ends in such markup.  The 43 forms are the shapes of a
 user's report of agent turns that stopped (499 turns, 63 sessions): its 30 undeclared names and 13 cut or unreadable blocks,
 rewritten with neutral text.  Against a scripted engine (no GPU, no pack).
 
@@ -232,8 +232,8 @@ class ServerRetry(unittest.TestCase):
         self.assertEqual([c["function"]["name"] for c in msg["tool_calls"]], ["pwsh"])
         self.assertNotIn("exec", msg.get("content") or "")
         self.assertEqual((msg.get("content") or "").strip(), "Checking.")
-        self.assertNotIn("strata_rejected_tool_calls", b)
-        self.assertNotIn("strata_unread_tool_markup", b)
+        self.assertNotIn("tundra_rejected_tool_calls", b)
+        self.assertNotIn("tundra_unread_tool_markup", b)
         self.assertEqual(len(self.engine.prompts), 2)
         retry = self.tok.decode(self.engine.prompts[1])
         note = retry[len(self.tok.decode(self.engine.prompts[0])):]
@@ -241,7 +241,7 @@ class ServerRetry(unittest.TestCase):
         for n in DECLARED:
             self.assertIn(n, note)
         self.assertTrue(note.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
-        self.assertEqual(self.metric("strata:tool_markup_retries_total"), 1)
+        self.assertEqual(self.metric("tundra:tool_markup_retries_total"), 1)
 
     def test_the_hint_names_the_closest_declared_tool(self):
         self.start(["</think>\n\n" + call("read_file", file_path="a.txt"), call("read", file_path="a.txt")])
@@ -260,11 +260,11 @@ class ServerRetry(unittest.TestCase):
 
     def test_one_retry_only_then_the_text_and_the_markers(self):
         for first, again, field, want in [
-                (call("exec", command="ls"), call("exec", command="ls"), "strata_rejected_tool_calls",
+                (call("exec", command="ls"), call("exec", command="ls"), "tundra_rejected_tool_calls",
                  [{"name": "exec", "reason": "undeclared"}]),
-                ("<tool_call>", "<tool_call>\n<=>\n</function>\n</tool_call>", "strata_unread_tool_markup",
+                ("<tool_call>", "<tool_call>\n<=>\n</function>\n</tool_call>", "tundra_unread_tool_markup",
                  {"reason": "unreadable", "chars": len("<tool_call>\n<=>\n</function>\n</tool_call>")}),
-                ("<tool_call>\n</function>\n</tool_call>", "Sure.\n<tool_call>", "strata_unread_tool_markup",
+                ("<tool_call>\n</function>\n</tool_call>", "Sure.\n<tool_call>", "tundra_unread_tool_markup",
                  {"reason": "cut_off", "chars": len("<tool_call>")})]:
             with self.subTest(first=first):
                 self.start(["</think>\n\n" + first, again])
@@ -283,7 +283,7 @@ class ServerRetry(unittest.TestCase):
                         got = b.get(field)
                     self.assertEqual(text.strip(), again.strip())
                     self.assertEqual(got, want)
-                    if field == "strata_unread_tool_markup":
+                    if field == "tundra_unread_tool_markup":
                         self.assertEqual(text[len(text) - got["chars"]:].strip(), text[text.index("<tool_call>"):].strip())
 
     def test_the_rollback_switch_sends_the_text_as_before(self):
@@ -293,8 +293,8 @@ class ServerRetry(unittest.TestCase):
         b = self.chat()
         self.assertEqual(len(self.engine.prompts), 1)
         self.assertEqual(b["choices"][0]["message"]["content"], "One moment.\n" + dead)
-        self.assertEqual(b["strata_unread_tool_markup"], {"reason": "unreadable", "chars": len(dead)})
-        self.assertEqual(self.metric("strata:tool_markup_retries_total"), 0)
+        self.assertEqual(b["tundra_unread_tool_markup"], {"reason": "unreadable", "chars": len(dead)})
+        self.assertEqual(self.metric("tundra:tool_markup_retries_total"), 0)
 
     def test_no_room_left_no_retry(self):
         """The note is prompt: with too few output tokens left after it, the reply goes out as written."""
@@ -302,14 +302,14 @@ class ServerRetry(unittest.TestCase):
         self.start(["</think>\n\n" + dead, call("pwsh", command="ls")])
         b = self.chat(max_tokens=400)               # one token per byte here: the note alone is longer
         self.assertEqual(len(self.engine.prompts), 1)
-        self.assertEqual(b["strata_unread_tool_markup"], {"reason": "unreadable", "chars": len(dead)})
+        self.assertEqual(b["tundra_unread_tool_markup"], {"reason": "unreadable", "chars": len(dead)})
 
     def test_no_tools_no_retry_and_no_marker(self):
         self.start(["</think>\n\nHere: <tool_call>", call("pwsh", command="ls")])
         b = self.post("/v1/chat/completions", {"model": "m", "max_tokens": 300,
                                                "messages": [{"role": "user", "content": "hi"}]})
         self.assertEqual(len(self.engine.prompts), 1)
-        self.assertNotIn("strata_unread_tool_markup", b)
+        self.assertNotIn("tundra_unread_tool_markup", b)
 
     def test_streamed_markup_never_reaches_the_client_when_the_retry_calls(self):
         self.start(["</think>\n\nChecking.\n" + call("Bash", command="ls"), call("pwsh", command="ls")])
@@ -323,15 +323,15 @@ class ServerRetry(unittest.TestCase):
         self.start(["</think>\n\n" + dead])
         a = self.post("/v1/messages", {"model": "m", "max_tokens": 4000, "messages": [{"role": "user", "content": "x"}],
                                        "tools": [{"name": n, "input_schema": P} for n in DECLARED]})
-        self.assertEqual(a.get("strata_unread_tool_markup"), want)
+        self.assertEqual(a.get("tundra_unread_tool_markup"), want)
         s = self.post("/v1/messages", {"model": "m", "max_tokens": 4000, "stream": True,
                                        "messages": [{"role": "user", "content": "x"}],
                                        "tools": [{"name": n, "input_schema": P} for n in DECLARED]})
         deltas = [json.loads(x[6:]) for x in s.splitlines() if x.startswith("data: {") and "message_delta" in x]
-        self.assertEqual(deltas[-1].get("strata_unread_tool_markup"), want)
+        self.assertEqual(deltas[-1].get("tundra_unread_tool_markup"), want)
         r = self.post("/v1/responses", {"model": "m", "max_output_tokens": 4000, "input": "x",
                                         "tools": [{"type": "function", "name": n, "parameters": P} for n in DECLARED]})
-        self.assertEqual(r.get("strata_unread_tool_markup"), want)
+        self.assertEqual(r.get("tundra_unread_tool_markup"), want)
 
 
 class JsonAndInklingHoldAndMinFloor(unittest.TestCase):

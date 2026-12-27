@@ -1,6 +1,7 @@
 // engine/src/nemochonk/nc_main.cpp - `strata-nemochonk` native Strata CLI, benchmark runner, and --serve protocol.
 #include "nc_config.hpp"
 #include "nc_engine.hpp"
+#include "../../include/strata/platform/product.hpp"   // the product name and release number --version prints
 #include "nc_tekken.hpp"
 #include "nc_http_server.hpp"
 #include "nc_sampling.hpp"
@@ -96,7 +97,7 @@ int sample_logits(const std::vector<float>& logits, float temp, float top_p, flo
 
 void print_usage() {
     std::fprintf(stderr,
-        "strata-nemochonk %s - Native Strata engine for Mistral 5 NemoChonk (Nano-95B & Flash-422B)\n\n"
+        TUNDRA_PRODUCT "-nemochonk %s - Native engine for Mistral 5 NemoChonk (Nano-95B & Flash-422B)\n\n"
         "Usage:\n"
         "  strata-nemochonk --info --model DIR\n"
         "  strata-nemochonk --model DIR (--chat TEXT | --prompt TEXT | --ids 1,2,3) [--gen N] [options]\n"
@@ -157,7 +158,7 @@ void print_usage() {
         "  --host ADDR            Bind address for --port server (default: 127.0.0.1)\n"
         "  --served-model-name S  Model ID advertised by /v1/models (default: basename of --model)\n"
         "  --version              Print version\n",
-        NEMOCHONK_VERSION);
+        TUNDRA_PRODUCT_VERSION);
 }
 
 int run_info(const std::string& model_dir) {
@@ -775,7 +776,7 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "--help" || a == "-h") { print_usage(); return 0; }
-        else if (a == "--version") { std::printf("strata-nemochonk %s\n", NEMOCHONK_VERSION); return 0; }
+        else if (a == "--version") { std::printf(TUNDRA_PRODUCT "-nemochonk %s\n", TUNDRA_PRODUCT_VERSION); return 0; }
         else if (a == "--info") do_info = true;
         else if (a == "--bench") do_bench = true;
         else if (a == "--serve") do_serve = true;

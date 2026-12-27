@@ -10,7 +10,7 @@
 // app.js calls initChats() once, from start().
 "use strict";
 
-const H = StrataHistory;
+const H = TundraHistory;
 const untitled = () => tr("chat.untitled", "New chat");
 const node = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -30,7 +30,7 @@ const drafts = new WeakMap();             // live draft contents stay in this ta
 const failures = new Map();
 let singleChanged = false, migratingChat = "", singleSnapshot;
 function readSingle() {
-  try { return localStorage.getItem("strata.chat"); } catch { return undefined; }
+  try { return localStorage.getItem("tundra.chat") ?? localStorage.getItem("strata.chat"); } catch { return undefined; }
 }
 function saveSingle(clean) {
   // A background tab may wake before its queued storage event is delivered.
@@ -42,7 +42,7 @@ function saveSingle(clean) {
 // New tabs use the last global selection. A reload in an existing tab resumes its own chat.
 function lastChatId() {
   try {
-    const id = sessionStorage.getItem("strata.chatId");
+    const id = sessionStorage.getItem("tundra.chatId");
     if (id) return id;
   } catch {}
   return store.get("chatId", "");
@@ -50,7 +50,7 @@ function lastChatId() {
 function rememberChat() {
   if (!chatStore.usable) return;
   store.set("chatId", chatId);
-  try { sessionStorage.setItem("strata.chatId", chatId); } catch {}
+  try { sessionStorage.setItem("tundra.chatId", chatId); } catch {}
 }
 function newestChat() {
   return chats.reduce((latest, c) => !latest || c.time > latest.time ? c : latest, null);
@@ -61,7 +61,7 @@ const readableTurns = (items) => Array.isArray(items) && items.every(m => m && (
   (m.text == null || typeof m.text === "string") && (m.reasoning == null || typeof m.reasoning === "string") &&
   validItems(m.files) && validItems(m.images) && validItems(m.tools));
 window.addEventListener("storage", (e) => {
-  if (e.storageArea === localStorage && (e.key === "strata.chat" || e.key === null)) singleChanged = true;
+  if (e.storageArea === localStorage && (e.key === "tundra.chat" || e.key === null)) singleChanged = true;
 });
 function warnStorage(kind, id) {
   const key = kind === "memory" ? "*" : id || "";
@@ -94,7 +94,7 @@ function storageWarning() {
   notice.firstChild.textContent = saveWarning;
   notice.title = title;
 }
-const chatStore = StrataChatStore.createChatStore({onProblem: warnStorage});
+const chatStore = TundraChatStore.createChatStore({onProblem: warnStorage});
 
 function didWrite(id) {
   if (id === migratingChat && chatStore.usable) {
@@ -294,13 +294,13 @@ function showChat(c) {
   renderAttachments(); autosize();
   storageWarning();
   renderChat();
-  document.dispatchEvent(new Event("strata-chat-change"));
+  document.dispatchEvent(new Event("tundra-chat-change"));
 }
 function openChat(id) {
   if (!canSwitch()) return;
   const c = chats.find((x) => x.id === id);
   if (!c) return;
-  if (c === chat) { document.dispatchEvent(new Event("strata-chat-change")); return; }
+  if (c === chat) { document.dispatchEvent(new Event("tundra-chat-change")); return; }
   showChat(c);
 }
 function addChat(c) {
@@ -310,7 +310,7 @@ function addChat(c) {
 function startChat() {
   if (!canSwitch()) return;
   if (!messages.length && !chat.parent && !$("input").value && !attachments.length && !pending && !imageMode) {
-    document.dispatchEvent(new Event("strata-chat-change"));
+    document.dispatchEvent(new Event("tundra-chat-change"));
     $("input").focus();
     return;
   }
@@ -409,7 +409,7 @@ function renameChat(row, c) {
       (current?.querySelector("[data-rename]") || $("sidebar-search")).focus();
     }
   };
-  const imeKey = StrataIme.watch(input);              // Enter and Escape inside an IME conversion are the IME's (#5071)
+  const imeKey = TundraIme.watch(input);              // Enter and Escape inside an IME conversion are the IME's (#5071)
   input.addEventListener("keydown", (e) => {
     if (imeKey(e)) return;
     if (e.key === "Enter") { e.preventDefault(); finish(true); }
@@ -567,7 +567,7 @@ function editAnswerAt(i) {
   box.querySelector("[data-edit-cancel]").textContent = tr("cancel", "Cancel");
   save.onclick = () => saveAnswerEdit(i, input.value);
   box.querySelector("[data-edit-cancel]").onclick = closePanel;
-  const imeKey = StrataIme.watch(input);              // an Escape that cancels an IME conversion does not close the editor (#5071)
+  const imeKey = TundraIme.watch(input);              // an Escape that cancels an IME conversion does not close the editor (#5071)
   input.onkeydown = (e) => {
     if (imeKey(e)) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePanel(); }

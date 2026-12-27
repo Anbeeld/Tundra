@@ -1,4 +1,4 @@
-/* Strata UI — components. Requires tokens.css. */
+/* Tundra UI — components. Requires tokens.css. */
 *,*::before,*::after{box-sizing:border-box}
 html,body{margin:0;background:var(--st-bg);color:var(--st-ink);font-family:var(--st-font);font-size:var(--st-fs-base);line-height:var(--st-lh-body);-webkit-font-smoothing:antialiased}
 a{color:var(--st-accent-text);text-decoration:none} a:hover{text-decoration:underline}
@@ -76,9 +76,9 @@ a{color:var(--st-accent-text);text-decoration:none} a:hover{text-decoration:unde
 
 /* code */
 .st-code{border-radius:var(--st-r-md);background:var(--st-code-bg);color:var(--st-code-ink);overflow:hidden}
-.st-code__head{display:flex;align-items:center;justify-content:space-between;padding:8px 8px 8px 14px;font:500 var(--st-fs-xs)/1 var(--st-font);color:#9aa3ab;border-bottom:1px solid rgba(255,255,255,.06)}
+.st-code__head{display:flex;align-items:center;justify-content:space-between;padding:8px 8px 8px 14px;font:500 var(--st-fs-xs)/1 var(--st-font);color:var(--st-code-muted);background:var(--st-code-head);border-bottom:1px solid var(--st-line)}
 .st-code pre{margin:0;padding:14px;overflow:auto;font:400 13px/1.6 var(--st-font-mono)}
-.st-code .st-btn--icon{color:#9aa3ab} .st-code .st-btn--icon:hover{background:rgba(255,255,255,.08);color:#fff}
+.st-code .st-btn--icon{color:var(--st-code-muted)} .st-code .st-btn--icon:hover{background:color-mix(in srgb,var(--st-code-ink) 9%,transparent);color:var(--st-code-ink)}
 
 /* composer */
 .st-composer{display:flex;flex-direction:column;gap:8px;padding:10px;background:var(--st-surface);border:1px solid var(--st-line);border-radius:20px;box-shadow:var(--st-sh-bar);transition:border-color var(--st-dur)}
@@ -115,9 +115,8 @@ a{color:var(--st-accent-text);text-decoration:none} a:hover{text-decoration:unde
 .st-slider{width:100%;accent-color:var(--st-ink-soft);min-height:24px;margin:0}
 .st-toggle{position:relative;width:40px;height:24px;border-radius:var(--st-r-pill);border:0;background:var(--st-line);cursor:pointer;transition:background var(--st-dur)}
 .st-toggle::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:transform var(--st-dur) var(--st-ease)}
-.st-toggle[aria-checked="true"]{background:#464e56}
-[data-theme="dark"] .st-toggle[aria-checked="true"]{background:#adb6bf}
-[data-theme="dark"] .st-toggle[aria-checked="true"]::after{background:#191b1d}
+.st-toggle[aria-checked="true"]{background:var(--st-accent-strong)}
+[data-theme="dark"] .st-toggle[aria-checked="true"]::after{background:var(--st-accent-ink)}
 .st-toggle[aria-checked="true"]::after{transform:translateX(16px)}
 
 /* toast / alert */
@@ -128,3 +127,50 @@ a{color:var(--st-accent-text);text-decoration:none} a:hover{text-decoration:unde
 .st-toast--warn .st-icon{color:var(--st-warn)}
 .st-toast--error .st-icon{color:var(--st-danger)}
 .st-toasts{position:fixed;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));max-width:calc(100% - 24px);max-height:50%;overflow:auto;pointer-events:none;display:flex;flex-direction:column;gap:10px;z-index:50}
+
+/* ------------------------------------------------------------------ Tundra: Arctic Light / Polar Night
+   The kit's own look: a frosted header, the ice-crystal mark, glacier-blue controls. Both pages load this file. */
+.st-header{position:sticky;top:0;background:var(--st-glass);-webkit-backdrop-filter:saturate(1.5) blur(12px);backdrop-filter:saturate(1.5) blur(12px);box-shadow:0 1px 0 rgb(15 23 42 / .02),0 6px 20px rgb(15 23 42 / .035)}
+.st-header__brand{gap:8px;letter-spacing:-.025em;font-weight:650}
+.tn-mark{flex:none;display:block}
+.tn-mark__ice{fill:var(--tn-ice)} .tn-mark__accent{fill:var(--tn-glacier)} .tn-mark__deep{fill:var(--tn-deep)}
+.tn-mark__shade{fill:var(--tn-shade)} .tn-mark__ink{fill:var(--tn-basalt)}
+.tn-version{flex:none;display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:var(--st-r-pill);border:1px solid var(--st-frost);background:var(--st-accent-tint);color:var(--st-accent-text);font:600 11px/1 var(--st-font);letter-spacing:.02em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.st-tab::after{background:var(--st-accent);height:2px;border-radius:2px}
+.st-tab[aria-selected="true"] .st-icon{color:var(--st-accent)}
+.st-pill:is([data-state="generating"],[data-state="reading"]) .st-pill__dot{box-shadow:0 0 0 4px var(--st-accent-tint)}
+.st-pill[data-state="ready"] .st-pill__dot,.st-pill[data-state="idle"] .st-pill__dot{background:var(--st-ok)}
+
+/* chips: the header's model and speed, the empty chat's line of what the server offers */
+.tn-telemetry{display:flex;align-items:center;gap:6px;min-width:0}
+.tn-chip{flex:none;display:inline-flex;align-items:center;gap:6px;height:28px;max-width:100%;padding:0 10px;border-radius:var(--st-r-pill);border:1px solid var(--st-line);background:var(--st-surface);color:var(--st-ink-soft);font:500 12.5px/1 var(--st-font);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tn-chip .st-icon{width:14px;height:14px;color:var(--st-accent)}
+.tn-chip--model{flex:0 1 auto;min-width:0;max-width:260px;border-color:var(--st-frost);background:var(--st-accent-tint);color:var(--st-accent-text);font-weight:600}
+.tn-chip--model>span:last-child{overflow:hidden;text-overflow:ellipsis}
+.tn-chip__dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--st-ok)}
+.tn-chip--vision{border-color:color-mix(in srgb,var(--st-ok) 30%,var(--st-line));background:var(--st-ok-tint);color:var(--st-ok-text)}
+.tn-chip--vision .st-icon{color:currentColor}
+
+/* the one-click theme switch: a moon in Arctic Light, a snowflake in Polar Night */
+.tn-theme{border:1px solid var(--st-line);background:var(--st-surface);color:var(--st-ink-soft)}
+.tn-theme:hover{border-color:var(--st-line-strong);color:var(--st-accent-text)}
+.tn-theme .st-icon{width:18px;height:18px}
+.tn-theme__light{display:none}
+[data-theme="dark"] .tn-theme__night{display:none}
+[data-theme="dark"] .tn-theme__light{display:block}
+
+/* controls */
+.st-card{border-radius:var(--st-r-lg);box-shadow:var(--st-sh-card),0 10px 30px rgb(15 23 42 / .03)}
+.st-btn--primary{background:var(--st-accent-strong);color:var(--st-accent-ink)}
+.st-btn--primary:hover:not(:disabled){background:var(--st-accent-hover)}
+.st-btn--secondary:hover:not(:disabled){border-color:var(--st-line-strong)}
+.st-btn--icon:hover{color:var(--st-accent-text)}
+.st-slider{accent-color:var(--st-accent)}
+.st-progress{border-color:var(--st-line)}
+.st-msg--user .st-bubble{background:var(--st-surface);border:1px solid var(--st-line);box-shadow:var(--st-sh-card)}
+.st-collapse{border-color:var(--st-line);background:var(--st-surface);border-radius:var(--st-r-md)}
+.st-code{border:1px solid var(--st-line)}
+.st-composer{border-color:var(--st-line);border-radius:22px}
+.st-composer:focus-within{border-color:color-mix(in srgb,var(--st-accent) 55%,var(--st-line))}
+.st-toast{border-radius:14px}
+::selection{background:color-mix(in srgb,var(--st-accent) 24%,transparent)}

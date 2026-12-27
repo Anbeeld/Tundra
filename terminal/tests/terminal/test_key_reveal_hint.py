@@ -1,4 +1,4 @@
-"""#5948: a masked key ("sk-strata-********") copied as it is fails with "wrong or invalid API key", and a local launch that has a key on
+"""#5948: a masked key ("sk-tundra-********") copied as it is fails with "wrong or invalid API key", and a local launch that has a key on
 said the key was "not needed on this computer" although the server checks it there too. `strata connect` now says how to print the key when
 it hid it, and the Access step says that apps on this computer must send a key that is on (coordinator-approved wording, 11-16)."""
 
@@ -12,7 +12,7 @@ from unittest import mock
 from strata_cli.cli import main
 from tests.terminal.test_launch_tui import Base, press, text_of
 
-KEY = "sk-strata-0123456789abcdef"
+KEY = "sk-tundra-0123456789abcdef"
 HINT = "The key is hidden here; add --show-key to print it."
 
 

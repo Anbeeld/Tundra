@@ -371,7 +371,7 @@ class Disable(unittest.TestCase):
         self.assertEqual(out["args"], QWEN4["args"])                                      # the engine's own line is the profile's
         self.assertEqual(modular_env.lines(out), ["[strata] modular flags (qwen4): --no-tools --no-thinking"])
         req = {"model": "m", "messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "tool_calls": [{"id": "1"}]}],
-               "tools": [{"type": "function"}], "tool_choice": "auto", "parallel_tool_calls": True, "functions": [], "strata_mcp": True}
+               "tools": [{"type": "function"}], "tool_choice": "auto", "parallel_tool_calls": True, "functions": [], "tundra_mcp": True}
         self.assertEqual(modular_env.without_tools(req), {"model": "m", "messages": req["messages"]})
         plain = {"model": "m", "messages": []}
         self.assertIs(modular_env.without_tools(plain), plain)

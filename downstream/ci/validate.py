@@ -8,8 +8,10 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 ASSETS = HERE.parent / "brand/assets"
-WORDMARKS = json.loads((ASSETS.parent / "brand.json").read_text(encoding="utf-8"))[
-    "wordmarks"
+BRAND = json.loads((ASSETS.parent / "brand.json").read_text(encoding="utf-8"))
+THEMES = BRAND["themes"]
+TAGLINE = json.loads((HERE.parents[1] / "brand/brand.json").read_text(encoding="utf-8"))[
+    "tagline"
 ]
 DIMS = {
     "mark-16": (16, 16),
@@ -19,6 +21,11 @@ DIMS = {
     "wordmark-light": (1184, 256),
     "social-preview": (1280, 640),
 }
+# The crystal's facets from the lit crown to the shaded stem.
+FACETS = ("ice", "accent", "deep", "shade", "ink")
+CHIPS = ("sm_86 native", "CUDA 12.8", "MIT")
+# WCAG 2.2: 4.5:1 for text (1.4.3), 3:1 for the parts of a graphic (1.4.11).
+TEXT, GRAPHIC = 4.5, 3.0
 
 
 def require(condition, text):
@@ -36,6 +43,16 @@ def contrast(a, b):
 
     low, high = sorted([lum(a), lum(b)])
     return (high + 0.05) / (low + 0.05)
+
+
+def check_contrast(name, surface, pairs):
+    """Every (role, color, minimum) must stand out from `surface`."""
+    shown = []
+    for role, color, minimum in pairs:
+        ratio = contrast(surface, color)
+        require(ratio >= minimum, f"WCAG contrast: {name} {role} {ratio:.2f}:1")
+        shown.append(f"{role} {ratio:.2f}:1")
+    print(name, "on", surface, *shown, "PASS")
 
 
 def artwork(text, name):
@@ -83,46 +100,70 @@ def artwork(text, name):
             if k in node.attrib and node.attrib[k] != "none"
         )
     mark = root.find(f".//{ns}g[@aria-label='T']")
-    require(mark is not None and len(mark) == 2, "missing T mark")
-    if name.startswith("wordmark-") or name == "social-preview":
-        theme = WORDMARKS["light" if name.endswith("-light") else "dark"]
-        logo = root.find(f".//{ns}g[@aria-label='Tundra']")
-        require(logo is not None and len(logo.findall(ns + "path")) == 6, "wordmark letters")
-        require(logo.get("stroke") == theme["ink"], "wordmark ink")
-        require([p.get("fill") for p in mark] == [theme["accent"], theme["ink"]], "mark colors")
+    require(mark is not None, "missing T mark")
+    fills = [p.get("fill") for p in mark]
+    if name == "mark-16":
+        tile = BRAND["tile"]
+        background = root.find(ns + "rect")
+        require(
+            background is not None and background.get("fill") == tile["surface"],
+            "tile background",
+        )
+        require(
+            fills == [tile["ink"]] * 2 and colors == set(tile.values()), "wrong palette"
+        )
+        check_contrast(name, tile["surface"], [("ink", tile["ink"], TEXT)])
+        return
+    theme = THEMES["dark" if name.endswith("-dark") else "light"]
+    require(fills == [theme[k] for k in FACETS], "mark colors")
+    palette = {theme[k] for k in FACETS}
+    facets = [(k, theme[k], TEXT if k in ("ink", "accent") else GRAPHIC) for k in FACETS]
+    if name.startswith("mark-"):
+        background = root.find(ns + "rect")
+        require(
+            colors == palette | {theme["canvas"]}
+            and background is not None
+            and background.get("fill") == theme["canvas"],
+            "wrong palette",
+        )
+        check_contrast(name, theme["canvas"], facets)
+        return
+    logo = root.find(f".//{ns}g[@aria-label='Tundra']")
+    require(logo is not None and len(logo.findall(ns + "path")) == 6, "wordmark letters")
+    require(logo.get("fill") == theme["ink"], "wordmark ink")
     if name.startswith("wordmark-"):
         require(theme["file"] == f"assets/tundra-{name}.svg", "wordmark path")
         require(root.find(f".//{ns}rect") is None, "wordmark background")
-        require(colors == {theme["ink"], theme["accent"]}, "wordmark palette")
-        ratios = [contrast(theme["surface"], theme[k]) for k in ("ink", "accent")]
-        require(min(ratios) >= 4.5, "wordmark contrast")
-        print(name, *(f"{ratio:.2f}:1" for ratio in ratios))
+        require(colors == palette, "wordmark palette")
+        # The README shows it on the page itself, the app on its canvas.
+        for surface in (theme["surface"], theme["canvas"]):
+            check_contrast(name, surface, facets)
         return
-    bg, fg, accent = (
-        ("#FFFFFF", "#0B0C0F", "#C93A12")
-        if name == "mark-light"
-        else ("#0B0C0F", "#C9CED3", "#FF4A1C")
-    )
+    # The social card: a snow field, the wordmark, one line and three chips.
     background = root.find(ns + "rect")
     require(
-        colors == {bg, fg, accent}
-        and background is not None
-        and background.get("fill") == bg,
+        background is not None
+        and background.get("fill") == theme["canvas"]
+        and colors <= palette | set(BRAND["snow"]) | {theme["canvas"]},
         "wrong palette",
     )
-    if name == "social-preview":
-        lines = (
-            "Ampere-first LLM inference engine.",
-        )
-        require(
-            root.findtext(ns + "title") == "Tundra. " + " ".join(lines),
-            "preview title",
-        )
-        labels = [path.get("aria-label") for path in root.findall(ns + "path")]
-        require(labels == [*lines, "sm_86 / sm_80", "CUDA 12", "MIT"], "preview labels")
-    for color in (fg, accent):
-        require(contrast(bg, color) >= 4.5, "WCAG AA contrast")
-    print(name, *(f"{contrast(bg, c):.2f}:1" for c in (fg, accent)))
+    require(root.findtext(ns + "title") == "Tundra. " + TAGLINE, "preview title")
+    labelled = [p for p in root.findall(ns + "path") if p.get("aria-label")]
+    require(
+        [p.get("aria-label") for p in labelled] == [TAGLINE, *CHIPS], "preview labels"
+    )
+    require(
+        [p.get("fill") for p in labelled] == [theme["shade"]] + [theme["accent"]] * 3,
+        "preview text colors",
+    )
+    chips = [r for r in root.findall(ns + "rect") if r is not background]
+    require(
+        len(chips) == len(CHIPS) and {r.get("fill") for r in chips} == {theme["surface"]},
+        "preview chips",
+    )
+    check_contrast(name, theme["canvas"], facets)
+    check_contrast(name, theme["canvas"], [("line", theme["shade"], TEXT)])
+    check_contrast(name, theme["surface"], [("chip", theme["accent"], TEXT)])
 
 
 def workflow(text, release):

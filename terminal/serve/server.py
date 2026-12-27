@@ -9,7 +9,7 @@ Image generation (optional, when the config has an "images" section): POST /v1/i
 plus seed and steps) runs stable-diffusion.cpp's sd-cli for Qwen-Image-2.1-Turbo, one job at a time on the GPU the
 text engine uses (serve/images.py).
 Tools from MCP servers (serve/mcp.py, `"mcp_servers"` in the config or --mcp-config) are offered only to requests that
-ask for them with `"strata_mcp": true` - the web app does; other clients see exactly the API they always saw.
+ask for them with `"tundra_mcp": true` - the web app does; other clients see exactly the API they always saw.
 Images (optional, when the config has a "vision" entry): OpenAI image_url parts and Anthropic image blocks (base64
 data, http(s) URLs or local file paths) go through `strata-vision` (the model's mmproj file) and reach the engine as
 embeddings (`GENI`).  JPEG/PNG/BMP/GIF go straight in; WebP, TIFF, AVIF, ... (agents like omp send WebP) are
@@ -4295,7 +4295,7 @@ class Vision:
         filled the memory.  One that cannot be read is a ValueError (a 400 that says so), not a dropped connection."""
         too_big = f"the image URL's file is over {IMAGE_URL_MAX >> 20} MiB"
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "strata"}), timeout=60) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": brand.CLI_PROG}), timeout=60) as r:
                 size = r.headers.get("Content-Length") or ""
                 if size.isdigit() and int(size) > IMAGE_URL_MAX:
                     raise ValueError(too_big)
@@ -6926,7 +6926,8 @@ class Service:
             engine["vision_note"] = self.vision.cpu_note
         tel = self.telemetry.snapshot() if getattr(self, "telemetry", None) else {"now": {}, "history": {}, "static": {}}
         parked = self.conv_log.poll(getattr(self.engine, "log_path", None), getattr(self.engine, "log_start", None))
-        return {"engine": engine, "live": live, "requests": hist[::-1][:None if all_requests else 12],
+        return {"product": brand.APP_NAME, "product_version": brand.VERSION,
+                "engine": engine, "live": live, "requests": hist[::-1][:None if all_requests else 12],
                 "conversation_cache": conversation_cache_view(engine, hist, totals, parked),
                 "requests_kept": len(hist), "totals": totals, "hardware": tel["now"],
                 "hardware_static":
@@ -6934,7 +6935,7 @@ class Service:
 
     def prometheus(self) -> str:
         """GET /metrics/prometheus: the totals and what is running in Prometheus' text format, under llama-server's
-        metric names (llamacpp:*) so its dashboards work unchanged; the drafts and requests as strata:*."""
+        metric names (llamacpp:*) so its dashboards work unchanged; the drafts and requests as tundra:*."""
         with self.status_lock:
             s, t = dict(self.status), dict(self.totals)
             running = len(self.live_reqs) or int(bool(s.get("busy")))
@@ -6960,26 +6961,26 @@ class Service:
              d_predicted_n / d_decode_s if d_decode_s > 0 else 0),
             ("llamacpp:requests_processing", "gauge", "Requests running", running),
             ("llamacpp:requests_deferred", "gauge", "Requests waiting their turn", s.get("queued") or 0),
-            ("strata:requests_total", "counter", "Requests finished", t["requests"]),
-            ("strata:drafts_offered_total", "counter", "Speculative draft tokens offered", t["drafts_offered"]),
-            ("strata:drafts_accepted_total", "counter", "Speculative draft tokens accepted", t["drafts_accepted"]),
-            ("strata:tool_calls_unread_total", "counter", "<tool_call> blocks returned as text (an undeclared name or a form the template does not use)",
+            ("tundra:requests_total", "counter", "Requests finished", t["requests"]),
+            ("tundra:drafts_offered_total", "counter", "Speculative draft tokens offered", t["drafts_offered"]),
+            ("tundra:drafts_accepted_total", "counter", "Speculative draft tokens accepted", t["drafts_accepted"]),
+            ("tundra:tool_calls_unread_total", "counter", "<tool_call> blocks returned as text (an undeclared name or a form the template does not use)",
              t.get("tool_calls_unread", 0)),
-            ("strata:tool_markup_retries_total", "counter", "Replies that ended in tool-call markup that is no call and were written again once (STRATA_TOOL_MARKUP_RETRY)",
+            ("tundra:tool_markup_retries_total", "counter", "Replies that ended in tool-call markup that is no call and were written again once (STRATA_TOOL_MARKUP_RETRY)",
              t.get("tool_markup_retries", 0)),
-            ("strata:tool_args_repaired_total", "counter", "Tool call arguments (a JSON array or object) that were damaged and read as written",
+            ("tundra:tool_args_repaired_total", "counter", "Tool call arguments (a JSON array or object) that were damaged and read as written",
              t.get("tool_args_repaired", 0)),
-            ("strata:model_loaded", "gauge", "1 while the model is loaded", int(self.loaded())),
+            ("tundra:model_loaded", "gauge", "1 while the model is loaded", int(self.loaded())),
         ]
         # #6081: the conversation cache from the engine's log: parks, restores, evictions and the refused parks by reason
         cc = self.conv_log.poll(getattr(self.engine, "log_path", None), getattr(self.engine, "log_start", None))
         rows += [
-            ("strata:conversation_cache_parked", "gauge", "Conversations parked now", cc["parked"]),
-            ("strata:conversation_cache_parks_total", "counter", "Conversations parked", cc["parks"]),
-            ("strata:conversation_cache_restores_total", "counter", "Parked conversations restored", cc["restores"]),
-            ("strata:conversation_cache_evictions_total", "counter", "Parked conversations evicted", cc["evictions"]),
+            ("tundra:conversation_cache_parked", "gauge", "Conversations parked now", cc["parked"]),
+            ("tundra:conversation_cache_parks_total", "counter", "Conversations parked", cc["parks"]),
+            ("tundra:conversation_cache_restores_total", "counter", "Parked conversations restored", cc["restores"]),
+            ("tundra:conversation_cache_evictions_total", "counter", "Parked conversations evicted", cc["evictions"]),
         ]
-        refused = "strata:conversation_cache_refused_total"
+        refused = "tundra:conversation_cache_refused_total"
         return ("".join(f"# HELP {name} {help_}\n# TYPE {name} {kind}\n{name} {value}\n" for name, kind, help_, value in rows) +
                 f"# HELP {refused} Conversations the cache did not park, by reason\n# TYPE {refused} counter\n" +
                 "".join(f'{refused}{{reason="{r}"}} {n}\n' for r, n in sorted(cc["refused"].items())))
@@ -7001,7 +7002,8 @@ class Service:
         busy, ctx = bool(s.get("busy")), self.reported_ctx()
         images = self.has_vision()
         return {
-            "service": "strata", "model": self.model,
+            "service": brand.CLI_PROG, "model": self.model,
+            "product": brand.APP_NAME, "product_version": brand.VERSION,
             "loaded": self.loaded(), "auto_load": hasattr(self.engine, "restart"),
             "structured_output": {"formats": ["json_object", "json_schema"], "method": "prompt_and_validate",
                                   "constrained_decoding": False, "stream_buffered": True},
@@ -7287,8 +7289,8 @@ class Service:
         for message in messages:
             for part in message.get("content", []) if isinstance(message.get("content"), list) else []:
                 source = part.get("source", "") if isinstance(part, dict) else ""
-                if isinstance(part, dict) and part.get("type") == "image" and isinstance(source, str) and source.startswith("strata-tool-media:"):
-                    name = source[len("strata-tool-media:"):]
+                if isinstance(part, dict) and part.get("type") == "image" and isinstance(source, str) and source.startswith(("tundra-tool-media:", "strata-tool-media:")):
+                    name = source.partition(":")[2]
                     if not re.fullmatch(r"[0-9a-f]{64}\.(png|jpg|webp)", name):
                         raise ValueError("invalid tool image reference")
                     # Clients resend old tool results. A removed cache or disabled feature must not poison
@@ -8746,7 +8748,7 @@ class Service:
             print(f"[strata] {parser.unread} <tool_call> block(s) in the answer did not read as a call of a declared "
                   "tool and went back as text (a name the request did not declare, or a form the template does "
                   "not use)" + (f"; the names the model wrote: {', '.join(named)}" if named else "")
-                  + "; the response carries them as strata_rejected_tool_calls, /metrics counts them", flush=True)
+                  + "; the response carries them as tundra_rejected_tool_calls, /metrics counts them", flush=True)
             with self.status_lock:
                 self.totals["tool_calls_unread"] = self.totals.get("tool_calls_unread", 0) + parser.unread
             # #3796: the same names for the client (a machine-readable marker next to the text, which stays as the model wrote it)
@@ -8784,8 +8786,8 @@ class Service:
         if markup_retried is not None:
             done["tool_markup_retry"] = markup_retried
         if declared:
-            # strata_unread_tool_markup (GUI-C-1116 reads it): the reply the client got ends in tool-call markup that is
-            # no call and is not one of strata_rejected_tool_calls' (a declared name's block that does not read, a cut one)
+            # tundra_unread_tool_markup (GUI-C-1116 reads it): the reply the client got ends in tool-call markup that is
+            # no call and is not one of tundra_rejected_tool_calls' (a declared name's block that does not read, a cut one)
             text = hold.reply_text()
             tail_markup = dead_markup_tail(text)
             if tail_markup is not None:
@@ -8943,7 +8945,7 @@ def prompt_progress(svc: Service):
 
 def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, run=None, force=None):
     """`run`: the events to send instead of Service.run's (run_with_mcp); its ("mcp", {...}) items become chunks with
-    an empty delta and a `strata_mcp` field, which only the web app reads.  `force`: see Service.run."""
+    an empty delta and a `tundra_mcp` field, which only the web app reads.  `force`: see Service.run."""
     cid, created = "chatcmpl-" + uuid.uuid4().hex[:24], int(time.time())
     model = svc.model_for(req)
     # llama.cpp's flag, and its default: a client that wants prompt progress asks for it, and nothing changes for one
@@ -8990,7 +8992,7 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
         elif kind == "mcp":
             yield from first()
             c = chunk({})
-            c["strata_mcp"] = x
+            c["tundra_mcp"] = x
             yield c
         elif kind == "event":
             ev: Event = x
@@ -9039,9 +9041,9 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             if x.get("timings"):
                 last["timings"] = x["timings"]          # llama.cpp's field: the speed its clients show
             if x.get("rejected_tool_calls"):
-                last["strata_rejected_tool_calls"] = x["rejected_tool_calls"]     # #3796: only when a call was refused as undeclared
+                last["tundra_rejected_tool_calls"] = x["rejected_tool_calls"]     # #3796: only when a call was refused as undeclared
             if x.get("unread_tool_markup"):
-                last["strata_unread_tool_markup"] = x["unread_tool_markup"]
+                last["tundra_unread_tool_markup"] = x["unread_tool_markup"]
             yield last
     if not answered_done and not cancel.is_set():
         # Every admitted request ends with a "done" event that carries its finish reason. A run that simply stopped (a 200 with one chunk and no
@@ -9191,9 +9193,9 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
                            "usage": {"input_tokens": 1, "cache_creation_input_tokens": read_now - 1,
                                      "cache_read_input_tokens": reused, "output_tokens": x["completion_tokens"], "service_tier": SERVICE_TIER_REPORTED}}
             if x.get("rejected_tool_calls"):
-                delta_event["strata_rejected_tool_calls"] = x["rejected_tool_calls"]     # #3796
+                delta_event["tundra_rejected_tool_calls"] = x["rejected_tool_calls"]     # #3796
             if x.get("unread_tool_markup"):
-                delta_event["strata_unread_tool_markup"] = x["unread_tool_markup"]
+                delta_event["tundra_unread_tool_markup"] = x["unread_tool_markup"]
             yield "message_delta", delta_event
             yield "message_stop", {"type": "message_stop"}
 
@@ -9615,6 +9617,12 @@ def make_handler(svc: Service):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if path in ("/style.css", "/web/style.css"):
+                path = "/web/app.css"
+            elif path == "/app.js":
+                path = "/web/app.js"
+            elif path in ("/monitor.html", "/web/monitor.html"):
+                path = "/api-monitor"
             if path.startswith("/web/"):
                 # the web app's own files (serve/web): styles, script, icon sprite - same origin, no CDN
                 name = path[len("/web/"):]
@@ -9832,6 +9840,7 @@ def make_handler(svc: Service):
                         if index not in present:
                             snapshot["devices"].append({"index": index, "name": None, "mem_used": None,
                                                         "mem_total": None, "util": None, "temp": None, "power": None})
+                    snapshot.update(product=brand.APP_NAME, product_version=brand.VERSION)
                     self._json(200, snapshot)
                 return
             if path == "/api/requests" and svc.api_monitor:
@@ -9840,7 +9849,8 @@ def make_handler(svc: Service):
                     records = svc.request_records(request_id)
                     self._json(404 if records is None else 200,
                                {"error": {"message": "request no longer retained"}} if records is None else
-                               records if request_id else {"requests": records, "retention": 100, "persistent": False,
+                               {**records, "product": brand.APP_NAME, "product_version": brand.VERSION} if request_id else
+                               {"product": brand.APP_NAME, "product_version": brand.VERSION, "requests": records, "retention": 100, "persistent": False,
                                                           "loaded": svc.loaded(), "auto_load": hasattr(svc.engine, "restart")})
                 return
             if path == "/api/expert-heat":                   # #5723: the web page's Experts view (serve/expert_heat.py)
@@ -9882,7 +9892,7 @@ def make_handler(svc: Service):
                                  "family": svc.family,
                                  "images": svc.has_vision(), "api_key": bool(svc.api_key),
                                  "image_generation": svc.images is not None,
-                                 "loaded": svc.loaded(), "service": "strata"})
+                                 "loaded": svc.loaded(), "service": brand.CLI_PROG, "version": brand.VERSION})
             elif path.startswith("/v1/images/files/"):
                 # response_format url: the name (32 random hex digits) is the access, as an OpenAI image URL is
                 f = svc.images.file(path[len("/v1/images/files/"):]) if svc.images is not None else None
@@ -9911,6 +9921,7 @@ def make_handler(svc: Service):
                     s.pop(k, None)
                 if svc.key_limits is not None:      # #5004: what each api_keys entry holds right now (names, never keys)
                     s["api_keys"] = svc.key_limits.snapshot()
+                s.update(product=brand.APP_NAME, product_version=brand.VERSION)
                 self._json(200, s)
             elif path in ("/v1/models", "/models") or path.startswith(("/v1/models/", "/models/")):
                 if self._authorized():
@@ -10256,7 +10267,9 @@ def make_handler(svc: Service):
                       if k in ("temperature", "top_p", "top_k", "min_p", "seed", "repetition_penalty",
                                "presence_penalty", "frequency_penalty", "penalty_last_n")}
             params["n_predict"] = svc.default_output_cap() or -1
-            props = {"default_generation_settings": {"n_ctx": svc.reported_ctx(), "params": params},
+            props = {"product": brand.APP_NAME, "product_version": brand.VERSION,
+                     "build_info": f"{brand.APP_NAME} {brand.VERSION}",
+                     "default_generation_settings": {"n_ctx": svc.reported_ctx(), "params": params},
                      "total_slots": max(1, int(getattr(svc.engine, "batch", 0) or 0)),   # #1004: the batch slots
                      "model_alias": svc.model, "chat_template": svc.template.source,
                      "chat_template_caps": svc.template.caps,
@@ -10266,7 +10279,7 @@ def make_handler(svc: Service):
                 props["model_path"] = svc.engine.model_path
             version = getattr(svc.engine, "info", {}).get("version")
             if version:
-                props["build_info"] = brand.APP_NAME + " " + str(version)
+                props["engine_build"] = str(version)
             self._json(200, props)
 
         def _control_body(self) -> bool:
@@ -10663,7 +10676,7 @@ def make_handler(svc: Service):
             messages, validator = prepare_format(req.get("response_format"), messages, with_tools=bool(tools), inject_prompt=not native_format)
             if validator is not None and native_format:
                 kw = {**kw, "json_schema": format_schema(req.get("response_format"))}
-            if validator is not None and req.get("strata_mcp"):
+            if validator is not None and req.get("tundra_mcp"):
                 raise ValueError("structured response_format with MCP is not supported")
             svc.load()
             limit_new = token_limit(req.get("max_completion_tokens"), "max_completion_tokens")
@@ -10690,7 +10703,7 @@ def make_handler(svc: Service):
                     raise ValueError(f"allowed_token_ids: {bad[0]} is outside the vocabulary "
                                      f"(0..{n_vocab - 1})")
             bias_api.validate_request(req, svc.engine, len(getattr(svc.tok, "tokens", ())) or None)
-            use_mcp = req.get("strata_mcp") is True and svc.mcp is not None      # the web app's opt-in (serve/mcp.py)
+            use_mcp = req.get("tundra_mcp") is True and svc.mcp is not None      # the web app's opt-in (serve/mcp.py)
             own = {t.get("name") for t in tools or [] if isinstance(t, dict)}   # #592: a second line of defence
             if use_mcp:
                 if not self._own_page("MCP tools can be used"):   # tools run with the user's rights on this PC
@@ -11008,7 +11021,7 @@ def make_handler(svc: Service):
             their count and the context length.  A chat request is read as /v1/chat/completions would read it
             (openai_to_messages: the same template, the same tools and thinking level), so the count a client
             plans from here is the count its request would take, `response_format`'s schema directive included.  The
-            web app's `strata_mcp` is refused: the MCP tools it adds are not counted here, so the figure would be low.
+            web app's `tundra_mcp` is refused: the MCP tools it adds are not counted here, so the figure would be low.
             The request's `model` is accepted like the other routes accept it: this server has one model, and every
             name reaches it (the client's own deployment id)."""
             if "content" in req:                        # alternate API name for the plain text
@@ -11038,14 +11051,14 @@ def make_handler(svc: Service):
                 req = svc.with_shared(req, "openai")
                 messages, tools, kw = openai_to_messages(req)
                 require_messages(messages)
-                if req.get("strata_mcp") is True and svc.mcp is not None:
-                    raise ValueError("strata_mcp is not counted: the MCP tools a chat request adds are not part of this "
+                if req.get("tundra_mcp") is True and svc.mcp is not None:
+                    raise ValueError("tundra_mcp is not counted: the MCP tools a chat request adds are not part of this "
                                      "count; send the request without it")
                 if tool_choice_of(req.get("tool_choice"))[0] == "none":
                     tools = None
                 force = svc.force_text(forced_call(req.get("tool_choice"), tools))
                 messages, validator = prepare_format(req.get("response_format"), messages, with_tools=bool(tools))   # its schema is written into the prompt
-                if validator is not None and req.get("strata_mcp"):
+                if validator is not None and req.get("tundra_mcp"):
                     raise ValueError("structured response_format with MCP is not supported")   # as the chat route says it
                 kw["add_generation_prompt"] = bool(req.get("add_generation_prompt", True))
                 ids = svc.encode_prompt(messages, tools, kw, store=False)
@@ -12633,7 +12646,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.start_idle_unload()
     svc.start_vision_idle()
     here = "[::1]" if a.host == "::" else "127.0.0.1" if a.host in ("0.0.0.0", "") else f"[{a.host}]" if ":" in a.host else a.host
-    print(brand.APP_NAME, brand.TAGLINE, flush=True)
+    print(f"{brand.APP_NAME} {brand.VERSION}".strip() + ".", brand.TAGLINE, flush=True)
     print(f"ready: http://{here}:{bound_port}/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, "
           f"context {engine.max_context} tokens{', images on' if svc.has_vision() else ''}"
           f"{', API key required' if svc.api_key else ''})", flush=True)

@@ -10,10 +10,10 @@ from pathlib import Path
 
 SCHEMA_VERSION = 1
 
-#: The version people are told: the Strata app's own (app/desktop/src-tauri/Cargo.toml `version`; tests/terminal/test_tuiqa_version.py keeps the
-#: two equal, except for a Terminal-only release such as 0.2.3.1 or 0.2.4, whose app stays 0.2.3). `version()` below is the files' build number, which the engine-compatibility checks compare, so it stays numeric.
-PRODUCT_VERSION = "0.2.43"
-
+#: The version people are told: Tundra's own release number (brand/brand.json "version" and the release archive's name carry the same one;
+#: downstream/ci/test_product_version.py keeps them equal). `version()` below is the files' build number, which the engine-compatibility
+#: checks compare against the model tables, so it stays numeric and is not shown to people.
+PRODUCT_VERSION = "0.1.0"
 
 def version() -> str:
     """The terminal's version: the VERSION file of an archive, else the source tree's CMake project version."""

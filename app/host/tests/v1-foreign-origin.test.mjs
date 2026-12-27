@@ -74,11 +74,11 @@ test('no API key: another site\'s page is refused (403); no Origin, the own page
     assert.equal((await models({ Origin: 'https://app.example' })).status, 200);
     assert.equal((await models({ Origin: 'https://app.example.evil.example' })).status, 403);
     // key set: foreign Origin + right key passes; a wrong key is 401
-    const key = 'sk-strata-origin-test';
+    const key = 'sk-tundra-origin-test';
     assert.equal((await request(h.port, 'PATCH', '/api/serving', {}, JSON.stringify({ apiKey: key }))).status, 200);
     assert.equal((await models({ Origin: 'https://evil.example', Authorization: `Bearer ${key}` })).status, 200);
-    assert.equal((await models({ Origin: 'https://evil.example', Authorization: 'Bearer sk-strata-wrong' })).status, 401);
-    assert.equal((await models({ Authorization: 'Bearer sk-strata-wrong' })).status, 401);
+    assert.equal((await models({ Origin: 'https://evil.example', Authorization: 'Bearer sk-tundra-wrong' })).status, 401);
+    assert.equal((await models({ Authorization: 'Bearer sk-tundra-wrong' })).status, 401);
   } finally { await h.done(); }
 });
 

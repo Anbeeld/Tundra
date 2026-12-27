@@ -12,6 +12,7 @@
 //   QUIT
 // The output file is  int32 {0x31455653 'SVE1', n_tokens, nx, ny, n_embd}  then float32 [n_tokens][n_embd],
 // row i at grid position (x = i % nx, y = i / nx).
+#include "../../../engine/include/strata/platform/product.hpp"
 #include "gpu_arch.h"
 #include "own_reader.h"
 #ifdef STRATA_VIT_GPU
@@ -73,18 +74,18 @@ int main(int argc, char** argv) {
             if (t == "mtmd") std::fprintf(stderr, "strata-vision: --tower mtmd is no longer read; Strata's picture reader runs\n");
         }
         else if (a == "-h" || a == "--help") {
-            std::printf("usage: strata-vision --mmproj <mmproj.gguf> [--model <model.gguf>] [--gpu] [--threads N] [--max-tokens N] [--min-tokens N] [--version]\n");
+            std::printf("usage: tundra-vision --mmproj <mmproj.gguf> [--model <model.gguf>] [--gpu] [--threads N] [--max-tokens N] [--min-tokens N] [--version]\n");
             return 0;
         }
         else if (a == "--version") {
 #ifdef STRATA_VISION_HIP
-            std::printf("strata-vision hip (GPU architectures: %s)\n", STRATA_VISION_HIP_ARCHS);
+            std::printf(TUNDRA_PRODUCT "-vision " TUNDRA_PRODUCT_VERSION " hip (GPU architectures: %s)\n", STRATA_VISION_HIP_ARCHS);
 #elif defined(STRATA_VISION_METAL)
-            std::printf("strata-vision metal\n");
+            std::printf(TUNDRA_PRODUCT "-vision " TUNDRA_PRODUCT_VERSION " metal\n");
 #elif defined(STRATA_VISION_SYCL)
-            std::printf("strata-vision sycl (Intel GPU)\n");
+            std::printf(TUNDRA_PRODUCT "-vision " TUNDRA_PRODUCT_VERSION " sycl (Intel GPU)\n");
 #else
-            std::printf("strata-vision\n");
+            std::printf(TUNDRA_PRODUCT "-vision " TUNDRA_PRODUCT_VERSION "\n");
 #endif
             return 0;
         }
@@ -95,7 +96,7 @@ int main(int argc, char** argv) {
         else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
     }
     if (o.mmproj.empty()) {
-        std::fprintf(stderr, "usage: strata-vision --mmproj <mmproj.gguf> [--model <model.gguf>] [--gpu] [--threads N] [--max-tokens N] [--min-tokens N]\n");
+        std::fprintf(stderr, "usage: tundra-vision --mmproj <mmproj.gguf> [--model <model.gguf>] [--gpu] [--threads N] [--max-tokens N] [--min-tokens N]\n");
         return 2;
     }
     // On the CPU the GPU stays unseen: a CUDA build otherwise opens a context there (measured: 0.4-0.7 GB of VRAM,

@@ -39,7 +39,9 @@ class VersionBump(unittest.TestCase):
         # 0.2.21.1 (Control-only: the Inkling planner on HIP #7022, the install folder #7012): the Terminal is 0.2.21.1 and Control 0.1.68; the app stays 0.2.21 and every engine package 0.1.67 (the v0.2.21 files).
         # 0.2.21.2 (Control-only again: Inkling reads the config's thinking level #7035 and names its tool results #7051, the engine READY wait follows the load #7060, the page says where the API key comes from #7063, the conversation cache grows with the RAM #7044): the Terminal is 0.2.21.2 and Control 0.1.68.1 (0.1.68.1, not 0.1.69: the next engine number stays free, as 0.1.60.1 did); the app stays 0.2.21 and every engine package 0.1.67.
         # 0.2.43 (Strata 0.2.43 release: app and Terminal 0.2.43, Control and rebuilt engines 0.1.95).
-        self.assertEqual(strata_cli.PRODUCT_VERSION, "0.2.43")
+        # Tundra 0.1.0: the product has its own version line. Control and the engines keep the build number 0.1.95,
+        # which the per-model minimum-engine tables compare against.
+        self.assertEqual(strata_cli.PRODUCT_VERSION, "0.1.0")
         self.assertEqual(strata_cli.version(), "0.1.95")             # the CMake project version: Control
         self.assertEqual(first("../engine/CMakeLists.txt", r"^project\(strata VERSION ([0-9.]+) "), "0.1.95")
         # the Metal engine's --version: the release script passes <engine version>-metal (tools/packaging/mac/build_engine.sh); a plain cmake build keeps this default
@@ -60,7 +62,8 @@ class VersionBump(unittest.TestCase):
 
     def test_the_documents_that_state_the_current_version_agree(self):
         self.assertIn("Version 0.2.43, engine 0.1.95.", (ROOT.parent / "AGENTS.md").read_text(encoding="utf-8"))
-        for name in ("README.md", "docs/lang/README.de.md", "docs/lang/README.es.md", "docs/lang/README.fr.md", "docs/lang/README.ja.md", "docs/lang/README.pl.md", "docs/lang/README.pt-BR.md", "docs/lang/README.zh-CN.md"):
+        # the root README is Tundra's and states Tundra's own version: downstream/ci/test_product_version.py reads it
+        for name in ("docs/lang/README.de.md", "docs/lang/README.es.md", "docs/lang/README.fr.md", "docs/lang/README.ja.md", "docs/lang/README.pl.md", "docs/lang/README.pt-BR.md", "docs/lang/README.zh-CN.md"):
             text = (ROOT.parent / name).read_text(encoding="utf-8")
             self.assertRegex(text, r"Strata-0[.]2[.][0-9]+-", name)       # (the restyled READMEs state the app version through the download buttons; their owner moves them to the release)
             self.assertNotIn("Strata-0.2.2-", text, name)
@@ -68,7 +71,12 @@ class VersionBump(unittest.TestCase):
     def test_version_prints_the_product_and_the_build(self):
         done = subprocess.run([sys.executable, str(ROOT / "strata.py"), "--version"], capture_output=True, text=True, cwd=str(ROOT),
                               env={**os.environ, "STRATA_NO_HANDOVER": "1"})
-        self.assertTrue(done.stdout.startswith(f"{CLI_PROG} 0.2.43 (build 0.1.95;"), done.stdout)
+        self.assertTrue(done.stdout.startswith(f"{CLI_PROG} 0.1.0 (python "), done.stdout)
+        self.assertNotIn("build", done.stdout)
+        # the updater's start test of a Control it has just installed still reads the build number of the files
+        probe = subprocess.run([sys.executable, str(ROOT / "strata.py"), "--version"], capture_output=True, text=True, cwd=str(ROOT),
+                               env={**os.environ, "STRATA_NO_HANDOVER": "1", "STRATA_NO_ACQUIRE": "1"})
+        self.assertTrue(probe.stdout.startswith(f"{CLI_PROG} 0.1.0 (build 0.1.95;"), probe.stdout)
 
 
 class UpdateFromTheLastRelease(test_updater.UpdaterCase):

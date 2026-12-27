@@ -27,15 +27,16 @@
 
   function paint(canvas, sample, model) {
     const {rates, trace, metrics} = sample;
-    const summary = ["Strata Monitor", model, ...rates.map(([k,v]) => k + " · " + (v === "–" ? v : v + " tok/s")),
+    const summary = ["Tundra Monitor", model, ...rates.map(([k,v]) => k + " · " + (v === "–" ? v : v + " tok/s")),
       metrics.map(([k,v]) => k + " " + v).join("   ·   ")].filter(Boolean).join("\n");
     canvas.setAttribute("aria-label", summary);
     let c;
     try { c = canvas.getContext("2d"); } catch { return summary; }
     if (!c) return summary;
     const dark = document.documentElement.dataset.theme === "dark";
-    const ink = dark ? "#f1f3f4" : "#1d2020", dim = dark ? "#b2b9bc" : "#565e63";
-    const green = dark ? "#47d39b" : "#078456", rule = dark ? "#353939" : "#dee3e1";
+    // Arctic Light and Polar Night, as tokens.css names them
+    const ink = dark ? "#F1F5F9" : "#0F172A", dim = dark ? "#94A3B8" : "#526079";
+    const green = dark ? "#38BDF8" : "#0369A1", rule = dark ? "#24324A" : "#E2E8F0";
     const font = getComputedStyle(canvas).fontFamily;
     c.setTransform(2, 0, 0, 2, 0, 0);
     c.direction = "ltr";
@@ -47,15 +48,19 @@
       return Math.min(max, c.measureText(s).width);
     }
     function line(x, y, w, h = 1) { c.fillStyle = rule; c.fillRect(x, y, w, h); }
-    c.fillStyle = dark ? "#191c1e" : "#fbfcfb";
+    c.fillStyle = dark ? "#0B1220" : "#F8FAFC";
     c.fillRect(0, 0, 600, 400);
     c.lineCap = c.lineJoin = "round";
-    for (let i = 0; i < 3; i++) {
-      const mid = i === 1;
-      c.beginPath(); c.lineWidth = 5; c.strokeStyle = mid ? "#10b981" : ink;
-      c.moveTo(mid ? 32 : 36, 34 + i * 8); c.lineTo(mid ? 56 : 52, 34 + i * 8); c.stroke();
+    // the ice-crystal T: the mark's five facets (256 units) drawn 30 px high
+    const facets = [["M24 40H88L100 96H52Z", dark ? "#7DD3FC" : "#0284C7"], ["M88 40H168L156 96H100Z", dark ? "#38BDF8" : "#0369A1"],
+                    ["M168 40H232L204 96H156Z", dark ? "#0EA5E9" : "#075985"], ["M100 96H128V232L100 176Z", dark ? "#CBD5E1" : "#334155"],
+                    ["M128 96H156V176L128 232Z", ink]];
+    if (typeof Path2D === "function") {
+      c.save(); c.translate(28, 24); c.scale(30 / 256, 30 / 256);
+      for (const [d, color] of facets) { c.fillStyle = color; c.fill(new Path2D(d)); }
+      c.restore();
     }
-    text("strata", 68, 51, 29, 740);
+    text("Tundra", 66, 51, 29, 740);
     text("Monitor", 570, 49, 21, 550, dim, 160, "right");
     if (model) text(model, 30, 87, 21, 570);
     else line(30, 78, 540);
@@ -68,7 +73,7 @@
     const peak = Math.max(...trace.filter(valid), 1);
     line(30, 210, 540); line(30, 251, 540); line(30, 292, 540);
     const fill = c.createLinearGradient(0, 210, 0, 292);
-    fill.addColorStop(0, dark ? "#47d39b38" : "#07845622"); fill.addColorStop(1, "#10b98100");
+    fill.addColorStop(0, dark ? "#38BDF838" : "#0369A122"); fill.addColorStop(1, "#0284C700");
     // Split around unavailable readings. Genuine zeroes remain on the baseline.
     const xAt = i => trace.length === 1 ? 300 : 30 + 540 * i / (trace.length - 1);
     const yAt = i => 292 - 80 * trace[i] / peak;
@@ -160,7 +165,7 @@
           return;
         }
         // File sharing, clipboard images and PNG downloads are independent browser capabilities.
-        const filename = "strata-monitor.png";
+        const filename = "tundra-monitor.png";
         let payload;
         try {
           if (navigator.share && navigator.canShare && window.File) {

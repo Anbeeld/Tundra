@@ -2,14 +2,14 @@
 
 [Overview](../../README.md) · [Building](BUILDING.md) · [Hardware](HARDWARE.md)
 
-All runs used one RTX 3090. PP measures prompt processing and TG measures
+These measurements predate Tundra v0.1.0. All runs used one RTX 3090. PP measures prompt processing and TG measures
 token generation, both in tokens per second. Rates exclude model loading
 and HTTP overhead. The host was shared with other jobs. Power figures are
 board limits, not measured energy consumption.
 
 ## Single RTX 3090 results at 300 W
 
-Compare rows within a model. Qwen4 has matched stock Strata v0.2.43 runs.
+Compare rows within a model. Qwen4 has matched stock Strata (5a390ff9c) runs.
 Glimmer and Nano compare two modes of Tundra. The recorded SHA-256 prefixes
 identify the binaries used for these runs. They are `e9c5a5be71fe` for Qwen4,
 `60c58574e7a6` for Glimmer SM86 and `586780ea8915` for Nano SM86.
@@ -24,9 +24,9 @@ pair ran stock first, then Tundra.
 
 | Mode | Build | PP2048 | TG prose | TG code | IDs vs stock in same mode |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Base | Strata v0.2.43 | 3589.94 | 181.05 | 189.55 | Reference |
+| Base | Strata (5a390ff9c) | 3589.94 | 181.05 | 189.55 | Reference |
 | Base | Tundra | 3713.17 | 187.54 | 189.04 | 2056/2056 |
-| DFlash-2 | Strata v0.2.43 | 3369.67 | 234.60 | 345.60 | Reference |
+| DFlash-2 | Strata (5a390ff9c) | 3369.67 | 234.60 | 345.60 | Reference |
 | DFlash-2 | Tundra | 3098.40 | 239.67 | 358.82 | 2056/2056 |
 
 DFlash-2 improved both decode rates over stock and lost 8.05% on PP2048.
@@ -41,7 +41,7 @@ of three prompts (maximum 0.00003875). No Base KL was measured.
   KL 0.45094. Relinking stock with CUDA 12.8 gave **KL = 0** and
   byte-identical logits across all nine arrays in that comparison.
 - **IQ4_XS.** The `mmvq_il_parity` test reports the same 133 failures
-  on stock v0.2.43 and Tundra. This remains a known limitation.
+  on stock Strata (5a390ff9c) and Tundra. This remains a known limitation.
 
 ### Muse Glimmer 1.5 30B
 
@@ -113,24 +113,9 @@ The trace covers **35,529 launches** in an earlier SM86 build. We matched
 the trace to the original binaries and their compiler records. **353/353 active project kernels** had zero spill stores and loads
 over **35,207 launches**. The remaining 322 launches came from an external library.
 
-| Original trace program | Project kernels | Project launches | External kernels | External launches |
-| --- | ---: | ---: | ---: | ---: |
-| strata | 220 | 18,195 | 0 | 0 |
-| strata-glimmer-sm86 | 76 | 11,009 | 0 | 0 |
-| strata-nemochonk-sm86 | 57 | 6,003 | 12 | 322 |
-| Total | 353 | 35,207 | 12 | 322 |
-
-CUPTI module-load records identified **12/12 external kernels** in
-`libcublasLt.so.12.8.4.1`. The gate checks the SONAME, SHA-256 and
-exact names at the recorded ELF offsets. The library SHA-256 is
-`10b5e6631cf8115c661eb895ed1533826308b58f7956466f53d236a40c9b622c`.
-These entries are `external_vendor`. Their spills are unknown. Unmatched
-names fail the check. No prefix wildcard is accepted.
-
-The trace does not cover Inkling or every compiled kernel. In a separate
-compiler check, all 633 entries in `ink_cuda_backend.cu` had zero spills.
-Some inactive upstream kernels still spill. [Building](BUILDING.md)
-explains the difference between the default check and the strict target.
+The 322 external launches used 12 cuBLASLt kernels. Their spill counts
+are unknown. The trace does not cover Inkling or every compiled kernel.
+See [Building](BUILDING.md) for the compiler checks.
 
 ## Repeating a comparison
 

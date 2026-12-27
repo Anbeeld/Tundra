@@ -2,17 +2,17 @@
 const $ = id => document.getElementById(id);
 const theme = matchMedia("(prefers-color-scheme: dark)");
 const narrow = matchMedia("(max-width: 880px)");
-const keyName = "strata.monitor.key";
+const keyName = "tundra.monitor.key";
 let apiKey = "", preference = "";
 try { apiKey = sessionStorage.getItem(keyName) || ""; } catch {}
-try { preference = localStorage.getItem("strata.theme"); } catch {}
+try { preference = localStorage.getItem("tundra.theme") || localStorage.getItem("strata.theme"); } catch {}
 function applyTheme() {
-  const dark = preference === "dark" || (preference !== "light" && theme.matches);
+  const dark = preference === "dark" || (preference === "system" && theme.matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
 }
 theme.addEventListener("change", applyTheme);
 window.addEventListener("storage", event => {
-  if (event.key === "strata.theme" || !event.key) { preference = event.newValue; applyTheme(); }
+  if (event.key === "tundra.theme" || !event.key) { preference = event.newValue; applyTheme(); }
 });
 applyTheme();
 

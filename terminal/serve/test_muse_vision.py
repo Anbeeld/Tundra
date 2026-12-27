@@ -19,7 +19,7 @@ class MuseImages(unittest.TestCase):
 
     def test_tool_history_cannot_block_user_images(self):
         good = "data:image/png;base64,YQ=="
-        sources = ["strata-tool-media:" + "a" * 64 + ".png", "https://example.org/x", "/tmp/x",
+        sources = ["tundra-tool-media:" + "a" * 64 + ".png", "https://example.org/x", "/tmp/x",
                    "data:image/png;base64,!", good, good]
         parts = [{"type": "image", "source": source} for source in sources]
         messages = [{"role": "tool", "content": parts}]

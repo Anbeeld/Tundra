@@ -55,9 +55,9 @@ function edit(value, submit = true) {{
     def test_input_is_used_and_saved_on_submit(self):
         got = self.run_js('''
 edit("  partial  ", false);
-const before = {headers: headers(true), saved: data.get("strata.apikey") || null};
+const before = {headers: headers(true), saved: data.get("tundra.apikey") || null};
 edit("  test-key  ", true);
-console.log(JSON.stringify({before, headers: headers(true), saved: data.get("strata.apikey")}));
+console.log(JSON.stringify({before, headers: headers(true), saved: data.get("tundra.apikey")}));
 ''')
         self.assertEqual(got, {"before": {"headers": {"Content-Type": "application/json"}, "saved": None},
                                "headers": {"Authorization": "Bearer test-key", "Content-Type": "application/json"},
@@ -65,7 +65,7 @@ console.log(JSON.stringify({before, headers: headers(true), saved: data.get("str
 
     def test_saved_key_is_restored_on_reload(self):
         got = self.run_js('console.log(JSON.stringify({value: field.value, headers: headers()}));',
-                          stored={"strata.apikey": '"saved-key"'})
+                          stored={"tundra.apikey": '"saved-key"'})
         self.assertEqual(got, {"value": "saved-key", "headers": {"Authorization": "Bearer saved-key"}})
 
     def test_blocked_storage_still_uses_key_in_memory(self):
@@ -74,14 +74,14 @@ console.log(JSON.stringify({before, headers: headers(true), saved: data.get("str
 
     def test_failed_write_does_not_reuse_old_key(self):
         got = self.run_js('edit("new-key"); console.log(JSON.stringify(headers()));',
-                          stored={"strata.apikey": '"old-key"'}, quota=True)
+                          stored={"tundra.apikey": '"old-key"'}, quota=True)
         self.assertEqual(got, {"Authorization": "Bearer new-key"})
 
     def test_clearing_key_removes_authorization(self):
         for quota in (False, True):
             with self.subTest(quota=quota):
                 got = self.run_js('edit("  "); console.log(JSON.stringify(headers()));',
-                                  stored={"strata.apikey": '"old-key"'}, quota=quota)
+                                  stored={"tundra.apikey": '"old-key"'}, quota=quota)
                 self.assertEqual(got, {})
 
     def test_successful_save_notifies_only_on_submit(self):
@@ -103,11 +103,11 @@ console.log(JSON.stringify({before, kinds: notices.map(n => n[0])}));
         self.assertEqual(got, {"Content-Type": "application/json"})
 
     def test_pasted_bearer_prefix_quotes_and_newlines_are_normalized(self):
-        # #10703: copying "Bearer sk-strata-..." or a quoted/newline-wrapped key still authenticates.
-        for raw in ("Bearer sk-strata-123\n", '  "sk-strata-123"\r\n', "bearer   'sk-strata-123'"):
+        # #10703: copying "Bearer sk-tundra-..." or a quoted/newline-wrapped key still authenticates.
+        for raw in ("Bearer sk-tundra-123\n", '  "sk-tundra-123"\r\n', "bearer   'sk-tundra-123'"):
             with self.subTest(raw=raw):
                 got = self.run_js(f'edit({json.dumps(raw)}); console.log(JSON.stringify({{value: field.value, headers: headers()}}));')
-                self.assertEqual(got, {"value": "sk-strata-123", "headers": {"Authorization": "Bearer sk-strata-123"}})
+                self.assertEqual(got, {"value": "sk-tundra-123", "headers": {"Authorization": "Bearer sk-tundra-123"}})
 
 
 if __name__ == "__main__":

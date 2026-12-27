@@ -2,7 +2,7 @@
 
 [Overview](../../README.md) · [Building](BUILDING.md) · [Benchmarks](BENCHMARKS.md)
 
-The Linux candidate targets `sm_86`. A100 uses `sm_80` and needs a
+The Tundra v0.1.0 Linux package targets `sm_86`. A100 uses `sm_80` and needs a
 source build. A compatible CUDA target means the code can be built for
 the card. The measured speeds here cover one RTX 3090.
 
@@ -26,7 +26,7 @@ Use Ubuntu 22.04+ on x86_64, Python 3.10+ with `venv`, a compatible NVIDIA
 driver, the CUDA 12.8 runtime and cuBLAS. Install `libssl3` and `libgomp1`
 on Ubuntu 22.04 for `libcrypto.so.3` and `libgomp.so.1` respectively.
 Check these library names on newer distributions. Keep CUDA libraries
-on the loader path. Start with the [install steps](../../README.md#install).
+on the loader path. Start with the [install steps](../../README.md#quickstart-2-commands-to-run).
 
 The highest glibc symbol version required by the 11 ELF files is
 `GLIBC_2.34`, which is also the packaging ceiling. Newer compatible

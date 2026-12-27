@@ -19,6 +19,8 @@ LEGACY_ENV_PREFIX = "STRATA_"
 REPO_SLUG = _config["repo_slug"]
 UPDATE_FEED_URL = _config["update_feed_url"]
 API_OWNED_BY = _config["api_owned_by"]
+#: The release number people are told (`--version`, the page's badge, the archive's name). The engine's build number is another thing.
+VERSION = _config.get("version", "")
 TAGLINE = _config.get("tagline", "")
 PALETTE = _config.get("palette", {})
 if PALETTE and (
@@ -26,6 +28,8 @@ if PALETTE and (
     or any(not re.fullmatch("#[0-9a-fA-F]{6}", v) for v in PALETTE.values())
 ):
     raise ValueError("Invalid product colors")
+if VERSION and not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", VERSION):
+    raise ValueError("Invalid product version")
 if (
     not re.fullmatch("[a-z][a-z0-9-]*", CLI_PROG)
     or CLI_PROG in ("strata", "mock")
@@ -82,50 +86,35 @@ def render_help(text):
     return re.sub(r"(?<![\\/])\bStrata\b(?![\\/])", lambda m: APP_NAME, text)
 
 
+#: What the static page (serve/web) says about itself. It is Tundra's own page; a changed manifest still reaches it.
+_PAGE_NAME = "Tundra"
+_PAGE_REPO = "https://github.com/alesha-pro/Tundra"
+
+
 def render_index(body):
     # Keep the static file usable outside the server.
-    url = "https://github.com/" + REPO_SLUG if REPO_SLUG else "/"
-    text = body.decode("utf-8").replace("https://github.com/Niko1221/Strata", url)
-    if PALETTE:
-        text = text.replace('fill="#10b981"', 'fill="' + PALETTE["accent"] + '"')
+    text = body.decode("utf-8")
+    text = text.replace(_PAGE_REPO, "https://github.com/" + REPO_SLUG if REPO_SLUG else "/")
+    if not REPO_SLUG:
+        text = text.replace(_PAGE_NAME + " on GitHub", _PAGE_NAME)
+    if VERSION:
+        text = re.sub(r"(data-product-version[^>]*>v)[0-9.]+", lambda m: m[1] + VERSION, text)
     if TAGLINE:
-        text = text.replace(
-            "</title>", '</title>\n<meta name="description" content="' + escape(TAGLINE) + '">'
-        )
-    name = escape(APP_NAME)
-    return (
-        text.replace("Strata on GitHub", name + (" on GitHub" if REPO_SLUG else ""))
-        .replace("<title>Strata</title>", f"<title>{name}</title>")
-        .replace("<span>strata</span>", f"<span>{name}</span>")
-        .encode("utf-8")
-    )
+        text = re.sub(r'(<meta name="description" content=")[^"]*', lambda m: m[1] + escape(TAGLINE), text)
+    if APP_NAME != _PAGE_NAME:
+        text = text.replace(_PAGE_NAME, escape(APP_NAME))
+    return text.encode("utf-8")
 
 
 def render_tokens(body):
-    if not PALETTE:
-        return body
-    bg, fg, accent = (PALETTE[k] for k in ("background", "foreground", "accent"))
-    styles = f"""
-:root {{
-  --st-accent:{accent};
-  --st-accent-ink:{bg};
-  --st-accent-hover:color-mix(in srgb, {accent} 88%, white);
-  --st-accent-tint:color-mix(in srgb, {accent} 12%, transparent);
-  --st-accent-text:color-mix(in srgb, {accent} 68%, {bg});
-}}
-:root[data-theme="dark"] {{
-  --st-bg:{bg};
-  --st-ink:{fg};
-  --st-accent-text:{accent};
-}}
-"""
-    return body + styles.encode("ascii")
+    """The page's palette is its own (serve/web/tokens.css): Arctic Light and Polar Night. Nothing is derived here."""
+    return body
 
 
 def render_locale(body):
     data = json.loads(body)
     if "header.github" in data:
-        data["header.github"] = data["header.github"].replace("Strata", APP_NAME) if REPO_SLUG else APP_NAME
+        data["header.github"] = data["header.github"].replace(_PAGE_NAME, APP_NAME) if REPO_SLUG else APP_NAME
     return json.dumps(data, ensure_ascii=False).encode("utf-8")
 
 

@@ -29,7 +29,7 @@ test('without an API key the switch is off and disabled and asks for a key first
 });
 
 test('with a key it is off by default; the switch writes serving.mcpTools and turning it off removes the model', () => {
-  serving.patch({ apiKey: 'sk-strata-switch-test' });
+  serving.patch({ apiKey: 'sk-tundra-switch-test' });
   assert.deepEqual(mcpToolsSwitch(serving.state(), MODEL), { checked: false, disabled: false, hint: 'help' });
   assert.deepEqual(mcpToolsPatch(MODEL, true), { mcpTools: { model: MODEL, on: true } });
   let s = serving.patch(mcpToolsPatch(MODEL, true));

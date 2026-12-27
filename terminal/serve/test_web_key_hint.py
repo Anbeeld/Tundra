@@ -1,5 +1,5 @@
 """#7063: the page's "needs an API key" messages say where the key comes from: the one the server was started with
-(--api-key, STRATA_API_KEY, the run config's api_key, or the sk-strata- key `strata launch` made for sharing).  The sentence is one
+(--api-key, TUNDRA_API_KEY, the run config's api_key, or the sk-tundra- key `tundra launch` made for sharing).  The sentence is one
 catalog key, translated in every language the page has.
 
     python -m pytest serve/test_web_key_hint.py
@@ -27,7 +27,7 @@ class KeyHint(unittest.TestCase):
         self.assertGreaterEqual(len(files), 10)
         for f in files:
             text = json.loads(f.read_text(encoding="utf-8"))["toast.keyFrom"]
-            for word in ("--api-key", "STRATA_API_KEY", "api_key", "sk-strata-"):
+            for word in ("--api-key", "TUNDRA_API_KEY", "api_key", "sk-tundra-"):
                 self.assertIn(word, text, f.name)
             self.assertNotEqual(text.strip(), "")
 

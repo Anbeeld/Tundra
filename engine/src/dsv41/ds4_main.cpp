@@ -28,6 +28,7 @@
 #include <libproc.h>   // proc_pid_rusage: the bytes this process had the storage read (io_read_bytes)
 #endif
 #include "ds4_launch.h"   // ds4_dbg
+#include "../../include/strata/platform/product.hpp"   // the product name and release number --version prints
 #include "ds4_evt.hpp"
 #include "ds4_marks.hpp"
 #include "ds4_model.hpp"
@@ -2724,9 +2725,9 @@ int main(int argc, char** argv) {
         else if (a == "--seed") cli_seed = std::strtoull(val("--seed").c_str(), nullptr, 10);
         else if (a == "--verbose" || a == "-v") {
             o.verbose = true;
-            std::fprintf(stderr, "ds4: build %s (%s)\n", DS4_BUILD_ID, STRATA_VERSION);
+            std::fprintf(stderr, "ds4: " TUNDRA_PRODUCT " %s build %s (engine level %s)\n", TUNDRA_PRODUCT_VERSION, DS4_BUILD_ID, STRATA_VERSION);
         } else if (a == "--version") {
-            std::printf("strata-dsv41 %s build %s\n", STRATA_VERSION, DS4_BUILD_ID);
+            std::printf(TUNDRA_PRODUCT "-dsv41 %s build %s\n", TUNDRA_PRODUCT_VERSION, DS4_BUILD_ID);
             return 0;
         }
         else if (a == "--ids") ids_s = val("--ids");

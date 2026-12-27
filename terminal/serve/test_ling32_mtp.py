@@ -70,7 +70,7 @@ class ServeWithMtp(unittest.TestCase):
             post_json(f"{h.base}/v1/chat/completions", {"max_tokens": 32, "messages": [{"role": "user", "content": "x"}]})
             with urllib.request.urlopen(h.base + "/metrics/prometheus", timeout=10) as r:
                 text = r.read().decode("utf-8")
-            self.assertIn("strata:drafts_accepted_total 30", text.replace("{}", ""))
+            self.assertIn("tundra:drafts_accepted_total 30", text.replace("{}", ""))
 
     def test_the_spec_block_ceiling_of_the_config_reaches_the_engine(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, mtp_harness(td, cfg_extra={"ling32_spec_block": 2}) as h:

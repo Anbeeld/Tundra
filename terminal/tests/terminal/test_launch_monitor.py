@@ -14,7 +14,7 @@ from strata_cli.launch.monitor_ext import LaunchMonitor
 from tests.terminal.launch_support import Home, text_of
 from tests.terminal.test_overview import Source, metrics
 
-INFO = {"url": "http://127.0.0.1:8080", "urls": ["http://127.0.0.1:8080", "http://192.168.1.5:8080"], "key": "sk-strata-abcdefghijklmnop",
+INFO = {"url": "http://127.0.0.1:8080", "urls": ["http://127.0.0.1:8080", "http://192.168.1.5:8080"], "key": "sk-tundra-abcdefghijklmnop",
         "model": "qwen3.8-flash-next-iq3_xxs", "context": 32768, "profile": "launch-x", "name": "Demo"}
 
 
@@ -59,7 +59,7 @@ class Connect(unittest.TestCase):
             self.assertIn("Connect an app", t)
             self.assertIn("URL http://127.0.0.1:8080/v1", t)
             self.assertIn("also reachable at http://192.168.1.5:8080/v1", t)
-            self.assertIn("key sk-strata-", t)
+            self.assertIn("key sk-tundra-", t)
             self.assertNotIn("abcdefghijklmnop", t)                      # masked until k
             for name in ("OpenCode", "Codex CLI", "Claude Code", "Cline", "oh-my-pi", "pi (pi.dev)", "Hermes Agent", "OpenClaw", "DeepSeek Harness"):
                 self.assertIn(name, t)

@@ -1,4 +1,4 @@
-// A stand-in for the Strata server for tests of the served web page (serve/web): it serves the page's own files and
+// A stand-in for the Tundra server for tests of the served web page (serve/web): it serves the page's own files and
 // answers the few calls the page makes with scripted text. No model, no GPU, no Python. Used by browser_test.mjs and shots.mjs.
 //
 //   import { startMock } from "./mock.mjs";
@@ -39,7 +39,7 @@ const HTML = "A small page:\n\n```html\n<!doctype html><html><body style=\"font-
   "<p id=\"p\">Static text.</p><script>document.getElementById('p').textContent='Script ran.'</script></body></html>\n```\n";
 
 export async function startMock({ port = 0, root = WEB, loaded = true, csp = true } = {}) {
-  const state = { requests: [], aborted: 0, completed: 0, loaded, calls: [], answers: 0 };
+  const state = { requests: [], aborted: 0, completed: 0, loaded, calls: [], answers: 0, last: null };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
     const p = url.pathname.replace(/\/+$/, "");
@@ -49,7 +49,7 @@ export async function startMock({ port = 0, root = WEB, loaded = true, csp = tru
       if (p === "") return file(res, path.join(root, "index.html"), undefined, csp && PAGE_CSP ? { "Content-Security-Policy": PAGE_CSP } : {});
       if (p.startsWith("/web/")) return file(res, path.join(root, p.slice(5)), root);
       if (p.startsWith("/fonts/")) return file(res, path.join(root, "fonts", p.slice(7)), root);
-      if (p === "/health") return json(200, { status: "ok", max_context: 32768, model: "Mock-Model", images: true, image_generation: false, loaded: state.loaded, service: "strata" });
+      if (p === "/health") return json(200, { status: "ok", max_context: 32768, model: "Mock-Model", images: true, image_generation: false, loaded: state.loaded, service: "tundra", version: "0.1.0" });
       if (p === "/metrics") return json(200, metrics(state));
       if (p === "/mcp") return json(200, { servers: [], tools: 0 });
       if (p === "/settings") return json(200, { shared: false, defaults: null });
@@ -85,13 +85,17 @@ export async function startMock({ port = 0, root = WEB, loaded = true, csp = tru
     else if (text.includes("#tool")) {
       await say("Let me look that up. ", 5);
       const id = "call-1";
-      send({ strata_mcp: { event: "call", id, name: "fs__read", server: "fs", tool: "read", arguments: { path: "notes.txt" }, round: 0 } });
+      send({ tundra_mcp: { event: "call", id, name: "fs__read", server: "fs", tool: "read", arguments: { path: "notes.txt" }, round: 0 } });
       await sleep(900);
-      send({ strata_mcp: { event: "result", id, text: "The file says hello.", ok: true, chars: 20, ms: 900 } });
+      send({ tundra_mcp: { event: "result", id, text: "The file says hello.", ok: true, chars: 20, ms: 900 } });
       await say("The file says hello.", 5);
     } else await say(`Mock answer ${state.answers}.`, 5);
     if (!closed) {
-      send({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { completion_tokens: 12 } });
+      // the usage block the real server sends: the header's prompt, cache and reasoning badges read it
+      const thought = text.includes("#think") ? 7 : 0;
+      state.last = { prompt_tokens: 1840, reused: 1620, output_tokens: 12, decode_tok_s: 41.3 };
+      send({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1840, completion_tokens: 12, total_tokens: 1852,
+             prompt_tokens_details: { cached_tokens: 1620 }, completion_tokens_details: { reasoning_tokens: thought } } });
       res.write("data: [DONE]\n\n");
       res.end();
       state.completed++;
@@ -119,7 +123,7 @@ function metrics(state) {
     hardware: { gpu_util: 35, gpu_mem_used: 9e9, gpu_mem_total: 12e9, gpu_temp: 61, gpu_power: 140, cpu: 22, ram_total: 64e9, ram_used: 30e9, disk_read_mb: 5 },
     hardware_static: { gpu_name: "Mock GPU", cpu_name: "Mock CPU", threads: 16, cores: 8, psutil: true },
     history: { tok_s: spark, gpu_util: spark, gpu_mem_used: spark, gpu_temp: spark, gpu_power: spark, cpu: spark, disk_read_mb: spark, gpu_pcie_rx_mb: spark, prefill_tok_s_mean: spark },
-    requests: [], totals: null, requests_kept: 0, conversation_cache: null,
+    requests: state.last ? [state.last] : [], totals: null, requests_kept: state.last ? 1 : 0, conversation_cache: null,
   };
 }
 

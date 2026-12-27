@@ -6,7 +6,7 @@ import json
 
 #: #8535: the signature of each thinking block on /v1/messages.  Strata does not check it when a client sends the block
 #: back; it is not empty, so that strict clients (pi-ai) keep the block as thinking and do not send it back as text.
-THINKING_SIGNATURE = "strata"
+THINKING_SIGNATURE = "tundra"
 
 
 def anthropic_collect(events) -> dict:
@@ -63,10 +63,10 @@ def anthropic_collect(events) -> dict:
             msg["stop_reason"] = e["delta"]["stop_reason"]
             msg["stop_sequence"] = e["delta"].get("stop_sequence")
             msg["usage"].update(e["usage"])
-            if e.get("strata_rejected_tool_calls"):
-                msg["strata_rejected_tool_calls"] = e["strata_rejected_tool_calls"]
-            if e.get("strata_unread_tool_markup"):
-                msg["strata_unread_tool_markup"] = e["strata_unread_tool_markup"]
+            if e.get("tundra_rejected_tool_calls"):
+                msg["tundra_rejected_tool_calls"] = e["tundra_rejected_tool_calls"]
+            if e.get("tundra_unread_tool_markup"):
+                msg["tundra_unread_tool_markup"] = e["tundra_unread_tool_markup"]
     flush_open()
     for i in range(len(blocks) - 1):    # a turn with no </think>: the text is the answer; it is not also a thinking block
         a, b = blocks[i], blocks[i + 1]

@@ -2760,7 +2760,7 @@ class Strata:
         st, health = http_json(base + "/health", timeout=self.health_timeout)
         if st == 0:
             return None
-        if st != 200 or not isinstance(health, dict) or health.get("service") != "strata":
+        if st != 200 or not isinstance(health, dict) or health.get("service") not in ("tundra", "strata"):
             self._non_strata_ports.add(port)
             return {"port": port, "other": True, "note": "something else answers on this port (not a Strata server)"}
         self._non_strata_ports.discard(port)

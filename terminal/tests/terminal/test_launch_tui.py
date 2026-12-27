@@ -824,7 +824,7 @@ class AccessStep(Base):
         async def case(app, pilot, ctx):
             await press(pilot, *self.reach(), "down")
             t = text_of(app)
-            self.assertTrue(ctx.settings.api_key.startswith("sk-strata-"))
+            self.assertTrue(ctx.settings.api_key.startswith("sk-tundra-"))
             self.assertIn("API key   [ on ]", t)
             self.assertIn("An API key was made for you", t)
             await press(pilot, "enter")

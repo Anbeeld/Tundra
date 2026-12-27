@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/packaging"))
 import feed_tool as ft
 import package_terminal as terminal
-from strata_cli import version as build_version
+from strata_cli import PRODUCT_VERSION, version as build_version
 from strata_control import engine_component as ec
 from strata_control import feed
 
@@ -359,7 +359,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("build", type=Path, help="the build folder; with --scan a finished .tar.gz")
     p.add_argument("--out", type=Path, default=Path("dist"))
-    p.add_argument("--version")
+    p.add_argument("--version", default=PRODUCT_VERSION)
     p.add_argument("--arch", choices=["pair", "86"], default=None)
     p.add_argument("--forbid-path", action="append", default=[], metavar="PATH",
                    help="one more build-machine path the package must not name")

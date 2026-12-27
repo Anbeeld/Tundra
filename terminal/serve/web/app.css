@@ -1,4 +1,4 @@
-/* Strata web app - layout on top of tokens.css + components.css (the Strata UI kit). Colours, type, radii and
+/* Tundra web app - layout on top of tokens.css + components.css (the Tundra UI kit). Colours, type, radii and
    shadows come only from the kit's tokens. */
 [hidden] { display: none !important; }
 html, body { height: 100%; height: var(--viewport, 100dvh); }
@@ -42,7 +42,7 @@ h2.card-title .st-icon { width: 18px; height: 18px; color: var(--st-ink-muted); 
 }
 
 /* ---------------------------------------------------------------- chat */
-.view--chat { --chat-surface: var(--st-surface); background: var(--chat-surface); }
+.view--chat { --chat-surface: var(--st-bg); background: var(--chat-surface); }
 #image-unavailable { padding: 0 7px; color: var(--st-warn-text); overflow-wrap: anywhere; }
 #image-unavailable:not([hidden]) + #image-options { display: none; }
 .chat-scroll { scrollbar-gutter: stable both-edges; }
@@ -99,10 +99,9 @@ h2.card-title .st-icon { width: 18px; height: 18px; color: var(--st-ink-muted); 
 .st-bubble .st-code pre { line-height: 1.65; tab-size: 4; direction: ltr; text-align: left; }
 .st-bubble .st-code__head { font-weight: 500; padding-inline-start: 15px; }
 .st-code__head .st-icon { width: 17px; height: 17px; }
-:root:not([data-theme="dark"]) .st-bubble .st-code { background: var(--st-bg); color: var(--st-ink); border-color: var(--st-line); }
-:root:not([data-theme="dark"]) .st-code__head { background: var(--st-surface-2); color: var(--st-ink-muted); border-color: var(--st-line); }
-:root:not([data-theme="dark"]) .st-code__head .st-btn--icon { color: var(--st-ink-muted); }
-:root:not([data-theme="dark"]) .st-code__head .st-btn--icon:is(:hover,[aria-pressed=true]) { color: var(--st-ink); background: var(--st-surface); }
+/* code blocks: frost gray in Arctic Light, deep ice in Polar Night (tokens.css --st-code-*) */
+.st-bubble .st-code { background: var(--st-code-bg); color: var(--st-code-ink); border-color: var(--st-line); }
+.st-code__head .st-btn--icon:is(:hover,[aria-pressed=true]) { color: var(--st-code-ink); background: var(--st-surface); }
 .st-bubble blockquote { margin: 1em 0; padding: .12em 1em; border-inline-start: 3px solid var(--st-line); color: var(--st-ink-soft); }
 .st-bubble hr { border: 0; border-top: 1px solid var(--st-line); margin: 1.45em 0; }
 .st-bubble table { border-collapse: separate; border-spacing: 0; margin: 1em 0; font-size: 14px; display: block; width: fit-content;
@@ -454,16 +453,16 @@ h2.card-title .st-icon { width: 18px; height: 18px; color: var(--st-ink-muted); 
 [dir=rtl] .st-slider { --track: linear-gradient(to left, var(--st-ink-soft) var(--filled), var(--st-line) var(--filled)); }
 .st-slider::-webkit-slider-runnable-track { height: 4px; background: var(--track); border-radius: 4px; }
 .st-slider::-moz-range-track { height: 4px; background: var(--track); border-radius: 4px; }
-.st-slider::-webkit-slider-thumb { appearance: none; margin-top: -7px; background: var(--st-ink); width: 18px; height: 18px;
+.st-slider::-webkit-slider-thumb { appearance: none; margin-top: -7px; background: var(--st-accent-strong); width: 18px; height: 18px;
   border-radius: 50%; border: 2px solid var(--st-surface); box-shadow: 0 0 0 1px var(--st-line),var(--st-sh-card); }
-.st-slider::-moz-range-thumb { background: var(--st-ink); width: 15px; height: 15px; border-radius: 50%; border: 2px solid var(--st-surface); }
+.st-slider::-moz-range-thumb { background: var(--st-accent-strong); width: 15px; height: 15px; border-radius: 50%; border: 2px solid var(--st-surface); }
 @media (forced-colors: active) { .st-slider { appearance: auto; } }
 @media (max-width: 390px) { .st-drawer__body { padding-inline: 16px; } }
 @media (pointer:coarse) { .st-slider { height: 36px; } }
 .st-drawer .st-input { width: 100%; }
 .drawer-actions #s-reset { color: var(--st-ink-soft); box-shadow: none; }
 
-.scrim { position: fixed; inset: 0; background: rgba(15, 23, 42, .18); z-index: 39; }
+.scrim { position: fixed; inset: 0; background: rgb(15 23 42 / .22); z-index: 39; }
 .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 4px; background: var(--st-surface-2);
        border: 1px solid var(--st-line); border-radius: var(--st-r-md); }
 .seg button { height: 32px; border: 0; border-radius: 10px; background: transparent; color: var(--st-ink-muted);
@@ -476,7 +475,7 @@ h2.card-title .st-icon { width: 18px; height: 18px; color: var(--st-ink-muted); 
 .st-drawer .st-label, .st-drawer .toggle-row { font-size: 14px; gap: 8px; }
 .st-drawer .seg { grid-template-columns: none; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; }
 .st-drawer .seg button { height: auto; min-height: 34px; overflow-wrap: anywhere; padding: 5px 3px; line-height: 1.2; }
-#scrim, #chat-shade { background: rgb(9 15 20 / .25); }
+#scrim, #chat-shade { background: rgb(15 23 42 / .28); -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px); }
 .st-toast { animation: toast-in 180ms var(--st-ease); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
 
@@ -556,7 +555,7 @@ h2.card-title .st-icon { width: 18px; height: 18px; color: var(--st-ink-muted); 
 /* svg/html preview (serve/web/preview.js): the frame is sandboxed and carries the page's colours, so it is transparent on the
    theme's surface; the code and the preview swap places inside the same box. */
 .st-code__btns { display: flex; gap: 4px; }
-.st-code .st-btn--icon[aria-pressed="true"] { background: rgba(255, 255, 255, .12); color: #fff; }
+.st-code .st-btn--icon[aria-pressed="true"] { background: var(--st-accent-tint); color: var(--st-accent-text); }
 .st-code__preview { display: none; }
 .st-code[data-preview="true"] > pre { display: none; }
 .st-code[data-preview="true"] .st-code__preview { display: block; height: min(340px, 60vh); background: var(--st-surface-2); }
@@ -807,4 +806,65 @@ body:has(#view-chat:not([hidden])) .st-toasts { top: calc(74px + env(safe-area-i
 @media(max-width: 570px) {
   .compact .st-header { padding-inline: 5px; }
   .compact .st-header__brand, .compact #pill { display: none; }
+}
+
+/* ================================================================ Tundra: Arctic Light / Polar Night
+   The page's own look on top of the kit: the hero of an empty chat, frosted thinking cards, the header's chips. */
+.tn-version { margin-inline-start: -4px; }
+.st-header { gap: 12px; }
+.st-header--clip .tn-telemetry .tn-chip:not(.tn-chip--model) { display: none; }
+.st-header--clip .tn-chip--model { max-width: 160px; }
+
+/* the empty chat: the crystal, the name, what this server runs */
+.empty .chat-scroll { background: radial-gradient(58% 62% at 50% 34%, var(--st-accent-tint), transparent 72%); }
+.tn-hero { display: flex; flex-direction: column; align-items: center; gap: 12px; animation: hello 500ms var(--st-ease); }
+.tn-hero__mark { filter: drop-shadow(0 12px 18px rgb(2 132 199 / .2)); }
+.tn-hero__word { display: flex; align-items: center; gap: 10px; font: 650 30px/1 "Outfit", var(--st-font); letter-spacing: -.03em; color: var(--st-ink); }
+.tn-hero__word .tn-version { margin: 0; }
+.chat-empty__title { margin-top: 22px; letter-spacing: -.03em; }
+.chat-empty__sub { font-family: var(--st-font-mono); font-size: 13px; }
+.chat-empty__sub:empty { display: none; }
+.tn-hero__caps { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+
+/* thinking: a frosted ice card that opens like an accordion */
+.st-msg .think { align-self: flex-start; border: 1px solid var(--st-frost); border-radius: 14px; overflow: hidden;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--st-accent-tint) 70%, var(--st-surface)), var(--st-surface));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .6), var(--st-sh-card); }
+[data-theme="dark"] .st-msg .think { box-shadow: inset 0 1px 0 rgb(255 255 255 / .04), var(--st-sh-card); }
+.st-msg .think > summary { padding: 8px 14px; gap: 8px; color: var(--st-accent-text); font-weight: 600; }
+.st-msg .think > summary .st-icon { color: var(--st-accent); }
+.st-msg .think > summary .st-chev { margin-inline-start: 4px; }
+.st-msg .think > summary:hover { color: var(--st-accent-hover); }
+.st-msg .think[open] > summary { border-bottom: 1px solid var(--st-frost); }
+.st-msg .think[open] .thinking { margin: 0; padding: 12px 14px 14px; border: 0; color: var(--st-ink-muted); line-height: 1.62; }
+
+/* tool calls and code */
+.tool-call { box-shadow: var(--st-sh-card); }
+.tool-call > summary .st-icon { color: var(--st-accent); }
+.tool-call__pre { background: var(--st-code-bg); border-color: var(--st-line); }
+.st-bubble .st-code { border-radius: 14px; box-shadow: var(--st-sh-card); }
+.st-bubble .st-code pre { color: var(--st-code-ink); }
+.st-bubble code.inline { background: var(--st-accent-tint); color: var(--st-accent-hover); border: 1px solid var(--st-frost); padding: .08em .34em; }
+[data-theme="dark"] .st-bubble code.inline { color: var(--st-accent-text); }
+.st-bubble a { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--st-accent) 45%, transparent); text-underline-offset: .2em; }
+.st-bubble blockquote { border-inline-start: 3px solid var(--st-ice); }
+.st-bubble table { border-color: var(--st-line); }
+
+/* the composer and the send button */
+.st-composer:focus-within { box-shadow: var(--st-sh-bar), 0 0 0 3px color-mix(in srgb, var(--st-accent) 16%, transparent); }
+.st-composer textarea { caret-color: var(--st-accent); }
+.st-btn--send:not(:disabled) { background: var(--st-accent); color: var(--st-accent-ink); box-shadow: 0 4px 12px color-mix(in srgb, var(--st-accent) 34%, transparent); }
+.st-btn--send:hover:not(:disabled) { background: var(--st-accent-strong); }
+[data-theme="dark"] .st-btn--send:hover:not(:disabled) { background: var(--st-accent-hover); }
+.seg button[aria-checked="true"] { color: var(--st-accent-text); }
+.chat-item.on { box-shadow: inset 2px 0 0 var(--st-accent); }
+
+@media (max-width: 1280px) { #tm-reason { display: none; } }
+@media (max-width: 1100px) { #tm-prompt, #tm-vision { display: none; } .tn-chip--model { max-width: 200px; } }
+/* under 930px the tabs take a row of their own, so the model and the speed still fit beside the name; a phone keeps only the state */
+@media (max-width: 640px) { .tn-telemetry { display: none; } }
+@media (max-width: 760px) {
+  .tn-hero__mark { width: 60px; height: 60px; }
+  .tn-hero__word { font-size: 26px; }
+  .st-header .tn-version { display: none; }
 }

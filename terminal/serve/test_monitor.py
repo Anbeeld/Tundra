@@ -322,11 +322,11 @@ class ConversationCacheCard(unittest.TestCase):
             log.write_text(self.PARK + "".join(self.SKIPS[1:3]), encoding="utf-8")
             engine.log_path, engine.log_start = str(log), 0
             text = svc.prometheus()
-        self.assertIn('strata:conversation_cache_refused_total{reason="budget"} 1\n', text)
-        self.assertIn('strata:conversation_cache_refused_total{reason="ram_floor"} 1\n', text)
-        self.assertIn("strata:conversation_cache_parks_total 1\n", text)
-        self.assertIn("# TYPE strata:conversation_cache_refused_total counter\n", text)
-        self.assertEqual(text.count("# TYPE strata:conversation_cache_refused_total"), 1)
+        self.assertIn('tundra:conversation_cache_refused_total{reason="budget"} 1\n', text)
+        self.assertIn('tundra:conversation_cache_refused_total{reason="ram_floor"} 1\n', text)
+        self.assertIn("tundra:conversation_cache_parks_total 1\n", text)
+        self.assertIn("# TYPE tundra:conversation_cache_refused_total counter\n", text)
+        self.assertEqual(text.count("# TYPE tundra:conversation_cache_refused_total"), 1)
 
     def test_metrics(self):
         tok = ByteTokenizer()

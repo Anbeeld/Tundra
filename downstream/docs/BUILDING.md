@@ -1,4 +1,4 @@
-# Building Tundra
+# Building Tundra v0.1.0
 
 [Overview](../../README.md) · [Hardware](HARDWARE.md) · [Benchmarks](BENCHMARKS.md)
 
@@ -112,7 +112,7 @@ Use an unused output directory.
 python -m pip install -r terminal/requirements-dev.txt
 python -m pytest -q tools/ampere_gate downstream
 cmake --build engine/build/ampere-first --target SpillGate
-python downstream/ci/package.py engine/build/ampere-first --version 0.2.43 --out dist
+python downstream/ci/package.py engine/build/ampere-first --version 0.1.0 --arch 86 --out dist
 ```
 
 The Windows ZIP includes the CUDA 12 runtime, cuBLAS, cuBLASLt and Microsoft
@@ -228,3 +228,14 @@ and run `downstream/sync/sync.sh review "$TAG"` with `TAG` set to that
 release. It lists what changed and merges nothing. Use `--offline` with
 a local tag or a file-only remote. Port a change by hand, then run
 `downstream/sync/sync.sh check`. See [Upstream Sync](UPSTREAM-SYNC.md).
+
+## HTTP clients
+
+Check `/health` for service `tundra` and version `0.1.0`. Read
+`product_version` in `/props` for the release and `engine_build` for engine
+compatibility. New keys start with `sk-tundra-`. Existing configured keys
+still work. Send `"tundra_mcp": true` to opt in to server tools on chat
+requests. Tool events use `tundra_mcp` and tool images use
+`tundra-tool-media:`. Tool diagnostics use `tundra_rejected_tool_calls`
+and `tundra_unread_tool_markup`. Update custom Prometheus queries to use
+the `tundra:` prefix. Standard vLLM metrics keep their names.

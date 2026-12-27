@@ -1,16 +1,26 @@
 {
-  "wordmarks": {
-    "dark": {
-      "file": "assets/tundra-wordmark-dark.svg",
-      "surface": "#0D1117",
-      "ink": "#C9CED3",
-      "accent": "#FF4A1C"
-    },
+  "themes": {
     "light": {
       "file": "assets/tundra-wordmark-light.svg",
       "surface": "#FFFFFF",
-      "ink": "#0B0C0F",
-      "accent": "#C93A12"
+      "canvas": "#F8FAFC",
+      "ink": "#0F172A",
+      "shade": "#334155",
+      "accent": "#0369A1",
+      "ice": "#0284C7",
+      "deep": "#075985"
+    },
+    "dark": {
+      "file": "assets/tundra-wordmark-dark.svg",
+      "surface": "#0D1117",
+      "canvas": "#0B1220",
+      "ink": "#F1F5F9",
+      "shade": "#CBD5E1",
+      "accent": "#38BDF8",
+      "ice": "#7DD3FC",
+      "deep": "#0EA5E9"
     }
-  }
+  },
+  "tile": {"surface": "#0369A1", "ink": "#FFFFFF"},
+  "snow": ["#FFFFFF", "#F1F5F9", "#E2E8F0", "#DBEAFE", "#CBD5E1", "#BAE6FD"]
 }

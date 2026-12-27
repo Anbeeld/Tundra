@@ -804,7 +804,7 @@ def find_configs(folder: Path = ROOT) -> list[Path]:
 def _is_strata_health(h, *, require_loaded: bool = False) -> bool:
     if not isinstance(h, dict):
         return False
-    if h.get("service") == "strata":
+    if h.get("service") in ("tundra", "strata"):
         return bool(h.get("loaded")) if require_loaded else True
     # Standalone strata-nemochonk HTTP /health reports status/arch/model instead of service (PR #10401)
     model = h.get("model")

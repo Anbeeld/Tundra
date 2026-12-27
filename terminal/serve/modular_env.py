@@ -39,7 +39,7 @@ MARK = "_modular"
 #: Hy4.1 has 42 blocks: the last layer a control vector can name (downstream/hy41/src/hy4flash_gguf/cvec_load.hpp).
 HY41_LAST_LAYER = 41
 #: The request keys that offer tools to the model, on the three APIs.
-TOOL_KEYS = ("tools", "tool_choice", "functions", "function_call", "parallel_tool_calls", "strata_mcp")
+TOOL_KEYS = ("tools", "tool_choice", "functions", "function_call", "parallel_tool_calls", "tundra_mcp")
 
 
 def flags():

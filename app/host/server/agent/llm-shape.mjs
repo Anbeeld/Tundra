@@ -202,16 +202,18 @@ export function isPrivateHost(url) {
 const HOP = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'keep-alive', 'upgrade', 'proxy-connection']);
 
 /** The two fields the Strata server adds to a reply whose tool call could not run (serve/server.py; RESULTS-SERVE-1116 "Interface"). */
-export const MARKER_FIELDS = Object.freeze(['strata_rejected_tool_calls', 'strata_unread_tool_markup']);
-const MARKER_HINT = /strata_(?:rejected_tool_calls|unread_tool_markup)/;
+export const MARKER_FIELDS = Object.freeze(['tundra_rejected_tool_calls', 'tundra_unread_tool_markup', 'strata_rejected_tool_calls', 'strata_unread_tool_markup']);
+const MARKER_HINT = /(?:tundra|strata)_(?:rejected_tool_calls|unread_tool_markup)/;
 
 /** The two fields of one reply object, wherever the server puts them: top level (chat chunk or body, Anthropic message_delta or message), or the response object (/v1/responses). */
 export function markersOf(obj) {
   if (!obj || typeof obj !== 'object') return null;
   for (const o of [obj, obj.response, obj.message]) {
     if (!o || typeof o !== 'object') continue;
-    const rejected = Array.isArray(o.strata_rejected_tool_calls) && o.strata_rejected_tool_calls.length ? o.strata_rejected_tool_calls : null;
-    const unread = o.strata_unread_tool_markup && typeof o.strata_unread_tool_markup === 'object' ? o.strata_unread_tool_markup : null;
+    const calls = o.tundra_rejected_tool_calls ?? o.strata_rejected_tool_calls;
+    const markup = o.tundra_unread_tool_markup ?? o.strata_unread_tool_markup;
+    const rejected = Array.isArray(calls) && calls.length ? calls : null;
+    const unread = markup && typeof markup === 'object' ? markup : null;
     if (rejected || unread) return { rejected, unread };
   }
   return null;

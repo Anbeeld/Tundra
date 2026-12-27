@@ -1,6 +1,7 @@
 // engine/src/nemochonk/nc_main.cpp - `strata-nemochonk` native Strata CLI, benchmark runner, and --serve protocol.
 #include "nc_config.hpp"
 #include "nc_engine.hpp"
+#include "../../../include/strata/platform/product.hpp"   // the product name and release number --version prints
 #include "nc_gguf.hpp"
 #if defined(TUNDRA_NATIVE_ENTRY) && defined(SM_GN_EXPERTS)
 #include "nano_planes.hpp"
@@ -45,7 +46,7 @@ namespace {
 
 void print_usage() {
     std::fprintf(stderr,
-        "strata-nemochonk %s - Native Strata engine for Mistral 5 NemoChonk (Nano-95B & Flash-422B)\n\n"
+        TUNDRA_PRODUCT "-nemochonk-sm86 %s - Native engine for Mistral 5 NemoChonk (Nano-95B & Flash-422B)\n\n"
         "Usage:\n"
         "  strata-nemochonk --info --model DIR\n"
         "  strata-nemochonk --model DIR (--chat TEXT | --prompt TEXT | --ids 1,2,3) [--gen N] [options]\n"
@@ -129,7 +130,7 @@ void print_usage() {
         "  --port N               Serve the OpenAI API on loopback (optional --mmproj PATH)\n"
         "  --serve                Run Strata engine line protocol (stdin/stdout)\n"
         "  --version              Print version\n",
-        NEMOCHONK_VERSION);
+        TUNDRA_PRODUCT_VERSION);
 }
 
 int run_info(const std::string& model_dir) {
@@ -217,7 +218,7 @@ int main(int argc, char** argv) {
             field=v=="1";
         };
         if (a == "--help" || a == "-h") { print_usage(); return 0; }
-        else if (a == "--version") { std::printf("strata-nemochonk %s\n", NEMOCHONK_VERSION); return 0; }
+        else if (a == "--version") { std::printf(TUNDRA_PRODUCT "-nemochonk-sm86 %s\n", TUNDRA_PRODUCT_VERSION); return 0; }
         else if (a == "--info") do_info = true;
         else if (a == "--dense-quant") opts.dense_quant = nx();
         else if (a == "--split-fast") opts.split_fast = true;

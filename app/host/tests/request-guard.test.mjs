@@ -198,11 +198,11 @@ test('#7425/#7426: /v1/* accepts host.docker.internal with Serving API key or ST
     port: 47831,
     bind: '127.0.0.1',
     env: { STRATA_PACKAGED: '1' },
-    allowV1Auth: r => r.headers?.authorization === 'Bearer sk-strata-test',
+    allowV1Auth: r => r.headers?.authorization === 'Bearer sk-tundra-test',
   });
-  assert.equal(keyGuard.refusal(req({ host: 'host.docker.internal:47831', authorization: 'Bearer sk-strata-test' }), '/v1/chat/completions', 'POST'), null);
+  assert.equal(keyGuard.refusal(req({ host: 'host.docker.internal:47831', authorization: 'Bearer sk-tundra-test' }), '/v1/chat/completions', 'POST'), null);
   assert.equal(keyGuard.refusal(req({ host: 'host.docker.internal:47831' }), '/v1/chat/completions', 'POST')?.code, 'bad-host');
-  assert.equal(keyGuard.refusal(req({ host: 'host.docker.internal:47831', authorization: 'Bearer sk-strata-test' }), '/api/state', 'GET')?.code, 'bad-host');
+  assert.equal(keyGuard.refusal(req({ host: 'host.docker.internal:47831', authorization: 'Bearer sk-tundra-test' }), '/api/state', 'GET')?.code, 'bad-host');
 
   const dockerOptIn = createRequestGuard({
     port: 47831,

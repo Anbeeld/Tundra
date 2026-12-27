@@ -1255,7 +1255,7 @@ class TokenizeEndpoint(unittest.TestCase):
         self.assertEqual(self.post("/tokenize", {**body, "response_format": {"type": "json_object"}, "tool_choice": "none"})[0], 200)
 
     def test_response_format_with_mcp_is_refused_as_chat_refuses_it(self):
-        s, b = self.post("/tokenize", {"model": "m", "messages": self.MSGS, "strata_mcp": True,
+        s, b = self.post("/tokenize", {"model": "m", "messages": self.MSGS, "tundra_mcp": True,
                                        "response_format": {"type": "json_object"}})
         self.assertEqual(s, 400, b)
 
@@ -1263,8 +1263,8 @@ class TokenizeEndpoint(unittest.TestCase):
         s, b = self.post("/tokenize", {"model": "m", "messages": self.MSGS, "response_format": {"type": "bogus"}})
         self.assertEqual(s, 400, b)
 
-    def test_strata_mcp_is_refused_only_where_chat_would_add_tools(self):
-        body = {"model": "m", "messages": self.MSGS, "strata_mcp": True}
+    def test_tundra_mcp_is_refused_only_where_chat_would_add_tools(self):
+        body = {"model": "m", "messages": self.MSGS, "tundra_mcp": True}
         s, b = self.post("/tokenize", body)                    # no MCP servers: chat ignores the field, so the count is exact
         self.assertEqual(s, 200, b)
         self.assertEqual(b["count"], self.post("/tokenize", {"messages": self.MSGS})[1]["count"])
@@ -1642,6 +1642,11 @@ class ConfigApiKey(unittest.TestCase):
 
 class ApiKeyForms(unittest.TestCase):
     """#725: a key no client could send (spaces or a line end around it), and a key outside ASCII."""
+
+    def test_configured_legacy_key_still_matches(self):
+        key = "sk-" + "strata-" + "example"
+        self.assertTrue(key_matches(key, api_key_of(key)))
+        self.assertFalse(key_matches("sk-tundra-example", api_key_of(key)))
 
     def test_the_key_loses_what_a_header_cannot_carry(self):
         self.assertEqual(api_key_of(" s3cret "), "s3cret")
@@ -3315,8 +3320,8 @@ class PrometheusMetrics(unittest.TestCase):
         self.assertEqual(m["llamacpp:tokens_predicted_total"], t["output_tokens"])
         self.assertEqual(m["llamacpp:tokens_predicted_seconds_total"], 0.4)
         self.assertEqual((m["llamacpp:requests_processing"], m["llamacpp:requests_deferred"]), (0, 0))
-        self.assertEqual((m["strata:requests_total"], m["strata:drafts_offered_total"],
-                          m["strata:drafts_accepted_total"]), (2, 17, 10))
+        self.assertEqual((m["tundra:requests_total"], m["tundra:drafts_offered_total"],
+                          m["tundra:drafts_accepted_total"]), (2, 17, 10))
 
     def test_throughput_gauges_cover_the_window_between_scrapes(self):
         """#2341: llama.cpp reads these two from a bucket it resets on every scrape, so a scrape that saw no
@@ -5150,7 +5155,8 @@ class WebApp(unittest.TestCase):
         try:
             props = json.loads(self.get("/props")[2])
             self.assertEqual(props["model_path"], engine.model_path)
-            self.assertEqual(props["build_info"], f"{APP_NAME} 0.1.21")
+            self.assertEqual(props["build_info"], f"{APP_NAME} 0.1.0")
+            self.assertEqual(props["engine_build"], "0.1.21")
             for busy in (True, False):
                 with self.svc.status_lock:
                     self.svc.status["busy"] = busy
@@ -5163,7 +5169,7 @@ class WebApp(unittest.TestCase):
                 self.svc.status["busy"] = False
             del engine.model_path, engine.info
         props = json.loads(self.get("/props")[2])
-        self.assertNotIn("build_info", props)
+        self.assertNotIn("engine_build", props)
         self.assertNotIn("model_path", props)
 
     def test_discovery_does_not_restart_a_dead_engine(self):
@@ -6362,17 +6368,17 @@ class ForcedToolChoice(unittest.TestCase):
                 "</function>\n" + CALL_END)
 
     def _rejected_of(self, b, stream):
-        """The strata_rejected_tool_calls of a whole reply or of a streamed one (None when the reply has none)."""
+        """The tundra_rejected_tool_calls of a whole reply or of a streamed one (None when the reply has none)."""
         if not stream:
-            return b.get("strata_rejected_tool_calls")
-        found = [json.loads(line[6:]).get("strata_rejected_tool_calls") for line in b.splitlines() if line.startswith("data: {")]
+            return b.get("tundra_rejected_tool_calls")
+        found = [json.loads(line[6:]).get("tundra_rejected_tool_calls") for line in b.splitlines() if line.startswith("data: {")]
         found = [f for f in found if f]
         self.assertLessEqual(len(found), 1, "sent once, with the last chunk")
         return found[0] if found else None
 
     def test_an_undeclared_call_is_named_in_the_response(self):
         """#3796: the call stays text and finish_reason stays "stop"; the response also lists the names the model wrote
-        (strata_rejected_tool_calls), so a client can tell this from an ordinary answer and answer the model."""
+        (tundra_rejected_tool_calls), so a client can tell this from an ordinary answer and answer the model."""
         self.says(self._undeclared_call_answer("execute_gdscript"))
         for stream in (False, True):
             with self.subTest(stream=stream):
@@ -6457,7 +6463,7 @@ class ForcedToolChoice(unittest.TestCase):
                     self.call_of(code, b, stream)
                     self.assertIsNone(self._rejected_of(b, stream))
                     if stream:
-                        self.assertNotIn("strata_rejected_tool_calls", b)
+                        self.assertNotIn("tundra_rejected_tool_calls", b)
 
     def test_a_collapsed_mcp_name_is_a_call_not_a_rejection(self):
         """#3796: `mcp_playwright_browser_navigate` for the declared `mcp__playwright__browser_navigate`."""
@@ -6481,7 +6487,7 @@ class ForcedToolChoice(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=30) as r:
             msg = json.loads(r.read().decode())
         self.assertEqual(msg["stop_reason"], "end_turn")
-        self.assertEqual(msg["strata_rejected_tool_calls"], [{"name": "bash", "reason": "undeclared"}])
+        self.assertEqual(msg["tundra_rejected_tool_calls"], [{"name": "bash", "reason": "undeclared"}])
         self.assertFalse([c for c in msg["content"] if c["type"] == "tool_use"])
 
     def test_any_model_name_on_the_anthropic_route_is_the_loaded_model(self):

@@ -161,7 +161,7 @@ test('re-preparing custom Qwen3.6 models keeps the local folder, label, and 8192
 });
 
 test('configured serving.apiKey and existing cfg.api_key are preserved across native reloads (#5893)', async () => {
- const f = nativeFixture({ apiKey: () => 'sk-strata-fixed' });
+ const f = nativeFixture({ apiKey: () => 'sk-tundra-fixed' });
  try {
   await f.control.refresh(true);
   const load = async () => {
@@ -171,12 +171,12 @@ test('configured serving.apiKey and existing cfg.api_key are preserved across na
    return f.control.resolveInstance(done.result.instanceId);
   };
   const first = await load();
-  assert.equal(first.key, 'sk-strata-fixed');
-  assert.equal(JSON.parse(readFileSync(first.configPath, 'utf8')).api_key, 'sk-strata-fixed');
+  assert.equal(first.key, 'sk-tundra-fixed');
+  assert.equal(JSON.parse(readFileSync(first.configPath, 'utf8')).api_key, 'sk-tundra-fixed');
   await f.control.unload(first.id);
   const second = await load();
-  assert.equal(second.key, 'sk-strata-fixed');
-  assert.equal(JSON.parse(readFileSync(second.configPath, 'utf8')).api_key, 'sk-strata-fixed');
+  assert.equal(second.key, 'sk-tundra-fixed');
+  assert.equal(JSON.parse(readFileSync(second.configPath, 'utf8')).api_key, 'sk-tundra-fixed');
  } finally { await f.cleanup(); }
 
  const fCfg = nativeFixture();

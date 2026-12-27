@@ -166,8 +166,8 @@ def openai_collect(chunks) -> dict:
     for c in chunks:
         if c is None:                              # a heartbeat
             continue
-        if c.get("strata_mcp"):
-            mcp.append(c["strata_mcp"])
+        if c.get("tundra_mcp"):
+            mcp.append(c["tundra_mcp"])
         choice0 = c["choices"][0]
         choice_lp = choice0.get("logprobs")
         if choice_lp:
@@ -217,7 +217,7 @@ def openai_collect(chunks) -> dict:
     if calls:
         msg["tool_calls"] = calls
     if mcp:
-        msg["strata_mcp"] = mcp
+        msg["tundra_mcp"] = mcp
     out = {"id": last["id"], "object": "chat.completion", "created": last["created"], "model": last["model"],
            "choices": [{"index": 0, "message": msg, "finish_reason": last["choices"][0]["finish_reason"]}],
            "usage": last["usage"]}
@@ -226,10 +226,10 @@ def openai_collect(chunks) -> dict:
             {"reasoning_content": lps["reasoning_content"]} if lps.get("reasoning_content") else {})}
     if last.get("timings"):
         out["timings"] = last["timings"]
-    if last.get("strata_rejected_tool_calls"):
-        out["strata_rejected_tool_calls"] = last["strata_rejected_tool_calls"]
-    if last.get("strata_unread_tool_markup"):
-        out["strata_unread_tool_markup"] = last["strata_unread_tool_markup"]
+    if last.get("tundra_rejected_tool_calls"):
+        out["tundra_rejected_tool_calls"] = last["tundra_rejected_tool_calls"]
+    if last.get("tundra_unread_tool_markup"):
+        out["tundra_unread_tool_markup"] = last["tundra_unread_tool_markup"]
     return out
 
 

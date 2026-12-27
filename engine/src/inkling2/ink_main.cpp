@@ -19,6 +19,7 @@
 #include "ink_serve.h"
 #include "ink_tail_kl.h"
 #include "ink_vision.h"
+#include "../../include/strata/platform/product.hpp"   // the product name and release number --version prints
 #ifdef TUNDRA_NATIVE_ENTRY
 #include "inkling_adapter.hpp"
 #include "native_session.hpp"
@@ -1088,7 +1089,7 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "--version") {
-            printf("strata-inkling %s\n", INKLING_VERSION);
+            printf(TUNDRA_PRODUCT "-inkling %s\n", TUNDRA_PRODUCT_VERSION);
             return 0;
         } else if (a == "--info") {
             mode_info = true; info_file = next();
@@ -1263,7 +1264,7 @@ int main(int argc, char** argv) {
         } else if (a == "--no-anti-loop") {
             cfg.anti_loop = false;
         } else if (a == "--help" || a == "-h") {
-            printf("strata-inkling %s - Unified Inkling-2-Mini (.strata v1.1 / HF safetensors / .gguf) Shape Engine\n"
+            printf(TUNDRA_PRODUCT "-inkling %s - Unified Inkling-2-Mini (.strata v1.1 / HF safetensors / .gguf) Shape Engine\n"
                    "  --version\n"
                    "  --info PATH [--vision VISION] [--dspark PATH]\n"
                    "  --export-tokenizer PATH OUT_DIR\n"
@@ -1276,7 +1277,7 @@ int main(int argc, char** argv) {
                    "  --kv-prealloc   (NVIDIA, one slot) map the K/V of the whole context the card holds (at most --max-context) at start-up so nothing grows while a request runs; the start refuses, with a message, if the mapping fails (STRATA_INK_KV_PREALLOC=1). Without it the K/V grows through virtual memory with no copy, and the context is set to what the card holds once the drafter is loaded.\n"
                    "  --control-bank FILE  GGUF directions, one CUDA GPU with resident experts\n"
                    "  --serve --native PATH [--vision VISION] [--vision-reader auto|gpu|cpu] [--vision-idle-s N] [--dspark PATH] [--max-context N] [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--kv-prealloc] [--draft auto|dspark|off]\n",
-                   INKLING_VERSION);
+                   TUNDRA_PRODUCT_VERSION);
             return 0;
         } else {
             fprintf(stderr, "unknown option: %s\n", a.c_str());

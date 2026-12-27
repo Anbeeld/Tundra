@@ -369,8 +369,8 @@ Object.assign(cases, {
     const app = require("node:fs").readFileSync(path.join(__dirname, "web", "app.js"), "utf8").replace(/\r\n/g, "\n");
     const reader = app.slice(app.indexOf("async function readAttachment(file, entry)"), app.indexOf("function addFiles(files)"));
     assert.ok(reader.length > 0, "the picture reader");
-    assert.ok(reader.includes("StrataHistory.makeThumb(data"), "builds a bounded thumbnail via makeThumb");
-    assert.match(app, /const shownSrc = im\.url \|\| \(StrataHistory\.validThumb\(im\.thumb\) \? im\.thumb : ""\);/);
+    assert.ok(reader.includes("TundraHistory.makeThumb(data"), "builds a bounded thumbnail via makeThumb");
+    assert.match(app, /const shownSrc = im\.url \|\| \(TundraHistory\.validThumb\(im\.thumb\) \? im\.thumb : ""\);/);
   },
 });
 

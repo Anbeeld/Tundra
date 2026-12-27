@@ -62,7 +62,7 @@ function strataUrl() {
  * Probe a loopback endpoint and confirm it really is a Strata worker.
  *
  * A bare OpenAI-compatible listener is not enough: Strata's worker answers `/v1/status` with its
- * own shape (it carries `service: "strata"` and the reported context). Adopting an unrelated
+ * own shape (it carries `service: "tundra"` and the reported context). Adopting an unrelated
  * server because it happens to hold the port is exactly the silent substitution the architecture
  * forbids, so the identity check is required.
  */
@@ -72,7 +72,7 @@ async function probeStrata(baseUrl) {
     if (!res.ok) return null;
     const status = await res.json().catch(() => null);
     if (!status || typeof status !== 'object') return null;
-    if (status.service !== 'strata') return null;
+    if (!['tundra','strata'].includes(status.service)) return null;
     const models = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(900) })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
@@ -327,7 +327,7 @@ export async function proxyCompletion({ baseUrl, message, history = [], systemPr
           continue;
         }
         if (parsed.error) throw new Error(parsed.error.message ?? 'Inference failed.');
-        if(parsed.strata_mcp)onFrame({type:'native-tool',event:parsed.strata_mcp});
+        if(parsed.tundra_mcp)onFrame({type:'native-tool',event:parsed.tundra_mcp});
         if(parsed.timings)timings=parsed.timings;
         if(parsed.choices?.[0]?.finish_reason)finishReason=parsed.choices[0].finish_reason;
 

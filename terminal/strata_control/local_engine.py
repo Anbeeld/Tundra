@@ -71,6 +71,12 @@ def _version_of(exe: Path, folder: Path) -> str:
     m = re.search(r"\b(\d+\.\d+\.\d+(?:\.\d+)?)\b", text)
     if not m:
         raise AddBuildError("the engine answered `--version` without a version number, so it was not added", 5)
+    from strata_control import brand_names as brand
+    if (done.stdout or "").lstrip().startswith(brand.CLI_PROG) and brand.VERSION and m.group(1) == brand.VERSION:
+        # this product's engine names the release people are told; the build number a model's needs are compared with is in the build
+        # record beside it, or is this Terminal's own (a build of the same checkout)
+        import strata_cli
+        return str(_build_record(folder).get("version") or strata_cli.version())
     return m.group(1)
 
 

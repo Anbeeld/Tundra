@@ -1,42 +1,28 @@
-# Build a release candidate
+# Package Tundra v0.1.0
 
-The two files in `downstream/ci` are templates. Copy them to
-`.github/workflows/` in the independent project when ready. Keep the copies
-identical. Review inherited workflows first (see `UPSTREAM-SYNC.md`).
-Require the Linux check on the main branch and on the merge queue.
-These jobs run on hosted machines with no visible GPUs. Neither workflow
-can publish a release.
+The Linux x86_64 build for sm_86 produces
+`tundra-0.1.0-linux-x86_64-cuda12.8.tar.gz`. The q4_lite and flash_next
+archives have the same name. Keep them in separate directories.
+The package includes the Terminal and the native programs. Install
+Python, the listed dependencies, a compatible driver and CUDA 12.8
+libraries separately. Supply your own weights and model configuration.
 
-The Linux CI job builds sm_86 with CUDA 12.8 and checks all seven programs.
-The source audit uses the upstream provenance list. The binary audit permits
-two legacy names in specific programs. `inkling-tokens.txt` lists GCC 11's
-local symbol for the four GGUF control names at
-`engine/src/inkling2/ink_gguf_loader.h` and its demangled suffix.
-`vision-tokens.txt` lists the exact former tower selector in
-`terminal/tools/vision/strata_vision.cpp`. Runtime symbols and the MMQ
-check have no new exceptions.
-The MMQ check uses sass_names.py to stream cuobjdump output, keeping only
-function headers for the scanner. It requires an exact multiset match with
-the resource dump so a truncated disassembly cannot pass.
-
-Dispatch the release job from a reviewed commit with a numeric version.
-Each target produces an independent artifact containing both sm_86 and
-sm_80 in one archive, a SHA256SUMS file and signing templates. Use a
-separate folder per platform. The candidate needs CUDA 12.8 libraries
-on the system library path, a compatible driver, Python and the included
-requirements. Windows also needs the MSVC x64 runtime. It includes the
-Terminal for serving existing configs, without the desktop app, Python
-interpreter, model weights or a setup installer. The archive version
-identifies the release candidate. The CLI reports the embedded Terminal
-version and engine build.
-
-## Local Linux rehearsal
+## Linux packages
 
 ```sh
-(cd engine && cmake --preset ampere-pair && cmake --build build/ampere-pair --target SpillGate -j 10)
-python3 downstream/ci/package.py engine/build/ampere-pair --version 0.2.43
-python3 tools/packaging/release/scan_tar_abi.py dist/*.tar.gz --ceiling 2.34
-(cd dist && sha256sum -c SHA256SUMS)
+for geometry in q4_lite flash_next; do
+  build="engine/build/release-$geometry"
+  out="dist-$geometry"
+  loop=OFF
+  if [ "$geometry" = flash_next ]; then loop=ON; fi
+  cmake --preset ampere-first -S engine -B "$build" -DSTRATA_GEOMETRY="$geometry" \
+    -DAMPERE_LOOPED_FLASH_NEXT="$loop" -DSTRATA_BUILD_TESTS=ON \
+    -DSTRATA_GLIMMER_SM86=ON -DSTRATA_NANO_SM86=ON
+  cmake --build "$build" --target ModularSpillGate SpillGate ampere-products -j 10
+  python3 downstream/ci/package.py "$build" --version 0.1.0 --arch 86 --out "$out"
+  python3 tools/packaging/release/scan_tar_abi.py "$out"/*.tar.gz --ceiling 2.34
+  (cd "$out" && sha256sum -c SHA256SUMS)
+done
 ```
 
 Use a new output directory for each run (`--out`). The packaging step

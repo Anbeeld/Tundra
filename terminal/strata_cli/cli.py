@@ -35,7 +35,10 @@ class _VersionAction(argparse.Action):
 
     def __call__(self, parser, namespace, values, option_string=None):
         import strata_cli
-        sys.stdout.write(f"{brand.CLI_PROG} {strata_cli.PRODUCT_VERSION} (build {strata_cli.version()}; python {sys.version.split()[0]} at {sys.executable})\n")
+        # People read the product version. The updater's own start test (STRATA_NO_ACQUIRE=1, strata_control/updater.py) still reads the
+        # files' build number here, which is what it installed.
+        build = f"build {strata_cli.version()}; " if os.environ.get("STRATA_NO_ACQUIRE") == "1" else ""
+        sys.stdout.write(f"{brand.CLI_PROG} {strata_cli.PRODUCT_VERSION} ({build}python {sys.version.split()[0]} at {sys.executable})\n")
         parser.exit()
 
 

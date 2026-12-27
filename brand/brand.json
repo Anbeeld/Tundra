@@ -5,6 +5,7 @@
   "repo_slug": "alesha-pro/Tundra",
   "update_feed_url": "",
   "api_owned_by": "tundra",
-  "tagline": "Ampere-first LLM inference engine.",
-  "palette": {"background": "#0B0C0F", "foreground": "#C9CED3", "accent": "#FF4A1C"}
+  "version": "0.1.0",
+  "tagline": "Modular local LLM engine for NVIDIA Ampere GPUs.",
+  "palette": {"background": "#F8FAFC", "foreground": "#0F172A", "accent": "#0369A1"}
 }

@@ -365,7 +365,7 @@ def firewall_note(kind: str) -> str | None:
 
 def new_key() -> str:
     import secrets
-    return "sk-strata-" + secrets.token_urlsafe(24)
+    return "sk-tundra-" + secrets.token_urlsafe(24)
 
 
 def _config_key(path) -> str | None:

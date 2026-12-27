@@ -3,28 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<title>Strata</title>
+<title>Tundra</title>
+<meta name="description" content="Modular local LLM engine for NVIDIA Ampere GPUs.">
+<meta name="theme-color" content="#F8FAFC">
 <link rel="icon" href="web/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="web/tokens.css">
 <link rel="stylesheet" href="web/components.css">
 <link rel="stylesheet" href="web/app.css">
 <link rel="stylesheet" href="web/share.css">
 <script>
-  // Respect the OS on first paint even when storage is disabled.
+  // Arctic Light unless this browser chose Polar Night or "System" (About); right on first paint, even with storage disabled.
   {
     let choice;
-    try { choice = localStorage.getItem("strata.theme"); } catch {}
-    document.documentElement.dataset.theme = choice === "light" || choice === "dark" ? choice :
-      matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    try { choice = localStorage.getItem("tundra.theme") || localStorage.getItem("strata.theme"); } catch {}
+    document.documentElement.dataset.theme = choice === "dark" ||
+      (choice === "system" && matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
   }
 </script>
 </head>
 <body>
 <header class="st-header">
-  <a class="st-header__brand" data-product-name href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener noreferrer" title="Strata on GitHub" data-i18n-title="header.github" aria-label="Strata on GitHub">
-    <svg viewBox="0 0 48 48" width="30" height="30" fill="currentColor" aria-hidden="true">
-      <rect x="11" y="9" width="26" height="7" rx="3.5"/><rect x="5" y="20.5" width="38" height="7" rx="3.5" fill="#10b981"/><rect x="11" y="32" width="26" height="7" rx="3.5"/>
-    </svg><span>strata</span></a>
+  <a class="st-header__brand" data-product-name href="https://github.com/alesha-pro/Tundra" target="_blank" rel="noopener noreferrer" title="Tundra on GitHub" data-i18n-title="header.github" aria-label="Tundra on GitHub">
+    <svg class="tn-mark" viewBox="0 0 256 256" width="30" height="30" aria-hidden="true"><path class="tn-mark__ice" d="M24 40H88L100 96H52Z"/><path class="tn-mark__accent" d="M88 40H168L156 96H100Z"/><path class="tn-mark__deep" d="M168 40H232L204 96H156Z"/><path class="tn-mark__shade" d="M100 96H128V232L100 176Z"/><path class="tn-mark__ink" d="M128 96H156V176L128 232Z"/></svg><span>Tundra</span></a>
+  <span class="tn-version" data-product-version title="Tundra release">v0.1.0</span>
   <nav class="st-tabs" role="tablist" aria-label="Views" data-i18n-label="tab.views">
     <button class="st-tab" role="tab" id="tab-btn-chat" aria-controls="view-chat" aria-selected="true" data-tab="chat">
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-chat"/></svg><span data-i18n="tab.chat">Chat</span></button>
@@ -34,9 +35,25 @@
       <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-info"/></svg><span data-i18n="tab.about">About</span></button>
   </nav>
   <span class="st-header__spacer"></span>
+  <!-- what is running and how fast: the model, then the last reply's numbers (filled by app.js from /health and /metrics) -->
+  <div class="tn-telemetry" id="telemetry" aria-label="Model and speed" data-i18n-label="telemetry.label">
+    <span class="tn-chip tn-chip--model" id="tm-model" hidden><span class="tn-chip__dot"></span><span id="tm-model-text" dir="auto"></span></span>
+    <span class="tn-chip tn-chip--vision" id="tm-vision" hidden title="This model reads pictures" data-i18n-title="telemetry.visionTitle">
+      <svg class="st-icon st-icon--sm" aria-hidden="true"><use href="web/sprite.svg#i-image"/></svg><span data-i18n="telemetry.vision">Vision</span></span>
+    <span class="tn-chip" id="tm-speed" hidden title="Decode speed of the reply" data-i18n-title="telemetry.speedTitle">
+      <svg class="st-icon st-icon--sm" aria-hidden="true"><use href="web/sprite.svg#i-bolt"/></svg><span id="tm-speed-text"></span></span>
+    <span class="tn-chip" id="tm-prompt" hidden title="Prompt tokens of the last request, and how many came from the prompt cache" data-i18n-title="telemetry.promptTitle">
+      <svg class="st-icon st-icon--sm" aria-hidden="true"><use href="web/sprite.svg#i-memory"/></svg><span id="tm-prompt-text"></span></span>
+    <span class="tn-chip" id="tm-reason" hidden title="Tokens the model spent thinking in the last reply" data-i18n-title="telemetry.reasonTitle">
+      <svg class="st-icon st-icon--sm" aria-hidden="true"><use href="web/sprite.svg#i-thinking"/></svg><span id="tm-reason-text"></span></span>
+  </div>
   <span class="st-pill" id="pill" data-state="connecting">
     <span class="st-pill__dot"></span><span id="pill-text" data-i18n="pill.connecting">Connecting&hellip;</span></span>
   <span class="sr-only" role="status" id="status-summary"></span>
+  <button class="st-btn st-btn--icon tn-theme" id="theme-toggle" type="button" aria-pressed="false" title="Switch to Polar Night" aria-label="Switch to Polar Night" data-i18n-title="theme.toNight" data-i18n-label="theme.toNight">
+    <svg class="st-icon tn-theme__night" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg>
+    <svg class="st-icon tn-theme__light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5v19M3.8 7.25l16.4 9.5M3.8 16.75l16.4-9.5M9.4 4.3 12 6.6l2.6-2.3M9.4 19.7 12 17.4l2.6 2.3M4 10.6l3.3-1.1-.7-3.4M20 13.4l-3.3 1.1.7 3.4M4 13.4l3.3 1.1-.7 3.4M20 10.6l-3.3-1.1.7-3.4"/></svg>
+  </button>
 </header>
 
 <main>
@@ -78,13 +95,17 @@
       <div class="chat-scroll" id="chat-scroll" tabindex="0" role="region" aria-label="Chat" data-i18n-label="tab.chat">
         <div class="chat" id="chat">
           <div class="chat-empty" id="chat-empty">
-            <svg class="mascot" width="56" height="56" viewBox="0 0 48 48" aria-hidden="true">
-              <g fill="#697480"><rect x="14.6" y="37" width="4.4" height="7.6" rx="1.6"/><rect x="29" y="37" width="4.4" height="7.6" rx="1.6"/><rect x="13" y="12" width="22" height="24" rx="3"/></g>
-              <rect x="11" y="9" width="26" height="7" rx="3.5" fill="currentColor"/><rect x="5" y="20.5" width="38" height="7" rx="3.5" fill="#10b981"/><rect x="11" y="32" width="26" height="7" rx="3.5" fill="currentColor"/>
-              <path d="M16.5 25.4l2.15-2.6 2.15 2.6M27.2 25.4l2.15-2.6 2.15 2.6" fill="none" stroke="#0b0d10" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
+            <div class="tn-hero">
+              <svg class="tn-mark tn-hero__mark" viewBox="0 0 256 256" width="76" height="76" aria-hidden="true"><path class="tn-mark__ice" d="M24 40H88L100 96H52Z"/><path class="tn-mark__accent" d="M88 40H168L156 96H100Z"/><path class="tn-mark__deep" d="M168 40H232L204 96H156Z"/><path class="tn-mark__shade" d="M100 96H128V232L100 176Z"/><path class="tn-mark__ink" d="M128 96H156V176L128 232Z"/></svg>
+              <div class="tn-hero__word"><span>Tundra</span><span class="tn-version" data-product-version>v0.1.0</span></div>
+            </div>
             <h1 class="chat-empty__title" data-i18n="chat.empty">What are we working on?</h1>
             <div class="chat-empty__sub" id="chat-empty-sub"></div>
+            <div class="tn-hero__caps" id="hero-caps" hidden>
+              <span class="tn-chip" id="hc-context" hidden></span>
+              <span class="tn-chip tn-chip--vision" id="hc-vision" hidden><svg class="st-icon st-icon--sm" aria-hidden="true"><use href="web/sprite.svg#i-image"/></svg><span data-i18n="hero.vision">Vision ready</span></span>
+              <span class="tn-chip" id="hc-api"><svg class="st-icon st-icon--sm" aria-hidden="true"><use href="web/sprite.svg#i-link"/></svg><span data-i18n="hero.api">OpenAI-compatible API</span></span>
+            </div>
           </div>
         </div>
       </div>
@@ -250,9 +271,9 @@
         <h1 data-i18n="tab.about">About</h1>
         <label class="appearance"><span data-i18n="theme.label">Appearance</span>
           <select class="st-input" id="appearance">
+            <option value="light" data-i18n="theme.light">Arctic Light</option>
+            <option value="dark" data-i18n="theme.dark">Polar Night</option>
             <option value="system" data-i18n="theme.system">System</option>
-            <option value="light" data-i18n="theme.light">Light</option>
-            <option value="dark" data-i18n="theme.dark">Dark</option>
           </select>
         </label>
       </div>
@@ -288,7 +309,7 @@
           <span class="muted small" data-i18n="settings.languageNote">Chat, its settings and the buttons above are translated. The Monitor and About views are still in English.</span>
         </div>
         <p class="muted small">Chats, settings and the key are kept in this browser only.
-          <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener noreferrer">Strata on GitHub</a></p>
+          <a href="https://github.com/alesha-pro/Tundra" target="_blank" rel="noopener noreferrer">Tundra on GitHub</a></p>
       </div>
       <div class="st-card cfg-card" id="cfg-card" hidden>
         <div class="req-head"><h2 class="card-title"><svg class="st-icon" aria-hidden="true"><use href="web/sprite.svg#i-sliders"/></svg>Model settings</h2><span class="muted small" id="cfg-file"></span></div>

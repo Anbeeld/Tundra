@@ -339,6 +339,6 @@
   }
 
   const api = {init, start, stop, reset, redraw, shade, cellAt, savedLine, tipFor, POLL_MS};
-  root.StrataExperts = api;
+  root.TundraExperts = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

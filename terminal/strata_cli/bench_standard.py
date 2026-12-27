@@ -552,7 +552,7 @@ class Collector:
 
     def alive(self) -> bool:
         health = self.target.get("/health", timeout=5)
-        return bool(health and health.get("service") == "strata")
+        return bool(health and health.get("service") in ("tundra", "strata"))
 
     def one(self, spec: dict) -> None:
         if self.abort:
@@ -708,7 +708,7 @@ def _start_wait(target: Target, proc, timeout_s: float, log, log_path: Path | No
         if proc is not None and proc.poll() is not None:
             return False
         health = target.get("/health", timeout=5)
-        if health and health.get("service") == "strata" and health.get("loaded"):
+        if health and health.get("service") in ("tundra", "strata") and health.get("loaded"):
             return True
         if time.monotonic() - announced > 30:
             log(f"waiting for the model to load ({int(time.monotonic() - began)} s) ...")
@@ -893,7 +893,7 @@ def run(target: Target, out: Path | None, *, out_root: Path | None = None, optio
     if out is None and out_root is None:
         raise ProfileError("benchmark needs an output directory", 2)
     health = target.get("/health", timeout=10)
-    if not health or health.get("service") != "strata":
+    if not health or health.get("service") not in ("tundra", "strata"):
         raise ProfileError(no_server_text(target.root, profile), 5)
     if health.get("loaded") is not True:
         raise ProfileError("the server has no model loaded; the benchmark needs a loaded model", 5)

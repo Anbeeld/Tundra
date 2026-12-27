@@ -990,7 +990,7 @@ class AccessRules(unittest.TestCase):
         self.assertEqual(access.host_for("local"), "127.0.0.1")
         self.assertEqual(access.host_for("cloudflare"), "127.0.0.1")
         self.assertEqual(access.host_for("lan"), "0.0.0.0")
-        self.assertTrue(access.new_key().startswith("sk-strata-"))
+        self.assertTrue(access.new_key().startswith("sk-tundra-"))
         self.assertNotIn(access.new_key(), access.mask_key(access.new_key()))
         self.assertEqual(access.mask_key(None), "off")
 
@@ -1324,7 +1324,7 @@ class FlagsCommand(unittest.TestCase):
         self.assertIn("strata logs --follow", out)
 
     def test_run_without_screens_prints_the_address_and_saves_the_preset(self):
-        fake = Result(profile="launch-office", urls=["http://127.0.0.1:8080", "http://192.168.1.5:8080"], key="sk-strata-abcdefghijkl",
+        fake = Result(profile="launch-office", urls=["http://127.0.0.1:8080", "http://192.168.1.5:8080"], key="sk-tundra-abcdefghijkl",
                       tune_word=None, notices=[], config="/x")
         with mock.patch.object(Runner, "run", return_value=fake):
             code, out, err = run_cli(["launch", "--no-tui", "--model", "q2_0", "--access", "lan", "--save-preset", "Office"])
@@ -1332,14 +1332,14 @@ class FlagsCommand(unittest.TestCase):
         self.assertIn("Strata is serving.", out)
         self.assertIn("http://127.0.0.1:8080/v1", out)
         self.assertIn("http://192.168.1.5:8080/v1", out)
-        self.assertNotIn("sk-strata-abcdefghijkl", out)                      # the key is masked
+        self.assertNotIn("sk-tundra-abcdefghijkl", out)                      # the key is masked
         self.assertIn("strata connect", out)
         self.assertEqual([p.name for p in store.list_presets()], ["Office"])
         code, out, err = run_cli(["launch", "--list-presets"])
         self.assertIn("Office", out)
         code, out, _ = run_cli(["launch", "--show-key", "--preset", "Office"])
         self.assertEqual(code, 0)                                              # the preset's own key
-        self.assertTrue(out.strip().startswith("sk-strata-"))
+        self.assertTrue(out.strip().startswith("sk-tundra-"))
 
     def test_a_setup_line_joined_after_the_model_could_not_be_installed_starts_with_a_capital(self):
         from strata_cli.launch.runner import setup_failure
@@ -1419,14 +1419,14 @@ class ConnectCommand(unittest.TestCase):
         self.assertEqual(len(json.loads(out)["harnesses"]), len(harness.HARNESSES))
 
     def test_prints_the_config_with_a_masked_key(self):
-        code, out, err = run_cli(["connect", "opencode", "--url", "http://127.0.0.1:8123", "--key", "sk-strata-abcdefghij1234", "--model", "m1"])
+        code, out, err = run_cli(["connect", "opencode", "--url", "http://127.0.0.1:8123", "--key", "sk-tundra-abcdefghij1234", "--model", "m1"])
         self.assertEqual(code, 0, err)
         self.assertIn("http://127.0.0.1:8123/v1", out)
         self.assertIn("opencode.json", out)
         self.assertIn("limit", out)
         self.assertNotIn("abcdefghij1234", out)
-        code, out, _ = run_cli(["connect", "opencode", "--url", "http://127.0.0.1:8123", "--key", "sk-strata-abcdefghij1234", "--show-key"])
-        self.assertIn("sk-strata-abcdefghij1234", out)
+        code, out, _ = run_cli(["connect", "opencode", "--url", "http://127.0.0.1:8123", "--key", "sk-tundra-abcdefghij1234", "--show-key"])
+        self.assertIn("sk-tundra-abcdefghij1234", out)
 
     def test_opencode_uses_health_to_advertise_image_input(self):
         from strata_cli.client import Endpoint

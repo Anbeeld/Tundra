@@ -3,6 +3,7 @@
 #include "glimmer_engine.hpp"
 #include "glimmer_gguf.hpp"
 #include "glimmer_protocol.hpp"
+#include "../../include/strata/platform/product.hpp"   // the product name and release number --version prints
 
 #include <algorithm>
 #include <cctype>
@@ -1596,7 +1597,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             const std::string a = argv[i];
             if (a == "--version") {
-                std::printf("strata-glimmer %s (muse-glimmer)\n", kStrataGlimmerVersion);
+                std::printf(TUNDRA_PRODUCT "-glimmer %s (muse-glimmer)\n", TUNDRA_PRODUCT_VERSION);
                 return 0;
             } else if (a == "--info" && i + 1 < argc) {
                 info_mode = true;

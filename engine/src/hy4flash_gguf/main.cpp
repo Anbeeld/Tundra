@@ -1,5 +1,6 @@
 // Standalone CLI entry point for strata-hy4 (Hy4.1-Flash unified NVIDIA CUDA + CPU GGUF engine).
 #include "strata/hy4flash_gguf/engine.hpp"
+#include "../../include/strata/platform/product.hpp"   // the product name and release number --version prints
 #ifdef TUNDRA_HAVE_MODULAR_HY41
 #include "tundra/core/adapter_registry.hpp"
 TUNDRA_USE_ADAPTER(hy41)
@@ -15,7 +16,7 @@ TUNDRA_USE_ADAPTER(hy41)
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--version") == 0) {
-            std::printf("strata-hy4 %s\n", STRATA_ENGINE_VERSION);
+            std::printf(TUNDRA_PRODUCT "-hy4 %s\n", TUNDRA_PRODUCT_VERSION);
             return 0;
         }
         if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {

@@ -107,7 +107,7 @@ process.stdout.write(JSON.stringify([$('sr-power').textContent, $('sr-temp').tex
         self.assertNotIn("#st-tip", css)
         self.assertNotIn('tr("monitor.', app)
         for text in ["Which model this server runs. Apps ask for it by this exact name.",
-                     "The context window this model runs with, and the engine's version.",
+                     "The context window this model runs with, and the Tundra release that serves it.",
                      "Average answer speed since the server started: answer tokens divided by the time spent writing them. Waiting in the queue and reading the prompt are not counted.",
                      "Average prompt speed since the server started, counting only the tokens that were really read. What came from the cache is left out.",
                      "The average prompt and answer length of one request.",

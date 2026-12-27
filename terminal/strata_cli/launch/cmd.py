@@ -1399,7 +1399,7 @@ def _connect_vision(url: str, model: str) -> bool:
         health = Endpoint(server_root(url), timeout=1.0).get("/health")
     except (ClientError, ValueError):
         return False
-    return health.get("service") == "strata" and health.get("model") == model and health.get("images") is True
+    return health.get("service") in ("tundra", "strata") and health.get("model") == model and health.get("images") is True
 
 
 def run_connect(a: argparse.Namespace) -> int:
