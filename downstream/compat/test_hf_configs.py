@@ -64,3 +64,44 @@ def test_build_guide_plan(tmp_path):
     path = tmp_path / "run.json"
     path.write_text(raw)
     assert compat.check(path) == (8, 0)
+
+
+def test_qwen4_release_dflash_prefill(tmp_path, monkeypatch, capsys):
+    from configs import prepare
+
+    root = tmp_path / "models/qwen4"
+    (root / "ngram").mkdir(parents=True)
+    for name in ("model-00001-of-00002.gguf", "ngram/ple.gguf", "expert-profile.bin",
+                 "dflash2.pack", "mmproj-F16.gguf"):
+        (root / name).touch()
+    monkeypatch.setattr(prepare, "ROOT", tmp_path)
+    monkeypatch.setattr(prepare, "binary", lambda name: str(tmp_path / (name + ".exe")))
+    calls = []
+    monkeypatch.setattr(prepare.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    cfg = prepare.prepare("qwen4")
+    trunk = root / "trunk40.gguf"
+    assert calls[0][1:] == [prepare.TOOLS / "qwen4_split_gguf.py", "--gguf",
+                            str(root / "model-00001-of-00002.gguf"), "--out", trunk]
+    assert calls[1][1:4] == [prepare.TOOLS / "iq_pack.py", "--gguf", str(trunk)]
+    assert cfg["vision"]["mmproj"] == str(root / "mmproj-F16.gguf")
+    assert cfg["args"][cfg["args"].index("--prefill") + 1] == "auto"
+    monkeypatch.setattr(compat.drafting, "pack_ready", lambda *a: True)
+    monkeypatch.setattr(compat.drafting, "computer_language_signals", lambda: {"ui": ["ru"]})
+    monkeypatch.setattr(compat.drafting, "hardware_of_config", lambda cfg: ("cuda", ["sm_86"]))
+    monkeypatch.setattr(compat.server, "drafting_vram_mib", lambda *a: 12288)
+    for prefill in ("auto", None, "512"):
+        raw = cfg["args"].copy()
+        i = raw.index("--prefill")
+        raw[i:i+2] = ["--prefill", prefill] if prefill else []
+        args = compat.server.engine_args({**cfg, "args": raw}, cfg["exe"])
+        assert args[args.index("--native") + 1] == str(trunk)
+        assert args[args.index("--ple-gguf") + 1] == str(root / "ngram/ple.gguf")
+        assert args.count("--prefill") == 1
+        assert args[args.index("--prefill") + 1] == (prefill or "auto")
+        assert int(args[args.index("--spec") + 1]) >= 2
+        assert args[args.index("--draft") + 1] == "dflash2"
+        assert args[args.index("--mtp-draft-vocab") + 1].endswith("draft_vocab_cyrillic.bin")
+        assert "--vision" in args and "--mmproj" not in args
+    output = capsys.readouterr().out
+    assert "[tundra] drafting: draft vocabulary: draft_vocab_cyrillic.bin" in output
+    assert "[strata] drafting:" not in output

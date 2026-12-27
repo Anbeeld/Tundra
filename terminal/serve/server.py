@@ -1119,7 +1119,7 @@ class StrataEngine:
         spawned_at = time.monotonic()
         try:
             self.proc = popen("the Strata engine", [exe, "--serve", *args], cwd=cwd, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8", errors="replace",
+                              stdout=subprocess.PIPE, stderr=self.log if log else subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                               bufsize=1, env=env, **pin)    # (#5044: a byte that is not UTF-8 killed the reader thread)
         except OSError:                                  # nothing started: the narrator stops, the log handle goes back
             loading.set()
@@ -1128,6 +1128,14 @@ class StrataEngine:
             raise
         proc = self.proc                                 # THIS start's process: a close() from another thread may set self.proc to None meanwhile (#4792)
         oomd_pacer.start(proc, loading, args=args)                # Linux desktop: keeps systemd-oomd from ending the load (serve/oomd_pacer.py); not on other systems
+        # Without a log, drain stderr separately so it cannot block READY or enter the stdout protocol.
+        stdout_tail = collections.deque(maxlen=20)
+        stderr_tail = collections.deque(maxlen=20)
+        stderr_hint = []
+        stderr_reader = None
+        if not log and getattr(proc, "stderr", None) is not None:
+            stderr_reader = threading.Thread(target=self._drain_stderr, args=(proc.stderr, stderr_tail, stderr_hint), daemon=True)
+            stderr_reader.start()
         # the READY read has a timeout (#1317): the lines come from a thread, up to READY, so the rest of the stream
         # stays for _pump (one reader at a time)
         ready_q: queue.Queue = queue.Queue()
@@ -1146,6 +1154,8 @@ class StrataEngine:
                 continue
             if line is None:
                 break
+            if line.strip():
+                stdout_tail.append(line.rstrip()[-4096:])
             if line.startswith("INFO "):
                 self._update_info(line)
             if line.startswith("READY"):
@@ -1178,6 +1188,8 @@ class StrataEngine:
                     self.log.close()
             except (OSError, subprocess.TimeoutExpired):
                 pass
+            if stderr_reader is not None:
+                stderr_reader.join(timeout=1)
             if not timed_out and _attempt < START_RETRIES and \
                     transient_start_failure(log, log_start, time.monotonic() - spawned_at, proc.returncode):
                 wait_s = 2.0 * (2 ** _attempt)              # 2, 4, 8 s: the previous process's GPU queues go away
@@ -1233,8 +1245,14 @@ class StrataEngine:
             note = "" if timed_out else start_exit_note(proc.returncode, exe)
             tail = start_log_tail(log, log_start)
             lines = [x for x in tail.split("\n")[2:] if x.strip()]
-            if tail and lines and all(x.strip().startswith("[strata]") for x in lines):
+            if tail and lines and not stdout_tail and all(x.strip().startswith("[strata]") for x in lines):
                 tail += "\n  (those are the launcher's own lines: the engine itself wrote nothing)"
+            stderr_tail = stderr_tail.copy()
+            if stderr_hint and stderr_hint[0] not in stderr_tail:
+                note += ". " + stderr_hint[0]
+            for stream, recent in (("stderr", stderr_tail), ("stdout", stdout_tail)):
+                if recent:
+                    tail += f"\nLast engine {stream} lines:\n  " + "\n  ".join(recent)
             raise EngineDied(why + (f" (see {log})" if log else "") + note +
                              start_failure_hint(log, log_start) + tail)
         self.known_ctx = self.max_context   # survives a failed restart: requests keep their limit and restart it
@@ -1579,6 +1597,19 @@ class StrataEngine:
         except Exception:  # noqa: BLE001 - psutil missing, the process gone, no permission: the log alone
             pass
         return size, read
+
+    @staticmethod
+    def _drain_stderr(stream, tail, hint) -> None:
+        try:
+            with stream:
+                for line in iter(lambda: stream.readline(4096), ""):
+                    if line.strip():
+                        tail.append(line.rstrip())
+                        # The parser prints its entire usage after an unknown option.
+                        if not hint and line.startswith("unknown argument: "):
+                            hint.append(line.rstrip())
+        except (OSError, ValueError):
+            pass
 
     @staticmethod
     def _ready_pump(proc, out: queue.Queue) -> None:
@@ -4799,6 +4830,10 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
                               engine=binary,
                               stages=len(gpu_list(cfg)) if layer_split_of(cfg) else 1)
     args = shaped["args"]
+    # v0.1.0 qwen4.json omitted prefill. Explicit drafting bypasses the native
+    # adapter that would otherwise supply it, and --serve rejects a zero chunk.
+    if cfg.get("model_name") == "qwen4" and "--native" in args and "--pack" in args and "--prefill" not in args:
+        args += ["--prefill", "auto"]
     if announce:
         drafting.remember_note(decision.note)
         if decision.note:
@@ -4810,9 +4845,9 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         elif decision.flags and drafting.slot_drafts_run(args, parallel_n, layer_split_of(cfg)):
             print(f"[strata] {drafting.SLOT_DRAFTS_LINE}", flush=True)
         elif decision.flags:
-            print(f"[strata] drafting: DFlash2 alone ({' '.join(decision.flags[:2])}, --draft-conf {args[args.index('--draft-conf') + 1] if '--draft-conf' in args else '-'})", flush=True)
+            print(f"[{brand.CLI_PROG}] drafting: DFlash2 alone ({' '.join(decision.flags[:2])}, --draft-conf {args[args.index('--draft-conf') + 1] if '--draft-conf' in args else '-'})", flush=True)
         if decision.vocab:                                   # log only (a support log shows which draft vocabulary was used and why)
-            print(f"[strata] drafting: {decision.vocab}", flush=True)
+            print(f"[{brand.CLI_PROG}] drafting: {decision.vocab}", flush=True)
     # A card that is short of VRAM for this start (a single request on a small card, or "parallel" 2 or more, every request slot a session of its own) gets work moved off
     # the GPU, never a smaller context and never fewer requests (owner, 2026-11-02): a smaller KV window on CUDA, a smaller prompt chunk and reserve on Arc, and the
     # engine sizes the rest; one plain note says it is slower (strata_control/vram_fit.py fit_start).  The person's own values are kept.  Nothing changes without one

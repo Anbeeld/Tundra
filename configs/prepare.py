@@ -42,7 +42,7 @@ def prepare(name):
                 "--cvec-mode", "project", "--cvec-dir", "per-layer"]
         if name == "qwen4":
             extra.update(drafting="dflash2", draft_model=one(root, "dflash*.pack"), draft_tap="block-input")
-            args += ["--expert-profile", one(root, "expert-profile*.bin")]
+            args += ["--expert-profile", one(root, "expert-profile*.bin"), "--prefill", "auto"]
         else:
             extra["drafting"] = "off"
         if list(root.glob("mmproj*.gguf")):

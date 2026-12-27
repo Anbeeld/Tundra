@@ -3960,7 +3960,7 @@ class StartCrashReported(unittest.TestCase):
     writes nothing to its log.  It used to be retried 3 times as "stopped while the GPU runtime was starting" and the
     error showed only the launcher's own line.  Now a crash is not retried, and the error names how the process ended."""
 
-    def run_fake(self, code, retries=3):
+    def run_fake(self, code, retries=3, with_log=True):
         import contextlib
         import io
         import serve.server as server
@@ -3976,8 +3976,27 @@ class StartCrashReported(unittest.TestCase):
                     mock.patch.object(server.time, "sleep", lambda s: None), \
                     contextlib.redirect_stdout(out):
                 with self.assertRaises(RuntimeError) as cm:
-                    StrataEngine("strata", [], log=str(log))
+                    StrataEngine("strata", [], log=str(log) if with_log else None)
             return str(cm.exception), out.getvalue()
+
+    def test_exit_two_keeps_both_streams_with_and_without_log(self):
+        code = """import sys
+print("unknown argument: --bogus", file=sys.stderr)
+for i in range(1000):
+    print("noise", i, "x" * 100, file=sys.stderr)
+print("ERR startup failed")
+print("needs --prefill CHUNK", file=sys.stderr)
+sys.exit(2)
+"""
+        for with_log in (False, True):
+            text, said = self.run_fake(code, with_log=with_log)
+            self.assertIn("exit code 2", text)
+            self.assertIn("unknown argument: --bogus", text)
+            self.assertIn("ERR startup failed", text)
+            self.assertIn("needs --prefill CHUNK", text)
+            self.assertIn("noise 999 ", text)
+            self.assertNotIn("noise 979 ", text)
+            self.assertNotIn("starting it again", said)
 
     def test_status_words(self):
         from serve.server import engine_crashed, engine_exit_words

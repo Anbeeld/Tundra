@@ -1162,7 +1162,16 @@ def _serve(a: argparse.Namespace) -> int:
     for problem in problems:
         if problem.startswith(own):
             return _serve_error(a, problem, 6)
-    from serve.server import main as server_main
+    from serve.server import EngineDied, main as run_server
+
+    def server_main(*args, **kwargs):
+        try:
+            return run_server(*args, **kwargs)
+        except EngineDied as exc:
+            print(f"{brand.CLI_PROG}: {exc}", file=sys.stderr)
+            print(f"Check the engine output above and the paths and options in {plan['source_config']}.", file=sys.stderr)
+            return 6
+
     if os.name not in ("posix", "nt"):
         return _serve_foreground(server_main, args, plan, output=a.output, quiet=a.quiet)
     from strata_control import runtime

@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from strata_control import drafting
+from strata_control import brand_names as brand, drafting
 
 GYRO = "qwen3.8-flash-next-gyro-gyro-s"
 IQ3S = "qwen3.8-flash-next-iq3_s"
@@ -203,7 +203,7 @@ class TheStart(unittest.TestCase):
 
     def test_the_server_says_what_each_kind_of_start_drafts(self):
         self.pack()
-        old_slots, old_none = "[strata] Drafting: MTP (DFlash2 isn't available in this mode)", "[strata] drafting: DFlash2 alone"
+        old_slots, old_none = "[strata] Drafting: MTP (DFlash2 isn't available in this mode)", f"[{brand.CLI_PROG}] drafting: DFlash2 alone"
         # request slots that draft with DFlash2 (Auto on the measured class: 2 requests; or DFlash2 by name with any number of requests)
         want = ["[strata] Drafting: DFlash2, one guess window per request slot (spare rows only)"]
         self.assertEqual([x for x in self.lines(self.cfg(parallel=2)) if "vocab" not in x], want)
@@ -219,7 +219,7 @@ class TheStart(unittest.TestCase):
         for cfg in (self.cfg(), self.cfg(parallel=1), self.cfg(drafting="dflash2")):
             got = [x for x in self.lines(cfg) if "vocab" not in x]
             self.assertEqual(len(got), 1, cfg)
-            self.assertRegex(got[0], r"^\[strata\] drafting: DFlash2 alone \(--draft dflash2, --draft-conf [0-9.]+\)$")
+            self.assertRegex(got[0], rf"^\[{brand.CLI_PROG}\] drafting: DFlash2 alone \(--draft dflash2, --draft-conf [0-9.]+\)$")
             self.assertNotIn("slot", got[0])
         self.assertNotIn(old_none, "".join(self.lines(self.cfg(parallel=2))), "slots with drafts no longer say 'DFlash2 alone'")
 

@@ -148,6 +148,24 @@ Run one server at a time. Stop it with Ctrl+C before changing modes.
 
 For [Qwen4 GSQ-RCO](https://huggingface.co/alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF), setup splits the 40-layer trunk and builds the native pack and tokenizer.
 Keep the original GGUF, n-gram table, projector, expert profile and DFlash-2 pack together.
+After the Qwen4 GSQ-RCO download, run these commands from the extracted folder in Windows Command Prompt.
+Setup rewrites `qwen4.json`, so save any edits first.
+
+```bat
+python configs\prepare.py qwen4
+bin\tundra.cmd serve --config qwen4.json
+```
+
+If the original v0.1.0 ZIP exits with code 2, check `args` in `qwen4.json`.
+Add `"--prefill", "auto"` if `--prefill` is missing. To capture the engine output, add
+`"log": "qwen4-engine.log"` alongside `"args"`. Run the serve command again without repeating setup.
+
+For a `missing model shard` error, check that `--native` points to the generated
+`models/qwen4/trunk40.gguf`. The downloaded `-00001-of-00002.gguf` is input to setup.
+Using it directly makes the engine look for the matching second shard. The separate
+`ngram` file goes in `--ple-gguf`. The projector belongs in `vision.mmproj`.
+The `--model` and `--mmproj` arguments in the Glimmer example below are specific to that runner.
+
 The generated profile uses `"--cvec-mode", "project", "--cvec-dir", "per-layer"`.
 With a unit refusal direction, this subtracts `scale * (h dot r) * r` from the residual.
 Use scale 1 and layers 1:39 on Qwen4 or 1:47 on [Flash-Next](https://huggingface.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF).

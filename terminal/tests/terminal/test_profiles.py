@@ -147,6 +147,20 @@ class OperatorProfileTests(unittest.TestCase):
         self.assertEqual(output.getvalue(), "")
         self.assertIn("drain deadline expired", diagnostics.getvalue())
 
+    def test_engine_start_error_reaches_stderr(self):
+        from serve.server import EngineDied
+        for flags in ([], ["--quiet"], ["--output", "jsonl"]):
+            output, diagnostics = io.StringIO(), io.StringIO()
+            with mock.patch("serve.server.main", side_effect=EngineDied("exit code 2\nneeds --prefill")), \
+                    redirect_stdout(output), redirect_stderr(diagnostics):
+                self.assertEqual(main(["serve", "--config", str(self.config), *flags]), 6)
+            self.assertIn("exit code 2\nneeds --prefill", diagnostics.getvalue())
+            self.assertIn(str(self.config), diagnostics.getvalue())
+            self.assertNotIn("Traceback", diagnostics.getvalue())
+            if "jsonl" in flags:
+                self.assertEqual([json.loads(line)["event"] for line in output.getvalue().splitlines()],
+                                 ["starting", "failed"])
+
     def test_foreground_jsonl_rejects_plan_and_bad_profile_as_events(self):
         code, invalid = self.command("serve", "--profile", str(self.config), "--plan",
                                      "--output", "jsonl")
