@@ -12,7 +12,7 @@
 #include "shuntmod/experts/vram_hot_cache.cuh"
 #include <atomic>
 #include <cerrno>
-#include <condition_variable>
+#include "shuntmod/experts/device_guard.hpp"
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
@@ -21,9 +21,11 @@ namespace shuntmod::experts {
 namespace {
 constexpr std::size_t page = 4096;
 constexpr std::size_t mask = page - 1;
+constexpr int kStageSlots = 8;
 [[noreturn]] void fail() { throw std::runtime_error("expert table I/O failed"); }
 
 struct Stage {
+    int device = -1;
     void* allocation = nullptr;
     uint8_t* data = nullptr;
     cudaEvent_t consumed = nullptr;
@@ -32,6 +34,7 @@ struct Stage {
     HANDLE completion = nullptr;
 #endif
     void setup(std::size_t capacity) {
+        detail::check(cudaGetDevice(&device));
         detail::check(cudaHostAlloc(&allocation, capacity + mask, cudaHostAllocPortable));
         data = reinterpret_cast<uint8_t*>((uintptr_t(allocation) + mask) & ~mask);
         detail::check(cudaEventCreateWithFlags(&consumed, cudaEventDisableTiming));
@@ -41,6 +44,7 @@ struct Stage {
 #endif
     }
     ~Stage() {
+        detail::DeviceGuard guard(device);
         if (consumed) {
             cudaEventSynchronize(consumed);
             cudaEventDestroy(consumed);
@@ -60,8 +64,7 @@ struct NvmeDirectStream::State : std::enable_shared_from_this<State> {
     bool unbuffered = false;
     std::atomic<uint64_t> reads{0};
     std::mutex mutex;
-    std::condition_variable available;
-    Stage stages[2];
+    Stage stages[kStageSlots];
     int next = 0;
 #ifdef _WIN32
     HANDLE file = INVALID_HANDLE_VALUE, map_handle = nullptr;
@@ -107,7 +110,6 @@ struct NvmeDirectStream::State : std::enable_shared_from_this<State> {
             mapping = static_cast<const uint8_t*>(map);
         }
 #endif
-        for (auto& stage : stages) stage.setup((limit + 2 * mask) & ~mask);
     }
     ~State() {
 #ifdef _WIN32
@@ -125,10 +127,19 @@ struct NvmeDirectStream::State : std::enable_shared_from_this<State> {
     }
     std::shared_ptr<Stage> acquire() {
         std::unique_lock lock(mutex);
-        available.wait(lock, [&] { return !stages[0].busy || !stages[1].busy; });
-        if (stages[next].busy) next ^= 1;
-        auto* s = &stages[next];
-        next ^= 1;
+        Stage* s = nullptr;
+        for (int i = 0; i < kStageSlots; ++i) {
+            auto& candidate = stages[next];
+            next = (next + 1) % kStageSlots;
+            if (!candidate.busy) { s = &candidate; break; }
+        }
+        if (!s) {
+            // A single caller may own all leases. Never wait on itself.
+            lock.unlock();
+            auto extra = std::make_shared<Stage>();
+            extra->setup((limit + 2 * mask) & ~mask);
+            return extra;
+        }
         s->busy = true;
         lock.unlock();
         std::shared_ptr<Stage> lease(s, [self = shared_from_this()](Stage* slot) {
@@ -136,8 +147,8 @@ struct NvmeDirectStream::State : std::enable_shared_from_this<State> {
                 std::lock_guard guard(self->mutex);
                 slot->busy = false;
             }
-            self->available.notify_one();
         });
+        if (!s->allocation) s->setup((limit + 2 * mask) & ~mask);
         detail::check(cudaEventSynchronize(s->consumed));
         return lease;
     }
@@ -158,9 +169,13 @@ struct NvmeDirectStream::State : std::enable_shared_from_this<State> {
         if (!ReadFile(file, s.data, DWORD(bytes), nullptr, &ov) && GetLastError() != ERROR_IO_PENDING) fail();
         if (!GetOverlappedResult(file, &ov, &got, TRUE) || got < n + skip) fail();
 #else
-        ssize_t got;
-        do { got = pread(file, s.data, bytes, off_t(begin)); } while (got < 0 && errno == EINTR);
-        if (got < 0 || std::size_t(got) < n + skip) fail();
+        std::size_t done = 0;
+        while (done < n + skip) {
+            const auto got = pread(file, s.data + done, bytes - done, off_t(begin + done));
+            if (got < 0 && errno == EINTR) continue;
+            if (got <= 0) fail();
+            done += std::size_t(got);
+        }
 #endif
         ++reads;
         return s.data + skip;

@@ -39,7 +39,13 @@ size_t row_bytes(int type, size_t cols) {
     switch (type) {
         case 0: return bytes(cols,4);
         case 1: case 30: return bytes(cols,2);
+        case 2: case 20: block = 32; size = 18; break;
+        case 3: block = 32; size = 20; break;
+        case 6: block = 32; size = 22; break;
+        case 7: block = 32; size = 24; break;
+        case 39: block = 32; size = 17; break;
         case 8: block = 32; size = 34; break;
+        case 10: size = 84; break;
         case 11: size = 110; break;
         case 12: size = 144; break;
         case 13: size = 176; break;

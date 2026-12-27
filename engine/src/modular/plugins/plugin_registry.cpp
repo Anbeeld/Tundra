@@ -378,7 +378,18 @@ bool ControlBank::compose() {
 
 bool load_control_vector(const std::string& path, const ModuleManifest& manifest, ControlVector& out,
                          std::string* error) {
+    return load_control_vector_range(path, manifest, 0, -1, out, error);
+}
+
+bool load_control_vector_range(const std::string& path, const ModuleManifest& manifest, int begin, int end,
+                               ControlVector& out, std::string* error) {
     out = ControlVector{};
+    if (begin == 0 && end == -1) {
+        begin = manifest.cvec_begin;
+        end = manifest.cvec_end;
+    }
+    if (manifest.cvec_mode != "ablate" && manifest.cvec_mode != "add" && manifest.cvec_mode != "project")
+        return reject(error, "invalid control vector mode");
     if (manifest.hidden_dim <= 0 || manifest.hidden_dim > std::numeric_limits<std::int32_t>::max())
         return reject(error, "the control vector does not state its width");
     const auto width = static_cast<std::uint64_t>(manifest.hidden_dim);
@@ -392,13 +403,18 @@ bool load_control_vector(const std::string& path, const ModuleManifest& manifest
     std::uint64_t total_rows = 0;
     std::uint64_t total_bytes = 0;
     for (const ManifestTensor& tensor : manifest.tensors) {
-        const int layer = direction_layer(tensor.name);
+        const bool packed = tensor.name == "directions";
+        const int layer = packed ? 0 : direction_layer(tensor.name);
         if (layer < 0) continue;
-        if (tensor.type != kTensorF32 || tensor.n_dims < 1 || tensor.n_dims > 2 || tensor.dims[0] != width)
+        if (tensor.type != kTensorF32 || tensor.dims[0] != width ||
+            (packed ? tensor.n_dims != 3 || tensor.dims[2] > kMaxHookLayers || manifest.tensors.size() != 1 :
+                      tensor.n_dims < 1 || tensor.n_dims > 2) ||
+            (manifest.cvec_mode != "add" && tensor.dims[1] > 64))
             return reject(error, "tensor '" + tensor.name + "' must be F32 with " + std::to_string(width) +
                                      " values per row");
-        const std::uint64_t rows = tensor.n_dims == 2 ? tensor.dims[1] : 1;
-        if (tensor.byte_size != rows * width * sizeof(float))
+        const std::uint64_t rows = tensor.dims[1] * tensor.dims[2];
+        if (!rows || rows > SIZE_MAX / width / sizeof(float) || tensor.byte_size != rows * width * sizeof(float) ||
+            tensor.byte_size > manifest.file_size - total_bytes)
             return reject(error, "tensor '" + tensor.name + "' has an unexpected size");
         sources.push_back(Source{&tensor, layer, rows});
         total_rows += rows;
@@ -431,7 +447,7 @@ bool load_control_vector(const std::string& path, const ModuleManifest& manifest
     }
 
     out.name = file.filename().string();
-    out.mode = manifest.cvec_mode == "ablate" ? ControlMode::Ablate : ControlMode::Add;
+    out.mode = manifest.cvec_mode == "add" ? ControlMode::Add : ControlMode::Ablate;
     out.hidden_dim = static_cast<int>(width);
     out.layers.reserve(static_cast<std::size_t>(total_rows));
     out.rows.resize(static_cast<std::size_t>(total_rows * width));
@@ -452,9 +468,24 @@ bool load_control_vector(const std::string& path, const ModuleManifest& manifest
                                        (static_cast<std::uint32_t>(raw[i + 3]) << 24);
             std::memcpy(&out.rows[cursor++], &bits, sizeof(float));
         }
-        for (std::uint64_t r = 0; r < source.rows; ++r) out.layers.push_back(source.layer);
+        for (std::uint64_t r = 0; r < source.rows; ++r)
+            out.layers.push_back(source.layer + static_cast<int>(r / tensor.dims[1]));
     }
     if (!all_finite(out.rows)) return reject(error, "'" + path + "' holds values that are not finite");
+    // An all-zero packed row marks a disabled direction at this visit.
+    const bool packed = sources.front().tensor->name == "directions";
+    std::size_t kept = 0;
+    for (std::size_t r = 0; r < out.layers.size(); ++r) {
+        const int layer = out.layers[r];
+        if (layer < begin || (end >= 0 && layer > end)) continue;
+        const auto* row = out.rows.data() + r * width;
+        if (packed && std::all_of(row, row + width, [](float x) { return x == 0; })) continue;
+        if (kept != r) std::copy_n(row, width, out.rows.data() + kept * width);
+        out.layers[kept++] = layer;
+    }
+    out.layers.resize(kept);
+    out.rows.resize(kept * width);
+    if (!kept) return reject(error, "no directions in layers " + std::to_string(begin) + ".." + std::to_string(end));
     return true;
 }
 
@@ -654,7 +685,8 @@ bool PluginHost::plan_requests(const ModuleRequests& requests, std::string* erro
         if (!plan_file(PluginKind::ControlVector, "--cvec", request.path, DrafterKind::None, error)) return false;
         ControlVector vector;
         std::string reason;
-        if (!load_control_vector(request.path, planned_.back().manifest, vector, &reason) ||
+        if (!load_control_vector_range(request.path, planned_.back().manifest, request.layer_begin,
+                                       request.layer_end, vector, &reason) ||
             !control_bank_.add(std::move(vector), request.scale, request.layer_begin, request.layer_end, &reason))
             return reject(error, "--cvec '" + request.path + "': " + reason);
     }

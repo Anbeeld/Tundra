@@ -2,7 +2,9 @@
 #include "shuntmod/parallel/tp_collectives.cuh"
 #include "shuntmod/parallel/ep_dispatch.cuh"
 #include <climits>
+#include <algorithm>
 #include <stdexcept>
+#include <vector>
 
 namespace shuntmod::parallel {
 using strata::tp::check;
@@ -35,22 +37,67 @@ void Channels::join() const {
         check(cudaStreamWaitEvent(root,worker[i]->done,0),"group join");
 }
 
+namespace {
+// Fork first so all streams participate in a capture. External event nodes
+// also order successive replays whose roots belong to different groups.
+void begin_collective(const Channels& c) {
+    c.fork();
+    cudaStreamCaptureStatus status{};
+    check(cudaStreamIsCapturing(c.select(0),&status),"collective capture state");
+    const unsigned flags=status==cudaStreamCaptureStatusActive ? cudaEventWaitExternal : cudaEventWaitDefault;
+    for (int i=0; i<c.n; ++i) {
+        auto s=c.select(i);
+        for (int j=0; j<c.n; ++j)
+            check(cudaStreamWaitEvent(s,c.worker[j]->last_collective_done,flags),
+                  "previous collective");
+    }
+}
+void end_collective(const Channels& c) {
+    // A rank may be a destination for any other rank's last posted write.
+    c.barrier();
+    cudaStreamCaptureStatus status{};
+    check(cudaStreamIsCapturing(c.select(0),&status),"collective completion state");
+    const unsigned flags=status==cudaStreamCaptureStatusActive ? cudaEventRecordExternal : cudaEventRecordDefault;
+    for (int i=0; i<c.n; ++i)
+        check(cudaEventRecordWithFlags(c.worker[i]->last_collective_done,c.select(i),
+                                       flags),"collective complete");
+    c.join();
+}
+}
+
 struct ParallelismEngine::Impl {
     Topology topo;
-    size_t capacity;
     struct Rank : Worker {
-        float* inbox{};
+        struct Inbox { float* data{}; size_t capacity{}; };
+        Inbox groups[16]{};
+        // A graph may still reference an older allocation. Keep its address
+        // valid until engine teardown; grow geometrically to bound retention.
+        std::vector<float*> allocations;
+        float* reserve(unsigned mask, size_t elements) {
+            auto& box=groups[mask];
+            if (box.capacity>=elements) return box.data;
+            check(cudaSetDevice(rank),"collective allocation device");
+            const size_t next=std::max(elements,box.capacity*2);
+            allocations.emplace_back(nullptr);
+            cudaStreamCaptureMode mode=cudaStreamCaptureModeRelaxed;
+            check(cudaThreadExchangeStreamCaptureMode(&mode),"inbox allocation mode");
+            auto status=cudaMalloc(&allocations.back(),next*sizeof(float));
+            check(cudaThreadExchangeStreamCaptureMode(&mode),"restore capture mode");
+            check(status,"collective inbox");
+            box={allocations.back(),next};
+            return box.data;
+        }
         ~Rank() {
-            if (!inbox) return;
+            if (allocations.empty()) return;
             int prev=0;
             cudaGetDevice(&prev);
             cudaSetDevice(rank);
-            cudaFree(inbox);
+            for (auto* p : allocations) if (p) cudaFree(p);
             cudaSetDevice(prev);
         }
     } ranks[4];
 
-    Impl(const core::ExecutionConfig& cfg, size_t limit) : topo(cfg), capacity(limit) {
+    Impl(const core::ExecutionConfig& cfg, size_t limit) : topo(cfg) {
         if (!limit || limit>INT_MAX) throw std::invalid_argument("invalid collective capacity");
         Restore restore;
         int devices[4]{};
@@ -59,15 +106,18 @@ struct ParallelismEngine::Impl {
             auto& r = ranks[i];
             devices[i] = topo.device(i);
             r.open(devices[i]);
-            const size_t bytes = topo.size()==1 ? sizeof(Word) : limit * topo.size() * sizeof(float);
-            check(cudaMalloc(&r.inbox,bytes),"collective inbox");
-            probe[i] = reinterpret_cast<Word*>(r.inbox);
+            for (auto g : {topo.tp_group(i),topo.ep_group(i)}) {
+                unsigned mask=0;
+                for (int j=0;j<g.size;++j) mask |= 1u<<g.rank[j];
+                if (g.size>1 || !probe[i])
+                    probe[i]=reinterpret_cast<Word*>(r.reserve(mask,g.size==1 ? 2 : limit*g.size));
+            }
         }
         if (!strata::tp::connect_devices(topo.size(),devices,probe))
             throw std::runtime_error("parallel group requires a verified CUDA P2P mesh");
     }
 
-    Channels channels(RankGroup g) {
+    Channels channels(RankGroup g, size_t count=0) {
         if (g.size!=1 && g.size!=2 && g.size!=4) throw std::invalid_argument("bad rank group size");
         Channels c{g.size,{},{}};
         unsigned seen=0;
@@ -77,8 +127,9 @@ struct ParallelismEngine::Impl {
             if (seen & (1u<<r)) throw std::invalid_argument("duplicate group member");
             seen |= 1u<<r;
             c.worker[i]=&ranks[r];
-            c.scratch[i]=ranks[r].inbox;
         }
+        if (count && c.n>1) for (int i=0;i<c.n;++i)
+            c.scratch[i]=ranks[g.rank[i]].reserve(seen,count*c.n);
         return c;
     }
 };
@@ -101,12 +152,11 @@ void validate(int n, T* const* p, size_t count) {
 }
 
 void ParallelismEngine::all_reduce(RankGroup group, float* const* data, size_t count, Algorithm algo) {
-    const auto c = impl_->channels(group);
-    validate(c.n,data,count);
-    if (count>impl_->capacity) throw std::length_error("collective inbox too small");
-    if (c.n==1) return;
     Restore restore;
-    c.fork();
+    if (count>INT_MAX) throw std::length_error("collective exceeds kernel index range");
+    const auto c = impl_->channels(group,count);
+    validate(c.n,data,count);
+    begin_collective(c);
     const bool direct = algo==Algorithm::Direct;
     for (int hop=1; hop<c.n; hop*=2) {
         // Each butterfly stage has a separate bank. Earlier inputs cannot
@@ -124,15 +174,14 @@ void ParallelismEngine::all_reduce(RankGroup group, float* const* data, size_t c
                         direct ? i : -1,int(count),c.select(i));
         if (direct) break;
     }
-    c.join();
+    end_collective(c);
 }
 
 void ParallelismEngine::all_gather(RankGroup group, void* const* data, size_t bytes, Algorithm algo) {
     const auto c = impl_->channels(group);
     validate(c.n,data,bytes);
-    if (c.n==1) return;
     Restore restore;
-    c.fork();
+    begin_collective(c);
     for (int hop=1; hop<c.n; hop*=2) {
         for (int i=0; i<c.n; ++i) {
             auto s=c.select(i);
@@ -144,14 +193,14 @@ void ParallelismEngine::all_gather(RankGroup group, void* const* data, size_t by
         if (algo==Algorithm::Direct || hop*2==c.n) break;
         c.barrier();
     }
-    c.join();
+    end_collective(c);
 }
 
 void ParallelismEngine::relay_prefill(RankGroup group, void* const* data, size_t bytes) {
     const auto c=impl_->channels(group);
     validate(c.n,data,bytes);
-    if (c.n==1) return;
     Restore restore;
+    begin_collective(c);
     // Send each byte over the primary's outbound link only once. Round
     // internal cuts down to vector boundaries, retaining the final tail.
     auto cut = [&](int i) { return i==c.n-1 ? bytes : bytes*i/(c.n-1)/16*16; };
@@ -167,7 +216,7 @@ void ParallelismEngine::relay_prefill(RankGroup group, void* const* data, size_t
         auto s=c.select(i);
         for (int j=1; j<c.n-1; ++j) copy(1+(i-1+j)%(c.n-1),i,i,s);
     }
-    c.join();
+    end_collective(c);
 }
 
 std::unique_ptr<ShardedHead> ParallelismEngine::prepare_head(RankGroup group, const void* weights,

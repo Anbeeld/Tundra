@@ -10,7 +10,7 @@ namespace shuntmod::experts {
 
 // Read-only byte ranges shared by expert blobs, PLE and Engram tables.
 // The CPU pointer owns a lease on its staging page (or the mapping).
-// Release a lease before requesting more than two simultaneous direct reads.
+// Extra direct reads get independent storage if all ring slots are leased.
 class NvmeDirectStream {
 public:
     NvmeDirectStream(const std::string& path, std::size_t max_read, bool direct = true);

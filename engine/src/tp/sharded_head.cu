@@ -149,6 +149,7 @@ struct ShardedHead::Impl {
     } rank[4]{};
     cudaEvent_t ready{};
     const void* base{};
+    HeadOptions prepared{};
     int ranks{}, type{}, input{}, vocab{};
     int devices[4]{};
 
@@ -175,11 +176,17 @@ bool ShardedHead::prepare(int ranks, const void* weights, int type, int input, i
     int devices[4]{};
     for (int g=0; g<ranks; ++g) {
         devices[g]=options.devices ? options.devices[g] : g;
-        if (devices[g]<0 || (impl && impl->devices[g]!=devices[g])) return false;
+        if (devices[g]<0) return false;
         for (int j=0; j<g; ++j) if (devices[g]==devices[j]) return false;
     }
-    if (impl) return impl->base == weights && impl->type == type && impl->ranks == ranks &&
-                     impl->vocab == vocab && impl->input == input;
+    if (impl) {
+        if (impl->base!=weights || impl->type!=type || impl->ranks!=ranks ||
+            impl->vocab!=vocab || impl->input!=input) return false;
+        const auto& old=impl->prepared;
+        if (old.screen==options.screen && old.cap==options.cap && old.paired==options.paired &&
+            old.stats==options.stats && old.host_matrix==options.host_matrix &&
+            std::equal(devices,devices+ranks,impl->devices)) return true;
+    }
     head_check(cudaSetDevice(devices[0]),"head primary");
     auto main = static_cast<cudaStream_t>(stream);
     cudaStreamCaptureStatus status{};
@@ -187,6 +194,8 @@ bool ShardedHead::prepare(int ranks, const void* weights, int type, int input, i
     if (status != cudaStreamCaptureStatusNone) return false;
     auto h = std::make_unique<Impl>();
     std::copy_n(devices, ranks, h->devices);
+    h->prepared=options;
+    h->prepared.devices=h->devices;
     h->ranks = ranks;
     h->base = weights;
     h->type = type;

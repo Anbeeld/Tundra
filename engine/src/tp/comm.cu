@@ -24,9 +24,13 @@ bool connect_devices(int ranks, const int* devices, Word* const* scratch) {
         check(cudaDeviceCanAccessPeer(&can, a, b), "peer capability");
         if (!can) return false;
         check(cudaSetDevice(a), "probe source");
-        auto status = cudaDeviceEnablePeerAccess(b, 0);
-        if (status == cudaErrorPeerAccessAlreadyEnabled) cudaGetLastError();
-        else check(status, "peer enable");
+        cudaPointerAttributes peer{};
+        check(cudaPointerGetAttributes(&peer,scratch[j]),"probe peer mapping");
+        if (!peer.devicePointer) {
+            auto status = cudaDeviceEnablePeerAccess(b, 0);
+            if (status == cudaErrorPeerAccessAlreadyEnabled) cudaGetLastError();
+            else check(status, "peer enable");
+        }
         const Word magic = 0xa7150123fedc0000ULL | (a << 8) | b;
         Word got = 0;
         check(cudaMemcpy(scratch[i], &magic, sizeof(Word), cudaMemcpyHostToDevice), "probe seed");
@@ -51,6 +55,7 @@ void Worker::open(int device) {
     check(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking),"TP stream");
     check(cudaEventCreateWithFlags(&ready,cudaEventDisableTiming),"TP ready");
     check(cudaEventCreateWithFlags(&done,cudaEventDisableTiming),"TP done");
+    check(cudaEventCreateWithFlags(&last_collective_done,cudaEventDisableTiming),"TP collective fence");
 }
 
 Worker::~Worker() {
@@ -61,15 +66,19 @@ Worker::~Worker() {
     if (stream) cudaStreamDestroy(stream);
     if (ready) cudaEventDestroy(ready);
     if (done) cudaEventDestroy(done);
+    if (last_collective_done) cudaEventDestroy(last_collective_done);
     cudaSetDevice(prev);
 }
 
-Graph::~Graph() {
+Graph::~Graph() { reset(); }
+void Graph::reset() noexcept {
     if (!exec_) return;
     int prev=0;
     cudaGetDevice(&prev);
     cudaSetDevice(rank_);
     cudaGraphExecDestroy(exec_);
+    exec_=nullptr;
+    rank_=-1;
     cudaSetDevice(prev);
 }
 void Graph::instantiate(cudaGraph_t graph) {
@@ -79,6 +88,8 @@ void Graph::instantiate(cudaGraph_t graph) {
 }
 void Graph::replay(cudaStream_t stream) const {
     if (!exec_) throw std::logic_error("empty TP graph");
+    Restore restore;
+    check(cudaSetDevice(rank_),"TP replay device");
     check(cudaGraphLaunch(exec_,stream),"TP graph replay");
 }
 
@@ -86,27 +97,29 @@ void all_gather(int ranks, void* const* data, size_t bytes, cudaStream_t* stream
     if ((ranks!=2 && ranks!=4) || !bytes || bytes>size_t(-1)/ranks || !data || !streams || !ready)
         throw std::invalid_argument("invalid TP gather");
     Restore restore;
+    int devices[4]{};
+    for (int r=0;r<ranks;++r) devices[r]=stream_device(streams[r]);
     for (int r=0; r<ranks; ++r) {
-        check(cudaSetDevice(r),"TP gather rank");
+        check(cudaSetDevice(devices[r]),"TP gather rank");
         check(cudaEventRecord(ready[r],streams[r]),"TP shard ready");
     }
     // Pull on each receiver's stream, after its previous use of the destination.
     for (int r=0; r<ranks; ++r) {
-        check(cudaSetDevice(r),"TP gather receiver");
+        check(cudaSetDevice(devices[r]),"TP gather receiver");
         for (int k=1; k<ranks; ++k) {
             int src=(r+k)%ranks;
             check(cudaStreamWaitEvent(streams[r],ready[src],0),"TP wait shard");
-            check(cudaMemcpyPeerAsync(static_cast<char*>(data[r])+src*bytes,r,
-                static_cast<char*>(data[src])+src*bytes,src,bytes,streams[r]),"TP gather");
+            check(cudaMemcpyPeerAsync(static_cast<char*>(data[r])+src*bytes,devices[r],
+                static_cast<char*>(data[src])+src*bytes,devices[src],bytes,streams[r]),"TP gather");
         }
     }
     // All readers must be done before a source can overwrite its local shard.
     for (int r=0; r<ranks; ++r) {
-        check(cudaSetDevice(r),"TP gather fence");
+        check(cudaSetDevice(devices[r]),"TP gather fence");
         check(cudaEventRecord(ready[r],streams[r]),"TP read complete");
     }
     for (int r=0; r<ranks; ++r) {
-        check(cudaSetDevice(r),"TP gather join");
+        check(cudaSetDevice(devices[r]),"TP gather join");
         for (int g=0; g<ranks; ++g) if (g!=r)
             check(cudaStreamWaitEvent(streams[r],ready[g],0),"TP wait readers");
     }

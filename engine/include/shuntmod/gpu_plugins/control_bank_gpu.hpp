@@ -33,6 +33,7 @@ private:
     struct Slot { size_t offset; int rank; };
     void upload(const std::vector<float>&);
     int width_;
+    int device_ = -1;
     std::vector<Slot> slots_;
     float* slab_ = nullptr;
 };

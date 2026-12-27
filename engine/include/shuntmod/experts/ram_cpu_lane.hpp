@@ -80,26 +80,34 @@ inline constexpr int block_size =
 struct Affine { float scale, minimum; };
 
 template<Quant T>
-SM_GROUP Affine affine(const uint8_t* b, int h) {
+SM_GROUP Affine scaled_affine(const uint8_t* b, int h, float scale_base, float min_base) {
     const int g = h >> 1;
-    if constexpr (T == Quant::Q8_0) return {half_at(b), 0};
+    if constexpr (T == Quant::Q8_0) return {scale_base, 0};
     if constexpr (T == Quant::Q3_K) {
         const int low = (b[96 + (h & 7)] >> (4 * (h >> 3))) & 15;
         const int high = (b[104 + (h & 3)] >> (2 * (h >> 2))) & 3;
-        return {half_at(b + 108) * (low + high * 16 - 32), 0};
+        return {scale_base * (low + high * 16 - 32), 0};
     }
     if constexpr (T == Quant::Q4_K || T == Quant::Q5_K) {
         const auto* s = b + 4;
         const int sc = g < 4 ? s[g] & 63 : (s[g + 4] & 15) + (s[g - 4] >> 6) * 16;
         const int mn = g < 4 ? s[g + 4] & 63 : (s[g + 4] >> 4) + (s[g] >> 6) * 16;
-        return {half_at(b) * sc, half_at(b + 2) * mn};
+        return {scale_base * sc, min_base * mn};
     }
-    if constexpr (T == Quant::Q6_K) return {half_at(b + 208) * int8_t(b[192 + h]), 0};
-    if constexpr (T == Quant::IQ3_XXS) return {half_at(b) * (2 * (b[69 + 4*g] >> 4) + 1) * 0.25f, 0};
+    if constexpr (T == Quant::Q6_K) return {scale_base * int8_t(b[192 + h]), 0};
+    if constexpr (T == Quant::IQ3_XXS) return {scale_base * (2 * (b[69 + 4*g] >> 4) + 1) * 0.25f, 0};
     if constexpr (T == Quant::IQ3_S)
-        return {half_at(b) * (2 * ((b[106 + g/2] >> (4*(g&1))) & 15) + 1), 0};
+        return {scale_base * (2 * ((b[106 + g/2] >> (4*(g&1))) & 15) + 1), 0};
     const int scale = ((b[4 + g/2] >> (4*(g&1))) & 15) + 16 * ((u16(b+2) >> (2*g)) & 3);
-    return {half_at(b) * (scale - 32), 0};
+    return {scale_base * (scale - 32), 0};
+}
+
+template<Quant T>
+SM_GROUP Affine affine(const uint8_t* b, int h) {
+    constexpr int offset = T == Quant::Q3_K ? 108 : T == Quant::Q6_K ? 208 : 0;
+    float minimum = 0;
+    if constexpr (T == Quant::Q4_K || T == Quant::Q5_K) minimum = half_at(b + 2);
+    return scaled_affine<T>(b, h, half_at(b + offset), minimum);
 }
 
 template<Quant T>

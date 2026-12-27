@@ -309,10 +309,10 @@ Gguf drafter_gguf() {
 }
 
 // A control vector in the common community layout: no shuntmod tags at all.
-Gguf cvec_gguf(const std::vector<std::pair<int, std::vector<float>>>& rows, std::string_view hint = "qwen4moe") {
+Gguf cvec_gguf(const std::vector<std::pair<int, std::vector<float>>>& rows, std::string_view hint = "qwen4exp") {
     Gguf g;
     g.str("general.architecture", "controlvector").str("controlvector.model_hint", hint);
-    g.u32("controlvector.layer_count", static_cast<std::uint32_t>(rows.size()));
+    g.u32("controlvector.layers", static_cast<std::uint32_t>(rows.size()));
     for (const auto& [layer, values] : rows) g.f32_tensor("direction." + std::to_string(layer), {values.size()}, values);
     return g;
 }
@@ -379,7 +379,7 @@ void test_manifest_valid() {
         ModuleManifest m;
         CHECK(inspect(cvec_gguf({{3, ramp(1, 1)}, {1, ramp(0, 2)}, {7, ramp(5, 0)}}).build(), m).ok());
         CHECK(m.kind == ModuleKind::ControlVector && !m.kind_tagged);
-        CHECK(m.hidden_dim == 8 && m.cvec_mode == "add" && m.cvec_model_hint == "qwen4moe");
+        CHECK(m.hidden_dim == 8 && m.cvec_mode == "add" && m.cvec_model_hint == "qwen4exp");
         CHECK((m.cvec_layers == std::vector<std::int32_t>{1, 3, 7}));
         CHECK(check_module_compatibility(m, ModuleKind::ControlVector, base_model()).ok());
     }
@@ -2081,6 +2081,28 @@ void test_plugin_host(const TempDir& dir) {
         CHECK_MSG(load_control_vector(ablate_path, manifest, vector, &error), error);
         CHECK(vector.mode == ControlMode::Ablate && (vector.layers == std::vector<std::int32_t>{5, 5}));
         CHECK(row_equals(vector.rows.data() + 8, calm7));
+        Gguf rank3;
+        rank3.str("general.architecture", "controlvector").str("controlvector.layers", "1:2");
+        rank3.f32_tensor("direction.0", {8, 3}, ramp(1, 1, 24));
+        rank3.f32_tensor("direction.1", {8, 3}, ramp(2, 1, 24));
+        const auto rank_path = dir.write("rank3.gguf", rank3.build());
+        CHECK(inspect_gguf_file(rank_path, manifest).ok() && manifest.cvec_mode == "ablate");
+        CHECK_MSG(load_control_vector(rank_path, manifest, vector, &error), error);
+        CHECK((vector.layers == std::vector<std::int32_t>{1,1,1}) && vector.rows[0] == 2);
+        CHECK_MSG(load_control_vector_range(rank_path, manifest, 0, 0, vector, &error), error);
+        CHECK((vector.layers == std::vector<std::int32_t>{0,0,0}) && vector.rows[0] == 1);
+        Gguf packed;
+        packed.str("general.architecture", "controlvector").str("shuntmod.cvec.mode", "project");
+        auto rows = ramp(1, 1, 32);
+        std::fill_n(rows.begin(), 16, 0.f);
+        packed.f32_tensor("directions", {8,2,2}, rows);
+        const auto packed_path = dir.write("visits.gguf", packed.build());
+        CHECK(inspect_gguf_file(packed_path, manifest).ok() && manifest.cvec_mode == "ablate");
+        CHECK_MSG(load_control_vector(packed_path, manifest, vector, &error), error);
+        CHECK((vector.layers == std::vector<std::int32_t>{1,1}) && vector.rows.front()==17);
+        Gguf bad_span;
+        bad_span.str("general.architecture", "controlvector").str("controlvector.layers", "2:1");
+        CHECK(!inspect(bad_span.build(),manifest).ok());
         ModuleManifest hollow;
         CHECK(!load_control_vector(ablate_path, hollow, vector, &error));
     }

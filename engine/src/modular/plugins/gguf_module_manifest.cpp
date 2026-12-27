@@ -8,6 +8,7 @@
 #include "shuntmod/plugins/gguf_module_manifest.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -496,6 +497,15 @@ private:
         static constexpr std::string_view kPrefix = "direction.";
         for (const ManifestTensor& tensor : out_.tensors) {
             const std::string_view name = tensor.name;
+            if (name == "directions" && tensor.n_dims == 3 && tensor.dims[2] <= 256) {
+                // Packed [width, rank, visit] bank. Visits are hook indices,
+                // not physical block numbers in a recurrent model.
+                for (std::uint64_t i = 0; i < tensor.dims[2]; ++i)
+                    out_.cvec_layers.push_back(static_cast<std::int32_t>(i));
+                if (out_.hidden_dim < 0 && tensor.dims[0] <= static_cast<std::uint64_t>(kIntFieldMax))
+                    out_.hidden_dim = static_cast<std::int64_t>(tensor.dims[0]);
+                continue;
+            }
             if (name.size() <= kPrefix.size() || name.size() > kPrefix.size() + 9 ||
                 name.substr(0, kPrefix.size()) != kPrefix)
                 continue;
@@ -555,9 +565,30 @@ private:
 
         if (out_.kind == ModuleKind::ControlVector || is_cvec_file) {
             collect_directions();
-            if (out_.cvec_mode.empty()) out_.cvec_mode = "add";
             if (const ManifestValue* v = out_.find("controlvector.model_hint"); v != nullptr && v->is_string())
                 out_.cvec_model_hint = v->str;
+            const auto* layers = out_.find("controlvector.layers");
+            if (layers && layers->type == GgufValueType::String) {
+                const auto& s = layers->str;
+                const auto sep = s.find(':');
+                auto parse = [](const char* first, const char* last, int& dst) {
+                    const auto r = std::from_chars(first, last, dst);
+                    return r.ec == std::errc{} && r.ptr == last && dst >= 0;
+                };
+                if (sep == std::string::npos || !parse(s.data(), s.data()+sep, out_.cvec_begin) ||
+                    !parse(s.data()+sep+1, s.data()+s.size(), out_.cvec_end) || out_.cvec_end < out_.cvec_begin)
+                    return fail(ManifestError::Malformed, "controlvector.layers must be first:last");
+            }
+            if (out_.cvec_mode == "project" || out_.cvec_mode == "refusal") out_.cvec_mode = "ablate";
+            if (out_.cvec_mode.empty()) {
+                // Qwen4 NHT uses an integer count, not a layer interval.
+                const bool nht = out_.cvec_model_hint == "qwen4exp" && layers && layers->is_integer() &&
+                    out_.name.find("refusal") == std::string::npos && !out_.find("maya.ablate.scope") &&
+                    std::all_of(out_.tensors.begin(), out_.tensors.end(), [](const ManifestTensor& t) {
+                        return t.name.rfind("direction.",0) == 0 && t.n_dims == 1;
+                    });
+                out_.cvec_mode = is_cvec_file && !nht ? "ablate" : "add";
+            }
         }
 
         if (out_.kind == ModuleKind::BaseModel) {
@@ -909,8 +940,11 @@ private:
             return;
         }
         for (const ManifestTensor& tensor : module_.tensors) {
-            if (tensor.name.rfind("direction.", 0) != 0) continue;
-            if (tensor.type != kTensorF32 || tensor.n_dims < 1 || tensor.n_dims > 2 ||
+            const bool packed = tensor.name == "directions";
+            if (!packed && tensor.name.rfind("direction.", 0) != 0) continue;
+            if (tensor.type != kTensorF32 || (packed ? tensor.n_dims != 3 || tensor.dims[2] > 256 :
+                                              tensor.n_dims < 1 || tensor.n_dims > 2) ||
+                (module_.cvec_mode == "ablate" && tensor.dims[1] > 64) ||
                 tensor.dims[0] != static_cast<std::uint64_t>(base_.hidden_dim)) {
                 fail(CompatCode::InvalidTensor, "tensor '" + tensor.name + "' must be F32 with " +
                                                     number(base_.hidden_dim) + " values per row");

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #define SHUNTMOD_EXPERT_KERNELS
 #include "shuntmod/experts/vram_hot_cache.cuh"
+#include "shuntmod/experts/device_guard.hpp"
 #include <cuda_runtime.h>
 #include <climits>
 #include <mutex>
@@ -121,6 +122,7 @@ struct VramHotCache::Impl {
         cudaEvent_t last = nullptr;
     };
     mutable std::mutex mutex;
+    int device = -1;
     int layers = 0, experts = 0;
     std::size_t stride = 0, pinned = 0, hand = 0;
     uint64_t batch = 0;
@@ -147,6 +149,7 @@ struct VramHotCache::Impl {
         return MISS;
     }
     ~Impl() {
+        detail::DeviceGuard guard(device);
         if (table_fence) {
             cudaEventSynchronize(table_fence);
             cudaEventDestroy(table_fence);
@@ -167,6 +170,7 @@ VramHotCache::VramHotCache(int layers, int experts, std::size_t stride, const st
         hot.size() > std::size_t(layers * experts) || ring > layers * experts - hot.size() ||
         ring + hot.size() > SIZE_MAX / stride) throw std::invalid_argument("invalid VRAM cache dimensions");
     p.layers = layers;
+    check(cudaGetDevice(&p.device));
     p.experts = experts;
     p.stride = stride;
     p.pinned = hot.size();
@@ -207,6 +211,13 @@ void VramHotCache::prefetch_async(int layer, const int* ids, std::size_t count, 
     std::lock_guard lock(p.mutex);
     p.valid();
     ++p.batch;
+    // Protect even late hits before the first miss advances the clock.
+    for (std::size_t i = 0; i < count; ++i) {
+        const int slot = p.index[layer * p.experts + ids[i]];
+        if (slot == MISS) continue;
+        p.slots[slot].batch = p.batch;
+        p.slots[slot].referenced = true;
+    }
     check(cudaStreamWaitEvent(stream, p.table_fence, 0));
     try {
         for (std::size_t i = 0; i < count; ++i) {

@@ -4,6 +4,10 @@
 #include "strata/tp/comm.cuh"
 #include "../../comm/uniep_kernels.cuh"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cuda/atomic>
+#include <thread>
 #include <climits>
 #include <stdexcept>
 
@@ -50,7 +54,7 @@ namespace {
 // source, where atomics are local even on PCIe without peer atomics.
 __global__ void route(const int32_t* ids, const ExpertLocation* map, int experts, int k, int dst,
                       int* count, ExpertRoute* work, const unsigned* q, unsigned* packets,
-                      int width, float* slots, unsigned* error) {
+                      int width, float* slots, unsigned* error, int* cold) {
     const int t=blockIdx.x, j=threadIdx.x;
     __shared__ unsigned active, bad;
     if (j<32) {
@@ -58,12 +62,14 @@ __global__ void route(const int32_t* ids, const ExpertLocation* map, int experts
         const ExpertLocation loc=e>=0 && e<experts ? map[e] : ExpertLocation{-2,0};
         const unsigned mask=__ballot_sync(0xffffffffu,loc.rank==dst);
         const unsigned invalid=__ballot_sync(0xffffffffu,e>=experts);
+        const unsigned cpu=__ballot_sync(0xffffffffu,loc.rank==-1);
         int base=0;
         if (j==0) {
             active=mask;
             bad=invalid;
             if (mask) base=atomicAdd(count,__popc(mask));
             if (invalid && !dst) atomicOr(error,1u);
+            if (cpu && cold) atomicExch(cold,1);
         }
         base=__shfl_sync(0xffffffffu,base,0);
         if (loc.rank==dst) work[base+__popc(mask&((1u<<j)-1))]={t,j,e,loc.local};
@@ -81,8 +87,29 @@ __global__ void route(const int32_t* ids, const ExpertLocation* map, int experts
     }
 }
 
-__global__ void import_cold(const int32_t* ids, const ExpertLocation* map, int experts,
+// A captured host node would run even on a fully resident replay. Instead
+// predicate all host traffic on the live device flag, including notification.
+__global__ void stage_cold(const int* needed, const int32_t* ids, const ExpertLocation* map,
+                           int experts, int k, int width, const float* x, int32_t* dst, float* rows) {
+    if (!*needed) return;
+    const int t=blockIdx.x, j=threadIdx.x;
+    if (j<k) {
+        const int id=ids[t*k+j];
+        dst[t*k+j]=unsigned(id)<unsigned(experts) && map[id].rank==-1 ? id : -1;
+    }
+    for (int i=j;i<width;i+=blockDim.x) rows[size_t(t)*width+i]=x[size_t(t)*width+i];
+}
+using Doorbell=cuda::atomic_ref<int,cuda::thread_scope_system>;
+__global__ void request_cold(const int* needed,int* mailbox,int n) {
+    if (!*needed) return;
+    Doorbell signal(*mailbox);
+    signal.store(n,cuda::memory_order_release);
+    while (signal.load(cuda::memory_order_acquire)) __nanosleep(512);
+}
+
+__global__ void import_cold(const int* needed, const int32_t* ids, const ExpertLocation* map, int experts,
                             const float* host, float* slots, int width) {
+    if (!*needed) return;
     const int e=ids[blockIdx.x];
     if (e<0 || e>=experts || map[e].rank!=-1) return;
     const size_t off=size_t(blockIdx.x)*width;
@@ -124,10 +151,12 @@ struct ExpertDispatcher::Impl {
     Allocation<unsigned> error;
     Allocation<float> slots, host_input, host_output;
     Allocation<int32_t> host_ids;
-    float* mapped{};
+    Allocation<int> needed, mailbox;
+    float *mapped{}, *mapped_input{};
+    int *mapped_ids{}, *mapped_mailbox{};
     strata::tp::Worker cold;
-    struct Call { Impl* self; int tokens; };
-    std::vector<Call> calls;
+    std::atomic<bool> stopping{false};
+    std::thread worker;
 
     Impl(const detail::Channels& channels, const ExpertConfig& config) : c(channels), cfg(config) {
         Restore restore;
@@ -157,8 +186,12 @@ struct ExpertDispatcher::Impl {
             host_ids.allocate(entries,true);
             host_output.allocate(entries*cfg.width,true);
             check(cudaHostGetDevicePointer(&mapped,host_output.ptr,0),"map CPU expert output");
-            calls.resize(cfg.max_tokens);
-            for (int i=0; i<cfg.max_tokens; ++i) calls[i]={this,i+1};
+            needed.allocate(1);
+            mailbox.allocate(1,true);
+            *mailbox.ptr=0;
+            check(cudaHostGetDevicePointer(&mapped_input,host_input.ptr,0),"map CPU inputs");
+            check(cudaHostGetDevicePointer(&mapped_ids,host_ids.ptr,0),"map CPU routes");
+            check(cudaHostGetDevicePointer(&mapped_mailbox,mailbox.ptr,0),"map CPU request");
         }
         for (int i=0; i<c.n; ++i) {
             c.select(i);
@@ -166,17 +199,31 @@ struct ExpertDispatcher::Impl {
             routes[i].allocate(entries);
             if (i) local[i].allocate(1);
         }
+        if (cpu) worker=std::thread([this]{ serve_cpu(); });
     }
-    static void CUDART_CB run_cpu(void* opaque) {
-        const auto call=*static_cast<Call*>(opaque);
-        auto& p=*call.self;
-        const auto& cfg=p.cfg;
-        for (int i=0; i<call.tokens*cfg.top_k; ++i) {
-            auto& id=p.host_ids.ptr[i];
-            if (unsigned(id)>=cfg.owners.size() || cfg.owners[id].rank!=-1) id=-1;
+    ~Impl() {
+        if (!worker.joinable()) return;
+        // Keep the consumer alive until the last request has retired.
+        int old=0;
+        cudaGetDevice(&old);
+        cudaSetDevice(c.worker[0]->rank);
+        cudaStreamSynchronize(c.worker[0]->stream);
+        cudaStreamSynchronize(cold.stream);
+        cudaSetDevice(old);
+        stopping.store(true);
+        worker.join();
+    }
+    void serve_cpu() noexcept {
+        Doorbell signal(*mailbox.ptr);
+        while (!stopping.load(std::memory_order_relaxed)) {
+            const int n=signal.load(cuda::memory_order_acquire);
+            if (!n) {
+                std::this_thread::sleep_for(std::chrono::microseconds(20));
+                continue;
+            }
+            cfg.cpu(cfg.context,cfg.store,{n,cfg.top_k,cfg.width,host_input.ptr,host_ids.ptr,host_output.ptr});
+            signal.store(0,cuda::memory_order_release);
         }
-        cfg.cpu(cfg.context,cfg.store,{call.tokens,cfg.top_k,cfg.width,
-                                    p.host_input.ptr,p.host_ids.ptr,p.host_output.ptr});
     }
 
     void run(const float* input, const int32_t* ids, const float* weights, int n, float* output) {
@@ -185,25 +232,25 @@ struct ExpertDispatcher::Impl {
         Restore restore;
         const int k=cfg.top_k, w=cfg.width, experts=int(cfg.owners.size());
         auto root=c.select(0);
-        if (mapped) {
-            check(cudaEventRecord(cold.ready,root),"cold input");
-            check(cudaStreamWaitEvent(cold.stream,cold.ready,0),"cold fork");
-            check(cudaMemcpyAsync(host_input.ptr,input,size_t(n)*w*sizeof(float),cudaMemcpyDeviceToHost,
-                                  cold.stream),"cold activations");
-            check(cudaMemcpyAsync(host_ids.ptr,ids,size_t(n)*k*sizeof(int32_t),cudaMemcpyDeviceToHost,
-                                  cold.stream),"cold routes");
-            check(cudaLaunchHostFunc(cold.stream,run_cpu,&calls[n-1]),"cold compute");
-            check(cudaEventRecord(cold.done,cold.stream),"cold done");
-        }
+        if (mapped) check(cudaMemsetAsync(needed.ptr,0,sizeof(int),root),"cold status");
         check(cudaMemsetAsync(counts.ptr,0,c.n*sizeof(int),root),"EP counts");
         check(cudaMemsetAsync(error.ptr,0,sizeof(unsigned),root),"EP status");
         uniep::quantize_q8(input,n,w,reinterpret_cast<uint8_t*>(packets[0].ptr),root);
         for (int i=c.n-1; i>=0; --i) {
             route<<<n,128,0,root>>>(ids,map.ptr,experts,k,i,counts.ptr+i,routes[i].ptr,
                 reinterpret_cast<unsigned*>(packets[0].ptr),reinterpret_cast<unsigned*>(packets[i].ptr),
-                w,slots.ptr,error.ptr);
+                w,slots.ptr,error.ptr,i==c.n-1 ? needed.ptr : nullptr);
             check(cudaPeekAtLastError(),"EP route");
             if (i) detail::post(local[i].ptr,counts.ptr+i,sizeof(int),root);
+        }
+        if (mapped) {
+            check(cudaEventRecord(cold.ready,root),"cold input");
+            check(cudaStreamWaitEvent(cold.stream,cold.ready,0),"cold fork");
+            stage_cold<<<n,128,0,cold.stream>>>(needed.ptr,ids,map.ptr,experts,k,w,input,mapped_ids,mapped_input);
+            check(cudaPeekAtLastError(),"cold packets");
+            request_cold<<<1,1,0,cold.stream>>>(needed.ptr,mapped_mailbox,n);
+            check(cudaPeekAtLastError(),"cold request");
+            check(cudaEventRecord(cold.done,cold.stream),"cold done");
         }
         c.fork();
         for (int i=c.n-1; i>=0; --i) {
@@ -215,7 +262,7 @@ struct ExpertDispatcher::Impl {
         c.join();
         if (mapped) {
             check(cudaStreamWaitEvent(root,cold.done,0),"cold join");
-            import_cold<<<n*k,256,0,root>>>(ids,map.ptr,experts,mapped,slots.ptr,w);
+            import_cold<<<n*k,256,0,root>>>(needed.ptr,ids,map.ptr,experts,mapped,slots.ptr,w);
             check(cudaPeekAtLastError(),"EP cold slots");
         }
         uniep::combine_fixed_slot(slots.ptr,weights,ids,n,k,w,output,root);

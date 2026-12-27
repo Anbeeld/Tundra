@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "shuntmod/experts/tiered_expert_store.hpp"
+#include "shuntmod/experts/device_guard.hpp"
 #include "shuntmod/core/execution_config.hpp"
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -52,6 +53,7 @@ struct Pinned {
 } // namespace
 
 struct TieredExpertStore::Impl {
+    int device = -1;
     int layers, experts;
     ExpertProfile profile;
     std::vector<ExpertSource> sources;
@@ -74,6 +76,7 @@ struct TieredExpertStore::Impl {
     }
     Impl(const core::ExecutionConfig& cfg, int nl, int ne, std::vector<ExpertSource> src, std::size_t reserve)
         : layers(nl), experts(ne), profile(nl, ne, cfg.expert_profile_path), sources(std::move(src)) {
+        check(cudaGetDevice(&device));
         const auto n = sources.size();
         if (n != std::size_t(nl) * ne) throw std::invalid_argument("missing expert sources");
         std::size_t stride = 0;
@@ -152,7 +155,10 @@ struct TieredExpertStore::Impl {
 TieredExpertStore::TieredExpertStore(const core::ExecutionConfig& cfg, int layers, int experts,
                                      std::vector<ExpertSource> sources, std::size_t reserve)
     : p_(std::make_unique<Impl>(cfg, layers, experts, std::move(sources), reserve)) {}
-TieredExpertStore::~TieredExpertStore() = default;
+TieredExpertStore::~TieredExpertStore() {
+    detail::DeviceGuard guard(p_->device);
+    p_.reset();
+}
 void TieredExpertStore::prefetch_async(int layer, const int* ids, std::size_t count,
                                        cudaStream_t stream, cudaEvent_t ready) {
     p_->cache->prefetch_async(layer, ids, count, stream, ready,

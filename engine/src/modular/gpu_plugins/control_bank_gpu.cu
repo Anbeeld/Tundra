@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "shuntmod/gpu_plugins/control_bank_gpu.hpp"
+#include "shuntmod/experts/device_guard.hpp"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <algorithm>
@@ -23,26 +24,28 @@ __global__ void steer(T* dst, const float* direction, int width, int rows, size_
 // one CTA per full residual row and round only the final result to T.
 template<class T>
 __global__ void project_and_add(T* dst, const float* slab, int width, int rank, size_t stride) {
-    __shared__ float dots[64], partial[8];
+    __shared__ float dots[64], partial[16];
     T* row = dst + blockIdx.x * stride;
     int tid = threadIdx.x;
     const float* scales = slab + width;
     const float* basis = scales + rank;
     for (int b = 0; b < rank; ++b) {
         float sum = 0;
-        for (int j = tid; j < width; j += 256)
+        for (int j = tid; j < width; j += blockDim.x)
             sum = fmaf(float(row[j]), basis[b * width + j], sum);
-        for (int d = 16; d; d >>= 1) sum += __shfl_down_sync(0xffffffff, sum, d);
+        // Match the residual path's two-level warp tree. A serial fold of
+        // the warp sums can cross a BF16 rounding boundary before RMSNorm.
+        for (int d = 16; d; d >>= 1) sum += __shfl_xor_sync(0xffffffff, sum, d);
         if (tid % 32 == 0) partial[tid / 32] = sum;
         __syncthreads();
-        if (!tid) {
-            float dot = 0;
-            for (int j = 0; j < 8; ++j) dot += partial[j];
-            dots[b] = dot * scales[b];
+        if (tid < 32) {
+            float dot = tid < 16 ? partial[tid] : 0.f;
+            for (int d = 16; d; d >>= 1) dot += __shfl_xor_sync(0xffffffff, dot, d);
+            if (!tid) dots[b] = dot * scales[b];
         }
         __syncthreads();
     }
-    for (int j = tid; j < width; j += 256) {
+    for (int j = tid; j < width; j += blockDim.x) {
         float x = float(row[j]);
         for (int b = 0; b < rank; ++b) x = fmaf(-dots[b], basis[b * width + j], x);
         row[j] = T(x + slab[j]);
@@ -57,7 +60,7 @@ plugins::ControlBank compose(const std::vector<core::ControlVecSpec>& specs, int
         if (!status) throw std::invalid_argument(status.message);
         plugins::ControlVector cv;
         std::string error;
-        if (!plugins::load_control_vector(spec.path, manifest, cv, &error) ||
+        if (!plugins::load_control_vector_range(spec.path, manifest, spec.layer_begin, spec.layer_end, cv, &error) ||
             !bank.add(std::move(cv), spec.scale, spec.layer_begin, spec.layer_end, &error))
             throw std::invalid_argument(error);
     }
@@ -86,8 +89,10 @@ void append_basis(std::vector<float>& data, const plugins::ControlBank& bank, in
         for (int j = 0; j < dim; ++j) norm += x[j] * x[j];
         if (!std::isfinite(norm) || !(norm > original * 1e-12))
             throw std::invalid_argument("cvec: zero or dependent ablation direction");
-        double inv = 1 / std::sqrt(norm);
-        for (int j = 0; j < dim; ++j) data.push_back(float(x[j] *= inv));
+        norm = std::sqrt(norm);
+        const double inv = 1 / norm;
+        for (int j = 0; j < dim; ++j)
+            data.push_back(float(x[j] = rank == 1 ? x[j] * inv : x[j] / norm));
     }
 }
 } // namespace
@@ -121,6 +126,7 @@ ControlBankGPU::ControlBankGPU(const plugins::ControlBank& bank, int offset, int
 void ControlBankGPU::upload(const std::vector<float>& data) {
     if (data.empty()) return;
     size_t bytes = data.size() * sizeof(float);
+    if (auto e = cudaGetDevice(&device_)) throw std::runtime_error(cudaGetErrorString(e));
     if (auto e = cudaMalloc(&slab_, bytes)) throw std::runtime_error(cudaGetErrorString(e));
     if (auto e = cudaMemcpy(slab_, data.data(), bytes, cudaMemcpyHostToDevice)) {
         cudaFree(slab_);
@@ -128,7 +134,10 @@ void ControlBankGPU::upload(const std::vector<float>& data) {
     }
 }
 
-ControlBankGPU::~ControlBankGPU() { if (slab_) cudaFree(slab_); }
+ControlBankGPU::~ControlBankGPU() {
+    experts::detail::DeviceGuard guard(device_);
+    if (slab_) cudaFree(slab_);
+}
 bool ControlBankGPU::covers(int layer) const noexcept {
     return layer >= 0 && size_t(layer) < slots_.size() && slots_[layer].rank >= 0;
 }
@@ -154,7 +163,7 @@ cudaError_t ControlBankGPU::apply(int layer, void* hidden, HiddenType type, int 
     auto slot = slots_[layer];
     const float* d = slab_ + slot.offset;
     auto launch = [&](auto* x) {
-        if (slot.rank) project_and_add<<<rows, 256, 0, s>>>(x, d, width_, slot.rank, stride);
+        if (slot.rank) project_and_add<<<rows, 512, 0, s>>>(x, d, width_, slot.rank, stride);
         else steer<<<grid, 256, 0, s>>>(x, d, width_, rows, stride);
     };
     switch (type) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "shuntmod/gpu_plugins/expert_predictor_gpu.hpp"
 #include "shuntmod/experts/tiered_expert_store.hpp"
+#include "shuntmod/experts/device_guard.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -79,17 +80,20 @@ __global__ void best_experts(float* scores, int n, int k, int* ids) {
 }
 
 struct Job {
+    int device = -1;
     void* snapshot = nullptr;
     int* ids = nullptr;
     int layer = -1;
     cudaEvent_t copied = nullptr, predicted = nullptr;
     void allocate(const PredictorShape& shape) {
+        check(cudaGetDevice(&device));
         check(cudaMalloc(&snapshot, size_t(shape.hidden) * sizeof(float)));
         check(cudaMallocHost(&ids, size_t(shape.top_k) * sizeof(int)));
         check(cudaEventCreateWithFlags(&copied, cudaEventDisableTiming));
         check(cudaEventCreateWithFlags(&predicted, cudaEventDisableTiming | cudaEventBlockingSync));
     }
     ~Job() {
+        experts::detail::DeviceGuard guard(device);
         if (copied) cudaEventDestroy(copied);
         if (predicted) cudaEventDestroy(predicted);
         if (snapshot) cudaFree(snapshot);
@@ -104,9 +108,9 @@ struct ExpertPredictorGPU::Impl {
     std::vector<Head> heads;
     std::vector<void*> weights;
     Activation activation = Activation::Silu;
-    cudaStream_t stream = nullptr;
+    cudaStream_t predict_stream = nullptr, dma_stream = nullptr;
     cudaEvent_t ready = nullptr;
-    int device = 0;
+    int device = -1;
     float *hidden = nullptr, *scores = nullptr;
     int* top = nullptr;
     Job jobs[2];
@@ -119,15 +123,18 @@ struct ExpertPredictorGPU::Impl {
 
     explicit Impl(experts::TieredExpertStore& s) : store(s) {}
     ~Impl() {
+        experts::detail::DeviceGuard device_guard(device);
         {
             std::lock_guard guard(lock);
             stopping = true;
         }
         changed.notify_one();
         if (worker.joinable()) worker.join();
-        if (stream) cudaStreamSynchronize(stream);
+        if (predict_stream) cudaStreamSynchronize(predict_stream);
+        if (dma_stream) cudaStreamSynchronize(dma_stream);
         if (ready) cudaEventDestroy(ready);
-        if (stream) cudaStreamDestroy(stream);
+        if (predict_stream) cudaStreamDestroy(predict_stream);
+        if (dma_stream) cudaStreamDestroy(dma_stream);
         for (auto ptr : weights) cudaFree(ptr);
         if (hidden) cudaFree(hidden);
         if (scores) cudaFree(scores);
@@ -149,7 +156,7 @@ struct ExpertPredictorGPU::Impl {
             throw std::invalid_argument("expert predictor: truncated " + name);
         weights.push_back(nullptr);
         check(cudaMalloc(&weights.back(), bytes));
-        check(cudaMemcpyAsync(weights.back(), f.tensor_data(*t), bytes, cudaMemcpyHostToDevice, stream));
+        check(cudaMemcpyAsync(weights.back(), f.tensor_data(*t), bytes, cudaMemcpyHostToDevice, predict_stream));
         return {static_cast<const uint8_t*>(weights.back()), int(t->type)};
     }
 
@@ -168,7 +175,8 @@ struct ExpertPredictorGPU::Impl {
             else if (m->s != "silu") throw std::invalid_argument("expert predictor: unknown activation");
         }
         check(cudaGetDevice(&device));
-        check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+        check(cudaStreamCreateWithFlags(&predict_stream, cudaStreamNonBlocking));
+        check(cudaStreamCreateWithFlags(&dma_stream, cudaStreamNonBlocking));
         check(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming));
         heads.resize(shape.layers);
         int max_rank = 0;
@@ -195,7 +203,7 @@ struct ExpertPredictorGPU::Impl {
         check(cudaMalloc(&scores, shape.experts * sizeof(float)));
         check(cudaMalloc(&top, shape.top_k * sizeof(int)));
         for (auto& job : jobs) job.allocate(shape);
-        check(cudaStreamSynchronize(stream));
+        check(cudaStreamSynchronize(predict_stream));
         worker = std::thread([this] { consume(); });
     }
 
@@ -216,7 +224,7 @@ struct ExpertPredictorGPU::Impl {
                 // priority miss evict a hit from this same top-K batch.
                 int count = 0;
                 while (count < shape.top_k && job.ids[count] >= 0) ++count;
-                store.prefetch_async(job.layer, job.ids, count, stream, ready);
+                store.prefetch_async(job.layer, job.ids, count, dma_stream, ready);
                 guard.lock();
                 ++completed;
                 guard.unlock();
@@ -233,7 +241,13 @@ struct ExpertPredictorGPU::Impl {
 ExpertPredictorGPU::ExpertPredictorGPU(const std::string& path, PredictorShape shape,
                                        experts::TieredExpertStore& store) : p_(std::make_unique<Impl>(store)) {
     strata::GgufFile f(path);
-    p_->init(f, std::move(shape));
+    try {
+        p_->init(f, std::move(shape));
+    } catch (...) {
+        // The local GGUF mapping unwinds before the partially built Impl.
+        if (p_->predict_stream) cudaStreamSynchronize(p_->predict_stream);
+        throw;
+    }
 }
 ExpertPredictorGPU::~ExpertPredictorGPU() = default;
 
@@ -277,7 +291,7 @@ bool ExpertPredictorGPU::predict(int layer, const void* x, HiddenType type, cuda
     auto& job = p.jobs[p.submitted % 2];
     job.layer = target;
     int format = type == HiddenType::FP32 ? 0 : type == HiddenType::FP16 ? 1 : 30;
-    auto s = p.stream;
+    auto s = p.predict_stream;
     check(cudaMemcpyAsync(job.snapshot, x, size_t(g.hidden) * (format ? 2 : 4),
                           cudaMemcpyDeviceToDevice, compute));
     check(cudaEventRecord(job.copied, compute));

@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: MIT
 #include "strata/tp/split_kv.hpp"
 #include <cuda_runtime.h>
+#include <algorithm>
 #include <climits>
 #include <cmath>
 
 namespace strata::tp {
 namespace {
 constexpr int threads = 128;
+__global__ void post_softmax(float* dst, const float* values, const float* stats,
+                             size_t v, size_t m) {
+    for (size_t i=size_t(blockIdx.x)*blockDim.x+threadIdx.x; i<v+m; i+=size_t(gridDim.x)*blockDim.x)
+        dst[i]=i<v ? values[i] : stats[i-v];
+}
 __global__ void gather(const uint4* lat, const uint4* pe, int nl, int nr, int capacity,
                        const int* positions, int rows, const int* prefix, int count,
                        uint4* local_lat, uint4* local_pe, int* slots) {
@@ -190,9 +196,26 @@ cudaError_t exchange_softmax(const float* values, const float* stats, int source
         const int d=source^hop;
         if (!inbox[d]) return cudaErrorInvalidValue;
         float* dst=inbox[d]+source*(v+2*n);
-        auto err=cudaMemcpyAsync(dst,values+d*v,v*sizeof(float),cudaMemcpyDefault,stream);
+        cudaPointerAttributes attr{};
+        auto err=cudaPointerGetAttributes(&attr,dst);
         if (err!=cudaSuccess) return err;
-        err=cudaMemcpyAsync(dst+v,stats+d*2*n,2*n*sizeof(float),cudaMemcpyDefault,stream);
+        if (attr.devicePointer) {
+            const int blocks=int(std::min<size_t>(65535,1+(v+2*n-1)/threads));
+            post_softmax<<<blocks,threads,0,stream>>>(static_cast<float*>(attr.devicePointer),
+                                                      values+d*v,stats+d*2*n,v,2*n);
+            err=cudaPeekAtLastError();
+        } else {
+            // With peer access disabled the runtime stages peer DMA via
+            // host memory. Do not invalidate an active capture on this path.
+            cudaStreamCaptureStatus capture{};
+            if ((err=cudaStreamIsCapturing(stream,&capture))!=cudaSuccess) return err;
+            if (capture!=cudaStreamCaptureStatusNone) return cudaErrorStreamCaptureUnsupported;
+            int device;
+            if ((err=cudaGetDevice(&device))!=cudaSuccess) return err;
+            err=cudaMemcpyPeerAsync(dst,attr.device,values+d*v,device,v*sizeof(float),stream);
+            if (err!=cudaSuccess) return err;
+            err=cudaMemcpyPeerAsync(dst+v,attr.device,stats+d*2*n,device,2*n*sizeof(float),stream);
+        }
         if (err!=cudaSuccess) return err;
     }
     return cudaSuccess;

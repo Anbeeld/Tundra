@@ -264,6 +264,12 @@ template<int R> struct Stripes {
     void* partial[R];
 };
 
+inline int allocation_device(const void* p) {
+    cudaPointerAttributes a{};
+    check(cudaPointerGetAttributes(&a,p),"TP allocation device");
+    return a.device;
+}
+
 // The root injects its packet once, divided among the other ranks.
 // Relay each stripe to one destination per DMA rather than alternating
 // writes to several BARs. The caller joins all source streams before use.
@@ -275,11 +281,14 @@ inline void broadcast_stripe(Stripes<R> dst, int rank, int vectors, cudaStream_t
     const size_t end=size_t(vectors)*rank/(R-1);
     if (end==first) return;
     const size_t bytes=(end-first)*sizeof(uint4);
-    check(cudaMemcpyPeerAsync(dst.packet[rank]+first,rank,dst.packet[0]+first,0,bytes,stream),
+    const int device=stream_device(stream);
+    check(cudaMemcpyPeerAsync(dst.packet[rank]+first,device,dst.packet[0]+first,
+                              allocation_device(dst.packet[0]),bytes,stream),
           "TP packet stripe");
     for (int hop=1;hop<R-1;++hop) {
         const int to=1+(rank-1+hop)%(R-1);
-        check(cudaMemcpyPeerAsync(dst.packet[to]+first,to,dst.packet[rank]+first,rank,bytes,stream),
+        check(cudaMemcpyPeerAsync(dst.packet[to]+first,allocation_device(dst.packet[to]),
+                                  dst.packet[rank]+first,device,bytes,stream),
               "TP packet relay");
     }
 }
@@ -292,10 +301,12 @@ inline void scatter_float_stripes(Stripes<R> dst, int rank, const float2* values
     static_assert(R==2 || R==4);
     if (rank<0 || rank>=R || !values || shard<=0) throw std::invalid_argument("TP shard geometry");
     const size_t bytes=size_t(shard)*sizeof(float2);
+    const int device=stream_device(stream);
     for (int hop=1;hop<R;++hop) {
         const int to=rank^hop;
         auto* out=static_cast<float2*>(dst.partial[to])+size_t(rank)*shard;
-        check(cudaMemcpyPeerAsync(out,to,values+size_t(to)*shard,rank,bytes,stream),"TP reduce stripe");
+        check(cudaMemcpyPeerAsync(out,allocation_device(out),values+size_t(to)*shard,device,bytes,stream),
+              "TP reduce stripe");
     }
     const auto offset=size_t(rank)*shard;
     check(cudaMemcpyAsync(static_cast<float2*>(dst.partial[rank])+offset,values+offset,bytes,
@@ -398,19 +409,19 @@ inline void butterfly_finish(Stripes<R> boxes, const float2* const* src, int sha
                               unsigned* const* errors, __half2* compact=nullptr) {
     const int blocks=(shard+255)/256;
     for (int g=0;g<R;++g) {
-        check(cudaSetDevice(g),"TP butterfly rank");
+        check(cudaSetDevice(stream_device(streams[g])),"TP butterfly rank");
         check(cudaStreamWaitEvent(streams[g],ready[g^1],0),"TP butterfly half");
         butterfly_step<R,1,Packed><<<blocks,256,0,streams[g]>>>(boxes,g,src[g],shard,out,errors[g],compact);
         check(cudaPeekAtLastError(),"TP butterfly pair");
         if constexpr (R==4) check(cudaEventRecord(paired[g],streams[g]),"TP pair ready");
     }
     if constexpr (R==4) for (int g=0;g<R;++g) {
-        check(cudaSetDevice(g),"TP butterfly gather");
+        check(cudaSetDevice(stream_device(streams[g])),"TP butterfly gather");
         check(cudaStreamWaitEvent(streams[g],paired[g^2],0),"TP butterfly quarter");
         butterfly_step<R,2,Packed><<<blocks,256,0,streams[g]>>>(boxes,g,src[g],shard,out,errors[g],compact);
         check(cudaPeekAtLastError(),"TP butterfly finish");
     }
-    check(cudaSetDevice(0),"TP butterfly primary");
+    check(cudaSetDevice(stream_device(streams[0])),"TP butterfly primary");
 }
 
 // Use an independent inbox for the last gather. Expand after the producer
@@ -501,30 +512,32 @@ inline void prefill(Dma* p, int count) {
     Restore restore;
     const int pairs = count / 2, shard = pairs / R, grid = (pairs + threads - 1) / threads;
     const size_t bytes = shard * sizeof(__half2);
+    int devices[R];
+    for (int g=0; g<R; ++g) devices[g]=stream_device(p[g].stream);
     for (int g = 0; g < R; ++g) {
-        check(cudaSetDevice(g), "pack rank");
+        check(cudaSetDevice(devices[g]), "pack rank");
         pack<<<grid, threads, 0, p[g].stream>>>(p[g], pairs);
         for (int k = 1; k < R; ++k) {
             int dst = (g + k) % R;
-            check(cudaMemcpyPeerAsync(p[dst].recv + g * shard, dst, p[g].send + dst * shard,
-                                      g, bytes, p[g].stream), "scatter");
+            check(cudaMemcpyPeerAsync(p[dst].recv + g * shard, devices[dst], p[g].send + dst * shard,
+                                      devices[g], bytes, p[g].stream), "scatter");
         }
         check(cudaEventRecord(p[g].sent, p[g].stream), "sent");
     }
     for (int g = 0; g < R; ++g) {
-        check(cudaSetDevice(g), "reduce rank");
+        check(cudaSetDevice(devices[g]), "reduce rank");
         for (int j = 0; j < R; ++j) if (j != g)
             check(cudaStreamWaitEvent(p[g].stream, p[j].sent, 0), "wait scatter");
         reduce<R><<<(shard + threads - 1) / threads, threads, 0, p[g].stream>>>(p[g], g, shard);
         for (int k = 1; k < R; ++k) {
             int dst = (g + k) % R;
-            check(cudaMemcpyPeerAsync(p[dst].out + g * shard, dst, p[g].out + g * shard,
-                                      g, bytes, p[g].stream), "gather");
+            check(cudaMemcpyPeerAsync(p[dst].out + g * shard, devices[dst], p[g].out + g * shard,
+                                      devices[g], bytes, p[g].stream), "gather");
         }
         check(cudaEventRecord(p[g].gathered, p[g].stream), "gathered");
     }
     for (int g = 0; g < R; ++g) {
-        check(cudaSetDevice(g), "unpack rank");
+        check(cudaSetDevice(devices[g]), "unpack rank");
         for (int j = 0; j < R; ++j) if (j != g)
             check(cudaStreamWaitEvent(p[g].stream, p[j].gathered, 0), "wait gather");
         unpack<<<grid, threads, 0, p[g].stream>>>(p[g], pairs);

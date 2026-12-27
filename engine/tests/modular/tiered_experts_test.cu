@@ -103,6 +103,10 @@ void tables(const fs::path& dir, bool direct) {
     reject([&] { reader.read(bytes.size() - 1, 2); });
     reject([&] { reader.rows_async(base, rows-1, width, ids, 1, dest.ptr, stream.s); });
     expect(reader.direct_reads() == (direct ? std::size(ids)+1 : 0), "direct reads not issued");
+    std::vector<std::shared_ptr<const uint8_t>> leases;
+    for (int i=0;i<12;++i) leases.push_back(reader.read(base+i,width));
+    for (int i=0;i<12;++i)
+        expect(!std::memcmp(leases[i].get(),bytes.data()+base+i,width),"staging lease overwritten");
     std::printf("PLE/Engram %s: byte-exact, direct reads=%llu\n", direct ? "direct" : "mapped",
                 static_cast<unsigned long long>(reader.direct_reads()));
 }
@@ -339,6 +343,23 @@ int main() try {
                    {Quant::IQ3_S,"format-vectors/iq3_s"}, {Quant::IQ4_XS,"format-vectors/iq4_xs"}};
     for (Case c : cases) parity(dir, c);
     gated(dir);
+    {
+        Stream dma;
+        Event ready;
+        int uploads=0;
+        auto upload=[&](int key,void* dst,cudaStream_t s) {
+            ++uploads;
+            check(cudaMemsetAsync(dst,key,256,s));
+        };
+        VramHotCache cache(1,4,256,{},2,upload);
+        int seed[]={1,2}, batch[]={3,1};
+        cache.prefetch_async(0,seed,2,dma.s,ready.e,upload);
+        uploads=0;
+        cache.prefetch_async(0,batch,2,dma.s,ready.e,upload);
+        dma.sync();
+        expect(uploads==1,"prefetch evicted a later hit");
+        std::printf("batch {3,1}: uploads=%d\n",uploads);
+    }
     stress();
     expect(read(SM_TEST_PROFILE) == prior, "profile mutated on exit");
     fs::remove_all(dir);

@@ -63,8 +63,9 @@ struct Fixture {
         auto put = [&](auto x) { f.write(reinterpret_cast<const char*>(&x), sizeof(x)); };
         auto str = [&](const std::string& v) { put(uint64_t(v.size())); f.write(v.data(), v.size()); };
         auto pad = [&] { while (f && (uint64_t(f.tellp()) % 32)) f.put(0); };
-        put(0x46554747u); put(3u); put(uint64_t(tensors.size())); put(uint64_t(arch == "expertnet" ? 6 : 1));
+        put(0x46554747u); put(3u); put(uint64_t(tensors.size())); put(uint64_t(arch == "expertnet" ? 6 : 2));
         str("general.architecture"); put(8u); str(arch);
+        if (arch != "expertnet") { str("shuntmod.cvec.mode"); put(8u); str("add"); }
         if (arch == "expertnet") {
             str("shuntmod.module_kind"); put(8u); str("expert_predictor");
             str("shuntmod.base.layer_count"); put(4u); put(3u);
@@ -116,6 +117,49 @@ void steering(HiddenType type, int offset, int width, const std::vector<core::Co
     check(bank.apply(1, buf.p, type, 3, stride, s));
     s.sync();
     REQUIRE(!std::memcmp(expected.data(), buf.p, n * sizeof(T)));
+}
+
+// Optional real-file regression: NHT, Glimmer, Hy4.1, Inkling (visit order).
+void control_file(const char* path,int points,int width,int rank,int active) {
+    plugins::ModuleManifest m;
+    REQUIRE(plugins::inspect_gguf_file(path,m).ok());
+    REQUIRE(m.cvec_mode==(rank ? "ablate" : "add"));
+    plugins::ControlVector cv;
+    std::string error;
+    REQUIRE(plugins::load_control_vector(path,m,cv,&error));
+    plugins::ControlBank bank(points,width);
+    REQUIRE(bank.add(std::move(cv),1.f,0,-1,&error));
+    ControlBankGPU gpu(std::vector<core::ControlVecSpec>{{path,1.f}},points,width);
+    Buffer<float> x(width);
+    Stream stream;
+    int seen=0;
+    double worst=0;
+    for (int l=0;l<points;++l) {
+        const auto* add=bank.additive_row(l);
+        const int n=bank.projection_count(l);
+        REQUIRE(gpu.covers(l)==bool(add || n));
+        if (!gpu.covers(l)) continue;
+        ++seen;
+        REQUIRE(n==rank && bool(add)==!rank);
+        // Every source direction, not merely their sum, must be removed.
+        for (int k=0;k<std::max(n,1);++k) {
+            if (rank) std::copy_n(bank.projection(l,k).direction,width,x.p);
+            else std::fill_n(x.p,width,0.f);
+            check(gpu.apply(l,x.p,HiddenType::FP32,1,width,stream));
+            stream.sync();
+            for (int j=0;j<width;++j) {
+                REQUIRE(std::isfinite(x[j]));
+                worst=std::max(worst,double(std::fabs(x[j]-(add ? add[j] : 0.f))));
+            }
+        }
+    }
+    std::printf("real control width=%d rank=%d active=%d max_error=%g\n",width,rank,seen,worst);
+    REQUIRE(seen==active && worst<2e-5);
+    if (rank==3) {
+        REQUIRE(!gpu.covers(0) && gpu.covers(1) && gpu.covers(41));
+        ControlBankGPU override_bank(std::vector<core::ControlVecSpec>{{path,1.f,0,0}},points,width);
+        REQUIRE(override_bank.covers(0) && !override_bank.covers(1));
+    }
 }
 
 void test_controls() {
@@ -197,6 +241,35 @@ void test_predictor() {
     cfg.expert_predictor_path = model.path;
     Fixture cv("cv", "controlvector", {{"direction.1", {32}, 0, bytes(std::vector<float>(32, 2))}});
     cfg.control_vectors.push_back({cv.path, .5f});
+    {
+        // Queue one valid upload, then reject a later incompatible head.
+        Fixture broken("broken", "expertnet", {
+            {"blk.1.weight", {32,4}, 1, bytes(linear)},
+            {"blk.2.weight", {16,8}, 1, bytes(linear)}});
+        bool rejected=false;
+        try { ExpertPredictorGPU bad(broken.path,{layers,32,experts_n,1,1},store); }
+        catch (const std::invalid_argument&) { rejected=true; }
+        REQUIRE(rejected);
+        check(cudaGetLastError());
+    }
+    int devices=0;
+    check(cudaGetDeviceCount(&devices));
+    if (devices>1) {
+        check(cudaSetDevice(1));
+        {
+            std::vector<experts::ExpertSource> remote;
+            for (int i=0;i<layers*experts_n;++i) remote.push_back({256,payload.data()+256*i});
+            experts::TieredExpertStore second(cfg,layers,experts_n,std::move(remote));
+            ExpertPredictorGPU predictor(model.path,{layers,32,experts_n,1,1},second);
+            ControlBankGPU bank(cfg.control_vectors,layers,32);
+            check(cudaSetDevice(0));
+        }
+        int restored=-1;
+        check(cudaGetDevice(&restored));
+        REQUIRE(restored==0);
+        check(cudaGetLastError());
+        std::puts("cross-device teardown: owner=1 restored=0");
+    }
     int device = 0;
     if (!host.load(plugins::requests_from(cfg, core::SpecDecKind::Off),
                    {"test", layers, 32, experts_n, 1, 128}, &device, 1, &ctx, &error))
@@ -413,8 +486,14 @@ void test_sampling() {
 }
 } // namespace
 
-int main() {
+int main(int argc,char** argv) {
     try {
+        if (argc==5) {
+            control_file(argv[1],40,2048,0,39);
+            control_file(argv[2],52,6656,1,51);
+            control_file(argv[3],42,3072,3,41);
+            control_file(argv[4],48,2304,2,22);
+        }
         test_predictor();
         test_controls();
         test_drafter_hook();

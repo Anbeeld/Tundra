@@ -8,6 +8,7 @@
 #include "strata/mgpu/placement.hpp"
 #include "../../src/comm/uniep.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -89,7 +90,7 @@ ExecutionConfig config(int tp,int ep) {
 
 void test_plans(int n) {
     constexpr int cols=1280, rows=13;
-    for (int type : {1,30,8,11,12,13,14,18,21,23}) {
+    for (int type : {1,30,2,3,6,7,8,10,11,12,13,14,18,20,21,23,39}) {
         const size_t stride=row_bytes(type,cols);
         std::vector<unsigned char> original(rows*stride);
         for (size_t i=0; i<original.size(); ++i) original[i]=static_cast<unsigned char>((i*13)^(i>>8));
@@ -224,6 +225,89 @@ void collectives(ParallelismEngine& e, RankGroup g) {
     }
 }
 
+__global__ void skew_rank() {
+    const auto start=clock64();
+    while (clock64()-start<5000000ull) __nanosleep(256);
+}
+
+void hybrid_race(ParallelismEngine& e) {
+    constexpr int size=131072, large=64*3072;
+    Buffer<float> t[4],p[4];
+    float* tp[4]{}, *ep[4]{};
+    const auto& topo=e.topology();
+    for (int r=0;r<4;++r) {
+        t[r].init(large,topo.device(r));
+        p[r].init(large,topo.device(r));
+        tp[r]=t[r].ptr;
+        ep[(r%2)*2+r/2]=p[r].ptr;
+    }
+    int corrupt=0;
+    for (int it=0;it<=20;++it) {
+        const int n=it==20 ? large : size;
+        for (int r=0;r<4;++r) {
+            t[r].put(std::vector<float>(n,float(r%2+1)*(r<2 ? 1 : 10)).data(),n);
+            p[r].put(std::vector<float>(n,float(100*(r+1))).data(),n);
+        }
+        CK(cudaSetDevice(topo.device(2)));
+        skew_rank<<<1,1,0,e.stream(2)>>>();
+        CK(cudaPeekAtLastError());
+        e.all_reduce(topo.tp_group(0),tp,n);
+        e.all_reduce(topo.tp_group(2),tp+2,n);
+        e.all_reduce(topo.ep_group(0),ep,n);
+        e.all_reduce(topo.ep_group(1),ep+2,n);
+        bool bad=false;
+        for (int r=0;r<4;++r) {
+            CK(cudaSetDevice(topo.device(r)));
+            CK(cudaStreamSynchronize(e.stream(r)));
+            for (auto v:t[r].get(n)) bad |= v!=(r<2 ? 3.f : 30.f);
+            for (auto v:p[r].get(n)) bad |= v!=(r%2 ? 600.f : 400.f);
+        }
+        if (it==20) require(!bad,"64-token prefill after scratch growth");
+        else corrupt+=bad;
+    }
+    std::printf("HYBRID_RACE_SUMMARY corrupt_iters=%d/20 large=%d\n",corrupt,large);
+    require(!corrupt,"cross-group overwrite");
+}
+
+void exchange_graph(ParallelismEngine& e) {
+    const int ranks=e.topology().size();
+    if (ranks==1) return;
+    constexpr int width=17, rows=3, v=width*rows, m=rows*2;
+    Buffer<float> box[4],values(v*ranks,0),stats(m*ranks,0);
+    float* inbox[4]{};
+    for (int r=0;r<ranks;++r) { box[r].init((v+m)*ranks,r); inbox[r]=box[r].ptr; }
+    auto s=e.stream(0);
+    Graph graph;
+    CK(cudaSetDevice(1));
+    try {
+        graph.capture(s,[&]{ CK(cudaSetDevice(1)); throw std::logic_error("rollback"); });
+        require(false,"missing capture exception");
+    } catch (const std::logic_error&) {}
+    cudaStreamCaptureStatus status;
+    CK(cudaStreamIsCapturing(s,&status));
+    require(status==cudaStreamCaptureStatusNone,"capture not rolled back");
+    for (int rep=0;rep<2;++rep) {
+        graph.capture(s,[&]{ CK(exchange_softmax(values.ptr,stats.ptr,0,ranks,width,rows*ranks,inbox,s)); });
+        std::vector<float> data(v*ranks),md(m*ranks);
+        for (int i=0;i<v*ranks;++i) data[i]=float(i+rep);
+        for (int i=0;i<m*ranks;++i) md[i]=float(-i-rep);
+        values.put(data.data(),data.size()); stats.put(md.data(),md.size());
+        graph.replay(s);
+        CK(cudaStreamSynchronize(s));
+        graph.reset();
+        int device;
+        CK(cudaGetDevice(&device));
+        require(device==1 && !graph,"graph reset/device restore");
+        for (int r=0;r<ranks;++r) {
+            auto packet=box[r].get(v+m);
+            require(std::equal(packet.begin(),packet.begin()+v,data.begin()+r*v) &&
+                    std::equal(packet.begin()+v,packet.end(),md.begin()+r*m),"graph softmax packet");
+        }
+    }
+    CK(cudaSetDevice(0));
+    std::printf("exchange_softmax graph PASS ranks=%d\n",ranks);
+}
+
 void split_kv(ParallelismEngine& e, RankGroup g) {
     constexpr int width=64, rows=3, heads=2, queries=rows*heads;
     constexpr int stride=queries*(width+2);
@@ -293,7 +377,8 @@ __global__ void expert_rows(ExpertBatch b) {
 void execute(void*,const ExpertBatch& b,cudaStream_t s) {
     expert_rows<<<b.tokens*b.top_k,128,0,s>>>(b);
 }
-void cold(void*,shuntmod::experts::TieredExpertStore*,const CpuBatch& b) noexcept {
+void cold(void* context,shuntmod::experts::TieredExpertStore*,const CpuBatch& b) noexcept {
+    ++*static_cast<std::atomic<int>*>(context);
     for (int i=0; i<b.tokens*b.top_k; ++i) if (b.ids[i]>=0)
         for (int h=0; h<b.width; ++h) b.slots[i*b.width+h]=b.input[i/b.top_k*b.width+h]*3.f;
 }
@@ -303,7 +388,8 @@ void ep(ParallelismEngine& e, RankGroup g, bool cpu) {
     CK(cudaSetDevice(root));
     auto s=e.stream(g.rank[0]);
     ExpertConfig cfg{n,k,w,expert_map(strata::comm::uniep::Placement::blocks(16,g.size)),execute};
-    if (cpu) { cfg.owners[0]={-1,0}; cfg.cpu=cold; }
+    std::atomic<int> calls{0};
+    if (cpu) { cfg.owners[0]={-1,0}; cfg.cpu=cold; cfg.context=&calls; }
     auto dispatch=e.prepare_experts(g,cfg);
     Buffer<float> x(n*w,root),weights(n*k,root),out(n*w,root);
     Buffer<int32_t> ids(n*k,root);
@@ -319,10 +405,13 @@ void ep(ParallelismEngine& e, RankGroup g, bool cpu) {
         for (int i=0; i<n*k; ++i) id[i]=i<k ? -1 : ((i/k)*3+(i%k)*5+rep)%16;
         id[k]=0;
         id[k+1]=1;
+        if (rep==2) std::replace(id.begin(),id.end(),0,1);
         x.put(in.data(),n*w);
         ids.put(id.data(),n*k);
+        const int before=calls.load();
         graph.replay(s);
         CK(cudaStreamSynchronize(s));
+        require(calls.load()==before+int(cpu && rep!=2),"wrong cold callback count");
         auto got=out.get(n*w);
         unsigned error=1;
         CK(cudaMemcpy(&error,dispatch->device_error(),sizeof(error),cudaMemcpyDeviceToHost));
@@ -495,6 +584,7 @@ int main(int argc,char** argv) try {
     {
         ParallelismEngine e(config(n,1));
         collectives(e,e.topology().tp_group());
+        exchange_graph(e);
         split_kv(e,e.topology().tp_group());
         head(e,30,argc==6 ? argv[2] : nullptr,argc==6 ? std::stoull(argv[3]) : 0);
         head(e,14,argc==6 ? argv[4] : nullptr,argc==6 ? std::stoull(argv[5]) : 0);
@@ -507,6 +597,7 @@ int main(int argc,char** argv) try {
     }
     if (n==4) {
         ParallelismEngine grid(config(2,2));
+        hybrid_race(grid);
         collectives(grid,grid.topology().tp_group(2));
         ep(grid,grid.topology().ep_group(1),true);
         ParallelismEngine overlay(config(4,4));

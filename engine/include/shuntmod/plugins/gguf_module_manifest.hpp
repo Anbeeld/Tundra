@@ -123,7 +123,8 @@ struct ModuleManifest {
 
     // Control vector: the layers that carry a "direction.<layer>" tensor, ascending.
     std::vector<std::int32_t> cvec_layers;
-    std::string cvec_mode;           // "add" (default) or "ablate"
+    std::string cvec_mode;           // normalized "add" or "ablate"
+    int cvec_begin = 0, cvec_end = -1; // inclusive defaults, not a layer count
     std::string cvec_model_hint;     // controlvector.model_hint, advisory only
 
     // Looped adapter: the recurrent core [begin, end) and the trained pass limit.
@@ -142,6 +143,10 @@ struct ModuleManifest {
     [[nodiscard]] const ManifestValue* find(std::string_view key) const noexcept;
     [[nodiscard]] const ManifestTensor* find_tensor(std::string_view tensor_name) const noexcept;
 };
+
+struct ControlVector;
+[[nodiscard]] bool load_control_vector_range(const std::string& path, const ModuleManifest& manifest,
+                                             int begin, int end, ControlVector& out, std::string* error);
 
 enum class ManifestError : std::uint8_t {
     None = 0,
