@@ -3199,7 +3199,7 @@ bool load_control_vectors(const Options& o, const strata::core::ModelGeometry& g
             for (const strata::TensorInfo& t : f.tensors()) {
                 if (t.name.rfind("direction.", 0) != 0) continue;
                 const long l = std::strtol(t.name.c_str() + 10, nullptr, 10);
-                if (l < 1 || l >= L) continue;   // layer 0 has no vector; past the model is ignored, as in llama.cpp
+                if (l < 0 || l >= L) continue;
                 if (t.type != 0 || t.elements() != (uint64_t) N) {
                     err = path + ": " + t.name + " must be " + std::to_string((long long) N) + " f32";
                     return false;
@@ -3222,8 +3222,9 @@ bool load_control_vectors(const Options& o, const strata::core::ModelGeometry& g
             return false;
         }
     }
-    const int first = o.cvec_first <= 0 ? 1 : o.cvec_first;
-    const int last = (o.cvec_last <= 0 || o.cvec_last >= L) ? (int) L - 1 : o.cvec_last;
+    // An explicit zero selects block 0. Only the unset sentinel means the default range.
+    const int first = o.cvec_first < 0 ? 1 : o.cvec_first;
+    const int last = (o.cvec_last < 0 || o.cvec_last >= L) ? (int) L - 1 : o.cvec_last;
     const int single = o.cvec_mode == 0 ? o.cvec_single : -1;
     if (single >= 0 && (single >= L || !have[(size_t) single])) {
         err = "--cvec-dir single:" + std::to_string(single) + ": the vector has no direction for that layer";
@@ -4452,8 +4453,11 @@ int main(int argc, char** argv) {
         }
     }
 #ifdef SHUNTMOD_HAVE_HY41
-    for (int i = 1; i < argc; ++i)
+    bool hy_pack = false;
+    for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--hy41-direct")) return strata::hy41_flash::run(argc, argv);
+        if (!std::strcmp(argv[i], "--pack")) hy_pack = true;
+    }
 #endif
     // Dispatch models with dedicated engines before entering the Flash-Next path.
     for (int i = 1; i + 1 < argc; ++i) {
@@ -4465,8 +4469,22 @@ int main(int argc, char** argv) {
             const strata::GgufFile meta(strata::gguf_split_paths(argv[i + 1]).front());
             family = strata::model_family(meta);
         } catch (const std::exception&) {
-            // not readable here: the normal path below reports it
+#ifdef SHUNTMOD_HAVE_HY41
+            // Maya-S has a shared Engram sidecar instead of a sibling shard.
+            // The first shard still identifies the native runner.
+            if (!hy_pack) {
+                try {
+                    const strata::GgufFile head(argv[i + 1]);
+                    family = strata::model_family(head);
+                } catch (const std::exception&) {
+                    // The normal path reports an unreadable file.
+                }
+            }
+#endif
         }
+#ifdef SHUNTMOD_HAVE_HY41
+        if (!hy_pack && family == strata::ModelFamily::Hy4Flash) return strata::hy41_flash::run(argc, argv);
+#endif
 #if defined(STRATA_HAVE_QWEN35)
         if (family == strata::ModelFamily::Qwen35Moe) return strata::qwen35::run(argc, argv);
 #endif
@@ -4862,7 +4880,8 @@ int main(int argc, char** argv) {
                 const size_t colon = item.rfind(':');
                 char* end = nullptr;
                 const float sc = colon == std::string::npos ? 0.0f : std::strtof(item.c_str() + colon + 1, &end);
-                if (colon == std::string::npos || colon == 0 || end == item.c_str() + colon + 1 || *end != '\0') {
+                if (colon == std::string::npos || colon == 0 || end == item.c_str() + colon + 1 || *end != '\0' ||
+                    !std::isfinite(sc)) {
                     std::fprintf(stderr, "--control-vector-scaled: expected FILE:SCALE, got '%s'\n", item.c_str());
                     return 2;
                 }
@@ -8441,6 +8460,14 @@ int main(int argc, char** argv) {
         }
         std::fprintf(stderr, "strata generate: profile %s: %zu ranked pairs, built for %lld slots\n",
                      o.expert_profile.c_str(), profile.size(), (long long) pslots);
+    } else if (native_pack && o.spec >= 2 && !o.no_pool && !multi_gpu) {
+        // The verifier needs a static residency table even for partial caches.
+        // Without a measured ranking distribute slots evenly across the layers.
+        profile.reserve(size_t(g.n_layers * g.n_expert));
+        for (int32_t e = 0; e < g.n_expert; ++e)
+            for (int32_t l = 0; l < g.n_layers; ++l) profile.emplace_back(l, e);
+        std::fprintf(stderr, "strata generate: no --expert-profile; using a uniform in-memory ranking (%zu pairs)\n",
+                     profile.size());
     }
     // #477: the whole ranking as loaded, the prior of --expert-profile-save's order (a layer split keeps only
     // CUDA0's pairs in `profile` below).  Empty without --expert-profile-save.

@@ -13,7 +13,7 @@
 #include <thread>
 #ifdef HY41_GPU_PLUGINS
 #include "shuntmod/experts/tiered_expert_store.hpp"
-#include "shuntmod/gpu_plugins/expert_predictor_gpu.hpp"
+#include "shuntmod/gpu_plugins/control_bank_gpu.hpp"
 #endif
 #endif
 
@@ -24,6 +24,7 @@ namespace fs = std::filesystem;
 core::ModelCapabilities Hy41Adapter::capabilities() const noexcept {
     core::ModelCapabilities result{"hy41"};
     result.supports_vision = true;
+    result.supports_hybrid_parallel = false;
     result.native_specdec = core::SpecDecKind::DFly;
     return result;
 }
@@ -49,18 +50,29 @@ struct NativeLease {
     ~NativeLease() { held.clear(); }
 };
 
+#ifdef HY41_GPU_PLUGINS
+struct DeviceScope {
+    int previous;
+    explicit DeviceScope(int device) {
+        if (cudaGetDevice(&previous) != cudaSuccess || cudaSetDevice(device) != cudaSuccess)
+            throw std::runtime_error("Hy4.1 cannot select the primary CUDA device");
+    }
+    ~DeviceScope() { cudaSetDevice(previous); }
+};
+#endif
+
 class Session final : public core::IModelSession, private native::IExpertPredictor,
                       private native::ResidualControl, private native::RouterOverride,
                       private native::SpecDrafter {
     NativeLease lease_;
     native::SessionChannel port_;
+    int context_;
     plugins::HookChain* chain_;
     experts::TieredExpertStore* store_;
     plugins::DraftNode nodes_[7]{};
     plugins::DraftTree tree_{};
     int32_t path_[7]{};
 #ifdef HY41_GPU_PLUGINS
-    std::unique_ptr<gpu_plugins::ExpertPredictorGPU> predictor_;
     std::unique_ptr<gpu_plugins::ControlBankGPU> bank_;
 #endif
     std::thread worker_;
@@ -73,11 +85,6 @@ class Session final : public core::IModelSession, private native::IExpertPredict
                 store_->prefetch_async(p.target_layer, p.expert_ids, p.count, static_cast<cudaStream_t>(tap.stream));
 #endif
         }
-#ifdef HY41_GPU_PLUGINS
-        if (predictor_ && tap.tokens > 0)
-            predictor_->predict(tap.block, tap.hidden + (tap.tokens-1)*tap.hidden_dim,
-                                gpu_plugins::HiddenType::FP32, static_cast<cudaStream_t>(tap.stream));
-#endif
     }
     bool covers(int layer) const override {
 #ifdef HY41_GPU_PLUGINS
@@ -144,17 +151,18 @@ public:
             config.specdec_kind = core::SpecDecKind::Off;
             port_.hooks.drafter = this;
         } else if (spec == core::SpecDecKind::Auto || spec == core::SpecDecKind::DFly) {
-            for (const auto& root : {dir, dir.parent_path(), dir.parent_path().parent_path()}) {
-                const auto file = root / "Hy4.1-flash-DFly2.1-Q8_0.gguf";
-                if (config.drafter_path.empty() && fs::is_regular_file(file)) config.drafter_path = file.string();
-            }
+            if (config.drafter_path.empty()) config.drafter_path = native::find_dfly(config.model_path);
             if (spec == core::SpecDecKind::Auto && config.drafter_path.empty()) {
                 const strata::GgufFile gguf(config.model_path);
                 const auto* next = gguf.get("hy_v4_flash.nextn_predict_layers");
                 config.specdec_kind = next && next->u == 1 ? core::SpecDecKind::MTP : core::SpecDecKind::Off;
             }
         }
+        // A caller-supplied hook owns its predictor. A standalone GPU
+        // predictor would prefetch into a store the native cache never reads.
+        if (chain_ && chain_->has_predictor()) config.expert_predictor_path.clear();
         native::SessionPlan plan(config, team.size());
+        context_ = plan.context;
         if (team.size() == 1) plan.args.insert(plan.args.end(), {"--hy4-device", std::to_string(team.device(0))});
         if (external) plan.args.insert(plan.args.end(), {"--draft-tokens", std::to_string(
             config.specdec_max_draft ? config.specdec_max_draft : 7)});
@@ -166,23 +174,9 @@ public:
         if (!port_.hooks.router && !config.router_plugin_spec.empty())
             throw std::invalid_argument("requested Hy4.1 router is not attached");
         if (!config.looped_adapter_path.empty()) throw std::invalid_argument("Hy4.1 is not a looped model");
-        if (!config.expert_predictor_path.empty() && !port_.hooks.predictor) {
-            if (fs::path(config.expert_predictor_path).extension() == ".bin") {
-                port_.settings["STRATA_HY4_EXPERTNET_PATH"] = config.expert_predictor_path;
-                port_.settings["STRATA_HY4_EXPERTNET_PREFETCH"] = "1";
-            } else {
-#ifdef HY41_GPU_PLUGINS
-                if (!store_) throw std::invalid_argument("Hy4.1 ExpertNet GGUF requires a tiered expert store");
-                predictor_ = std::make_unique<gpu_plugins::ExpertPredictorGPU>(
-                    config.expert_predictor_path, gpu_plugins::PredictorShape{42,3072,512,16}, *store_);
-                port_.hooks.predictor = this;
-#else
-                throw std::invalid_argument("Hy4.1 needs a GPU predictor plugin");
-#endif
-            }
-        }
         if (!config.control_vectors.empty() && !port_.hooks.control) {
 #ifdef HY41_GPU_PLUGINS
+            DeviceScope device(team.device(0));
             bank_ = std::make_unique<gpu_plugins::ControlBankGPU>(config.control_vectors, 42, 3072);
             port_.hooks.control = this;
 #else
@@ -194,16 +188,25 @@ public:
                 std::vector<char*> argv;
                 for (auto& arg : args) argv.push_back(arg.data());
                 argv.push_back(nullptr);
-                native::run_session(int(args.size()), argv.data(), port_);
-            } catch (const std::exception& e) {
-                std::fprintf(stderr, "Hy4.1 session: %s\n", e.what());
+                if (int rc = native::run_session(int(args.size()), argv.data(), port_))
+                    throw std::runtime_error("Hy4.1 native session exited with status " + std::to_string(rc));
+            } catch (...) {
+                port_.close(std::current_exception());
+                return;
             }
             port_.close();
         });
+        try {
+            port_.wait_started();
+        } catch (...) {
+            port_.close();
+            worker_.join();
+            throw;
+        }
     }
     ~Session() override { port_.close(); worker_.join(); }
     bool prefill(const int32_t* ids, std::size_t count) override {
-        return port_.submit(ids, count, native::SessionPlan::context);
+        return port_.submit(ids, count, context_);
     }
     int32_t decode_step(std::vector<int32_t>* accepted) override { return port_.take(accepted); }
     void reset_kv(std::size_t keep) override { port_.reset(keep); }

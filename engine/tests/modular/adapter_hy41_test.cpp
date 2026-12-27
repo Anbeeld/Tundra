@@ -31,9 +31,17 @@ void plans() {
         c.tp_degree = cards;
         SessionPlan p(c, cards);
         check(option(p, "--tp") == std::to_string(cards), "degree");
+        check(option(p, "--context") == std::to_string(p.context), "resolved context");
         check(option(p, "--draft-max") == "7" && option(p, "--draft") == "dfly", "auto dfly");
         check(option(p, "--conversation-cache-slots") == "2", "cache default");
     }
+    check(SessionPlan(c, 4, 262144).context == 262144, "256K context");
+    reject([&] { SessionPlan bad(c, 4, 262145); });
+    c.offload_tier = OffloadTier::NVMe;
+    check(!SessionPlan(c, 4).settings.contains("STRATA_HY41_OFFLOAD_K"), "resident NVMe Engram");
+    c.expert_predictor_path = "unconnected.gguf";
+    reject([&] { SessionPlan bad(c, 4); });
+    c.expert_predictor_path.clear();
     for (auto name : {"Maya-S", "Maya-XS-8GB", "AngelSlim/Q3_K"}) {
         auto s = tp_defaults(4, name, false);
         check(s.at("STRATA_HY41_DFLY_LOCAL_KV") == "3", "all five draft layers local");
@@ -58,19 +66,23 @@ void plans() {
     c.vram_live_ring_slots = 8;
     c.cpu_lane_threads = 12;
     c.expert_profile_path = "immutable";
-    SessionPlan hybrid(c, 2);
-    check(option(hybrid, "--vision-shard").empty() && option(hybrid, "--conversation-cache-slots").empty() &&
-          option(hybrid, "--draft").empty(), "explicit opt outs");
-    check((std::stoi(hybrid.settings.at("STRATA_HY4_FLASH_EP_HEADS")) & 8192) &&
-          hybrid.settings.at("STRATA_HY4_FLASH_EP_LIVE_SLOTS") == "8" &&
-          hybrid.settings.at("STRATA_HY4_FLASH_EP_THREADS") == "12", "CPU lane");
-    check(hybrid.settings.at("STRATA_HY4_FLASH_EP_PROFILE") == "immutable" &&
-          hybrid.settings.at("STRATA_HY4_FLASH_SMART_SAVE_PROFILE").empty(), "immutable profile");
+    reject([&] { SessionPlan bad(c, 4); });
+    c.parallel_mode = ParallelMode::TP;
+    c.ep_degree = 1;
+    SessionPlan tp(c, 2);
+    check(option(tp, "--vision-shard").empty() && option(tp, "--conversation-cache-slots").empty() &&
+          option(tp, "--draft").empty(), "explicit opt outs");
+    check(tp.settings.at("STRATA_HY4_FLASH_EP_LIVE_SLOTS") == "8" &&
+          tp.settings.at("STRATA_HY4_FLASH_EP_THREADS") == "12", "CPU lane");
+    check(tp.settings.at("STRATA_HY4_FLASH_EP_PROFILE") == "immutable" &&
+          tp.settings.at("STRATA_HY4_FLASH_SMART_SAVE_PROFILE").empty(), "immutable profile");
     c.parallel_mode = ParallelMode::EP;
     c.tp_degree = 1;
+    c.ep_degree = 2;
     c.offload_tier = OffloadTier::NVMe;
     SessionPlan ep(c, 2);
-    check(option(ep, "--tp") == "1" && ep.settings.at("STRATA_HY4_FLASH_EP") == "2" &&
+    check(option(ep, "--tp") == "1" && ep.settings.at("STRATA_TP") == "1" &&
+          ep.settings.at("STRATA_HY4_FLASH_EP") == "2" &&
           option(ep, "--engram-mode") == "nvme", "EP NVMe");
     c.nvme_direct_io = false;
     check(option(SessionPlan(c, 2), "--engram-mode") == "ram", "mmap fallback");
@@ -83,6 +95,12 @@ void plans() {
 }
 
 void channel() {
+    SessionChannel failed;
+    failed.close(std::make_exception_ptr(std::runtime_error("startup error")));
+    bool rethrown = false;
+    try { failed.wait_started(); }
+    catch (const std::runtime_error& e) { rethrown = std::string_view(e.what()) == "startup error"; }
+    check(rethrown, "startup error lost");
     SessionChannel port;
     std::vector<int32_t> got;
     std::thread native([&] {
@@ -93,6 +111,7 @@ void channel() {
             port.token(17);
         }
     });
+    port.wait_started();
     const int32_t a[]{3, 4, 5}, b[]{42}, invalid[]{120832};
     std::vector<int32_t> accepted{99};
     const bool first = !port.submit(invalid, 1, 64) && !port.submit(a, 3, 3) && port.submit(a, 3, 64) &&
@@ -109,7 +128,7 @@ void channel() {
 int main(int argc, char** argv) try {
     shuntmod::adapters::Hy41Adapter adapter;
     auto caps = adapter.capabilities();
-    check(caps.family_id == "hy41" && caps.supports_tp && caps.supports_ep && caps.supports_hybrid_parallel &&
+    check(caps.family_id == "hy41" && caps.supports_tp && caps.supports_ep && !caps.supports_hybrid_parallel &&
           caps.supports_vision && caps.supports_prompt_cache && caps.supports_tools && caps.supports_thinking &&
           caps.native_specdec == SpecDecKind::DFly, "capabilities");
     auto* registered = AdapterRegistry::instance().find_by_family("hy41");
@@ -134,6 +153,10 @@ int main(int argc, char** argv) try {
         std::vector<int32_t> accepted;
         const int32_t token = session->decode_step(&accepted);
         check(token >= 0 && accepted == std::vector<int32_t>{token}, "live decode");
+        for (int i = 1; i < 24; ++i) {
+            const auto next = session->decode_step(&accepted);
+            check(next >= 0 && accepted == std::vector<int32_t>{next}, "live DFly decode");
+        }
         session->reset_kv(4);
         check(session->prefill(prompt + 4, 4) && session->decode_step() == token, "live prefix restore");
     }

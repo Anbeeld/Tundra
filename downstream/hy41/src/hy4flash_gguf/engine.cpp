@@ -2,6 +2,7 @@
 #include "profile.hpp"
 #include "strata/tp/config.hpp"
 #include "cvec_load.hpp"
+#include "cli_launch.hpp"
 #include "strata/hy41/engine.hpp"
 
 #include "strata/artifact/gguf_reader.hpp"
@@ -591,6 +592,9 @@ int run(int argc, char** argv) {
     std::set_terminate(on_terminate);   // exceptions that leave a worker thread end here too
     try {
         return run_impl(argc, argv);
+    } catch (const std::invalid_argument& e) {
+        std::fprintf(stderr, "hy4_flash: %s\n", e.what());
+        return 2;
     } catch (const std::exception& e) {
         fail_with(e.what());
     }
@@ -628,8 +632,21 @@ struct LaunchSettings {
 
 int run_impl(int argc, char** argv, SessionPort* port) {
     LaunchSettings settings;
-    const bool explicit_tp = has_flag(argc, argv, "--tp");
-    if (port) for (const auto& [key, value] : port->settings) settings.set(key, value);
+    std::optional<CliLaunch> cli;
+    if (!port) {
+        cli.emplace(argc, argv);
+        argc = int(cli->args.size());
+        argv = cli->argv.data();
+    }
+    for (const auto& [key, value] : port ? port->settings : cli->settings) {
+        // Preserve native tuning overrides, but not settings explicitly
+        // selected by a unified request or a read-only profile.
+        const bool selected = port || key == "STRATA_TP" || key == "STRATA_HY4_FLASH_EP" ||
+            key == "STRATA_HY4_FLASH_NO_REUSE" || key.ends_with("_PROFILE") ||
+            (key == "STRATA_HY4_FLASH_SUFFIX" && value == "0");
+        const auto* override_value = selected ? nullptr : launch_env(key.c_str() + 7);
+        settings.set(key, override_value ? override_value : value);
+    }
     strata::tp::configure(argc, argv);
     // Values 0, 1 and 2 already select EP projection modes.
     if (const auto* ranks = std::getenv("STRATA_HY4_FLASH_TP"); ranks && std::strcmp(ranks, "4") == 0)
@@ -644,14 +661,7 @@ int run_impl(int argc, char** argv, SessionPort* port) {
         std::fprintf(stderr, "hy4_flash: no --model / --native; this path is only reached with one\n");
         return 2;
     }
-    if (!port && has_flag(argc, argv, "--hy41-direct") && (explicit_tp || strata::tp::enabled())) {
-        const auto values = tp_defaults(strata::tp::world_size(), path, has_flag(argc, argv, "--vision-shard"));
-        for (const auto& [key, value] : values) {
-            if (std::getenv(key.c_str())) continue;
-            const auto* alias = std::getenv(("SHUNTMOD_" + key.substr(7)).c_str());
-            settings.set(key, alias ? alias : value);
-        }
-    }
+    for (const auto& [key, value] : engram_files(path)) settings.set(key, value);
 
     // --hy4-device N / STRATA_HY4_FLASH_DEVICE: run on that CUDA device (the guard makes it current for the whole call and puts the old one back).
     // Not given: no cudaSetDevice at all, the engine runs on the process default exactly as before. --hy4-peer-device N /
@@ -758,6 +768,7 @@ int run_impl(int argc, char** argv, SessionPort* port) {
             // 0: take the file's own context_length until the engine has a budget to size a limit from.
             const std::string err = read_geometry(meta, g, 0, model.find("per_layer_token_embd.weight"));
             if (!err.empty()) {
+                if (port) throw std::runtime_error(err);
                 print_status(path, guard, {});
                 std::fprintf(stderr, "\nhy4_flash: %s: %s\n", path, err.c_str());
                 return 2;
@@ -773,12 +784,14 @@ int run_impl(int argc, char** argv, SessionPort* port) {
             shape = describe(g);
         }
     } catch (const std::exception& e) {
+        if (port) throw;
         std::fprintf(stderr, "hy4_flash: %s: %s\n", path, e.what());
         return 2;
     }
 
     print_status(path, guard, shape);
     if (!guard.empty()) {
+        if (port) throw std::runtime_error(guard);
         std::fprintf(stderr, "\nhy4_flash: %s: %s\n", path, guard.c_str());
         return 2;
     }
@@ -786,17 +799,20 @@ int run_impl(int argc, char** argv, SessionPort* port) {
     std::vector<uint16_t> engram_scales;
     if (scale_file) {
         if (!direct || g.engram_table_type != 43) {
+            if (port) throw std::invalid_argument("--hy41-scales requires FP8 Engram");
             std::fprintf(stderr, "hy4_flash: --hy41-scales needs --hy41-direct and FP8 Engram\n");
             return 2;
         }
         std::ifstream in(scale_file, std::ios::binary | std::ios::ate);
         if (!in || in.tellg() != std::streamoff(g.engram_total_rows * sizeof(uint16_t))) {
+            if (port) throw std::runtime_error(std::string(scale_file) + ": expected one BF16 scale per Engram row");
             std::fprintf(stderr, "hy4_flash: expected one BF16 scale for every Engram row\n");
             return 2;
         }
         engram_scales.resize(g.engram_total_rows);
         in.seekg(0);
         if (!in.read(reinterpret_cast<char*>(engram_scales.data()), engram_scales.size() * sizeof(uint16_t))) {
+            if (port) throw std::runtime_error(std::string(scale_file) + ": short read on Engram scales");
             std::fprintf(stderr, "hy4_flash: short read on Engram scales\n");
             return 2;
         }
@@ -930,6 +946,7 @@ int run_impl(int argc, char** argv, SessionPort* port) {
     }
     if (const char* e = std::getenv("HY4_FLASH_DIRECT_CONTEXT")) reserve = std::max(reserve, std::atoi(e));
     if (direct && reserve > g.max_context) {
+        if (port) throw std::invalid_argument("context exceeds GGUF context_length " + std::to_string(g.max_context));
         std::fprintf(stderr, "hy4_flash: context exceeds GGUF context_length %d\n", g.max_context);
         return 2;
     }
@@ -943,6 +960,7 @@ int run_impl(int argc, char** argv, SessionPort* port) {
         ? kv_cache_init(cache, n_blocks, g.kv_lora_rank, g.rope_dim, reserve, kKvF32, err)
         : kv_cache_init(cache, g, reserve, prefill_chunk, err);
     if (!kv_ok) {
+        if (port) throw std::runtime_error(err);
         std::fprintf(stderr, "\nhy4_flash: %s\n", err.c_str());
         return 2;
     }
@@ -977,11 +995,18 @@ int run_impl(int argc, char** argv, SessionPort* port) {
     // of what it buys. The first step fills it; every step after reads it.
     // Allocate once, before any graph can capture these addresses. Declare
     // the allocation before dense so all graphs are destroyed first.
-    struct Projection {
+    struct Projection : ResidualControl {
         float* data = nullptr;
-        Cvec views[CvecFile::layers]{};
+        std::array<std::vector<Cvec>, CvecFile::layers> extra;
+        std::array<Cvec, CvecFile::layers> views{};
+        bool covers(int layer) const override { return !extra[layer].empty(); }
+        void apply(int layer, float* state, int rows, void* stream) override {
+            for (auto cv : extra[layer]) tp::project_cvec(state, rows, CvecFile::width, cv, stream);
+        }
         ~Projection() { if (data) cudaFree(data); }
     } projection;
+    Hooks hooks = port ? port->hooks : Hooks{};
+    if (port) fo.hooks = &hooks;
     DenseResidency dense;
     auto setting = [&](const char* flag, const char* env) -> const char* {
         if (!has_flag(argc, argv, flag)) return std::getenv(env);
@@ -991,26 +1016,51 @@ int run_impl(int argc, char** argv, SessionPort* port) {
         return v;
     };
     try {
-        const char* file = setting("--cvec", "STRATA_HY4_CVEC");
-        CvecFile cv(file, setting("--cvec-scale", "STRATA_HY4_CVEC_SCALE"),
-                    setting("--cvec-layers", "STRATA_HY4_CVEC_LAYERS"));
-        if (file && *file && cv.scale != 0) {
+        std::vector<CvecFile> files;
+        if (cli && !cli->vectors.empty()) {
+            for (const auto& v : cli->vectors) {
+                const auto range = std::to_string(v.layer_begin) + ":" +
+                    std::to_string(v.layer_end < 0 ? CvecFile::layers - 1 : v.layer_end);
+                auto& file = files.emplace_back(v.path.c_str(), nullptr,
+                    v.layer_begin != 0 || v.layer_end != -1 ? range.c_str() : nullptr);
+                file.scale = v.scale;
+            }
+        } else if (!port) {
+            if (const auto* file = setting("--cvec", "STRATA_HY4_CVEC"); file && *file)
+                files.emplace_back(file, setting("--cvec-scale", "STRATA_HY4_CVEC_SCALE"),
+                                   setting("--cvec-layers", "STRATA_HY4_CVEC_LAYERS"));
+        }
+        std::erase_if(files, [](const auto& cv) { return cv.scale == 0; });
+        if (!files.empty()) {
             if (g.hidden_dim != CvecFile::width || g.hc_mult != 4 || n_blocks != CvecFile::layers)
                 throw std::invalid_argument("cvec: expected 42 blocks of 4 x 3072");
             std::vector<float> data;
-            for (auto& row : cv.rows) data.insert(data.end(), row.begin(), row.end());
+            for (const auto& cv : files)
+                for (const auto& row : cv.rows) data.insert(data.end(), row.begin(), row.end());
             size_t bytes = data.size() * sizeof(float);
             if (cudaMalloc((void**)&projection.data, bytes) != cudaSuccess ||
                 cudaMemcpy(projection.data, data.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess)
                 throw std::runtime_error("cvec: GPU upload failed");
             size_t off = 0;
-            for (int i = 0; i < n_blocks; ++i) {
-                const size_t n = cv.rows[i].size();
-                if (n) projection.views[i] = {projection.data + off, int(n / CvecFile::width), cv.scale};
-                off += n;
+            for (const auto& cv : files) {
+                const auto start = off;
+                for (int i = 0; i < n_blocks; ++i) {
+                    const size_t n = cv.rows[i].size();
+                    if (!n) continue;
+                    Cvec view{projection.data + off, int(n / CvecFile::width), cv.scale};
+                    // Keep the fused first projection; apply additional
+                    // independent bases in command-line order on the same stream.
+                    if (!projection.views[i].rank) projection.views[i] = view;
+                    else projection.extra[i].push_back(view);
+                    off += n;
+                }
+                std::fprintf(stderr, "HY41_CVEC vectors=%zu scale=%g\n", (off - start) / CvecFile::width, cv.scale);
             }
-            dense.cvec = projection.views;
-            std::fprintf(stderr, "HY41_CVEC vectors=%zu scale=%g\n", off / CvecFile::width, cv.scale);
+            dense.cvec = projection.views.data();
+            if (files.size() > 1) {
+                hooks.control = &projection;
+                fo.hooks = &hooks;
+            }
         }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "hy4_flash: %s\n", e.what());
@@ -1958,8 +2008,6 @@ int run_impl(int argc, char** argv, SessionPort* port) {
 
     // The CLI and server use the same DFly generation loop.
     const char* draft_kind = flag_value(argc, argv, "--draft");
-    Hooks hooks = port ? port->hooks : Hooks{};
-    if (port) fo.hooks = &hooks;
     const char* suffix_option = std::getenv("STRATA_HY4_FLASH_SUFFIX");
     SuffixDrafter suffix(suffix_option && std::atoi(suffix_option));
     if (draft_kind && std::strcmp(draft_kind, "suffix") == 0) {
@@ -2089,6 +2137,7 @@ int run_impl(int argc, char** argv, SessionPort* port) {
         if (draft_kind != nullptr && draft_max > 0) {
             std::string derr;
             if (!dfly_runtime_init(dfly_rt, g, derr) || !dfly_rt.drafter.load(draft_model, g, derr)) {
+                if (port) throw std::runtime_error("--draft dfly: " + derr);
                 std::fprintf(stderr, "\nhy4_flash: --draft dfly: %s\n", derr.c_str());
                 return 2;
             }

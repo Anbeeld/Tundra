@@ -2,23 +2,44 @@
 #pragma once
 #include "shuntmod/core/execution_config.hpp"
 #include "strata/hy41/presets.hpp"
+#include "strata/hy41/companions.hpp"
 #include <algorithm>
+#include <charconv>
 #include <stdexcept>
 
 namespace strata::hy41_flash {
 // Translate a resolved modular request once, outside the inference loop.
 struct SessionPlan {
-    static constexpr int context = 16384;
+    int context;
     std::vector<std::string> args;
     Settings settings;
-    explicit SessionPlan(const shuntmod::core::ExecutionConfig& config, int ranks) {
+    static int parse_context(std::string_view s) {
+        int n = 0;
+        const auto end = s.data() + s.size();
+        const auto r = std::from_chars(s.data(), end, n);
+        if (r.ec != std::errc{} || r.ptr != end || n < 64 || n > 262144)
+            throw std::invalid_argument("Hy4.1 context must be 64..262144");
+        return n;
+    }
+    template<class Config> static int context_of(const Config& cfg) {
+        if constexpr (requires { cfg.max_context; })
+            if (cfg.max_context) return parse_context(std::to_string(cfg.max_context));
+        if (auto* s = launch_env("MAX_CONTEXT")) return parse_context(s);
+        return 16384;
+    }
+    explicit SessionPlan(const shuntmod::core::ExecutionConfig& config, int ranks, int requested_context = 0)
+        : context(requested_context ? parse_context(std::to_string(requested_context)) : context_of(config)) {
         using namespace shuntmod::core;
         if (config.model_path.empty()) throw std::invalid_argument("Hy4.1 needs a GGUF file");
         if (ranks != 1 && ranks != 2 && ranks != 4) throw std::invalid_argument("Hy4.1 needs 1, 2 or 4 ranks");
+        if (config.parallel_mode == ParallelMode::Hybrid || (config.tp_degree > 1 && config.ep_degree > 1))
+            throw std::invalid_argument("Hy4.1 does not support --parallel hybrid; choose TP or EP");
+        if (!config.expert_predictor_path.empty())
+            throw std::invalid_argument("Hy4.1 --expert-predictor is not connected to the native expert cache");
         if (config.specdec_max_draft < 0 || config.specdec_max_draft > 7)
             throw std::invalid_argument("Hy4.1 supports at most seven draft tokens");
         const bool vision = config.defaults.vision && !config.vision_path.empty();
-        const bool ep = config.parallel_mode == ParallelMode::EP;
+        const bool ep = config.parallel_mode == ParallelMode::EP && ranks > 1;
         const int tp = ep ? 1 : ranks;
         args = {"hy41", "--serve", "--hy41-direct", "--native", config.model_path, "--context",
                 std::to_string(context), "--tp", std::to_string(tp)};
@@ -29,14 +50,10 @@ struct SessionPlan {
         settings = tp_defaults(ranks, config.model_path, vision);
         if (ep) {
             settings.erase("STRATA_HY4_FLASH_EP_SLOTS");
-            settings["STRATA_HY4_FLASH_TP"] = "0";
+            settings["STRATA_TP"] = "1";
             settings["STRATA_HY4_FLASH_EP_HEADS"] = "32";
             settings["STRATA_HY4_FLASH_EP_ROOT"] = "5";
             settings["STRATA_HY4_FLASH_EP_DMA"] = "2";
-        } else if (config.parallel_mode == ParallelMode::Hybrid && config.ep_degree > 1) {
-            // Tensor-sharded attention with complete experts on their owner ranks.
-            auto& bits = settings.at("STRATA_HY4_FLASH_EP_HEADS");
-            bits = std::to_string(std::stoi(bits) | 8192);
         }
         settings["STRATA_HY4_FLASH_EP"] = ep ? std::to_string(ranks) : "0";
         if (ranks == 1) option("--expert-vram", vision ? "9.5" : "17");
@@ -76,7 +93,7 @@ struct SessionPlan {
         const bool nvme = config.offload_tier == OffloadTier::NVMe;
         option("--engram-mode", nvme && config.nvme_direct_io ? "nvme" : "ram");
         if (nvme && !config.nvme_direct_io) settings["STRATA_HY4_FLASH_ENGRAM_PREFETCH"] = "0";
-        if (config.offload_tier != OffloadTier::VRAM) settings["STRATA_HY41_OFFLOAD_K"] = "1";
+        if (config.offload_tier == OffloadTier::RAM && ranks < 4) settings["STRATA_HY41_OFFLOAD_K"] = "1";
         const int draft = config.specdec_max_draft;
         switch (config.specdec_kind) {
         case SpecDecKind::Auto:

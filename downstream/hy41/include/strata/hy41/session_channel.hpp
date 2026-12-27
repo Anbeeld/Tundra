@@ -2,6 +2,7 @@
 #pragma once
 #include "strata/hy41/session.hpp"
 #include <condition_variable>
+#include <exception>
 #include <mutex>
 #include <optional>
 
@@ -13,11 +14,20 @@ class SessionChannel : public SessionPort {
     std::condition_variable changed_;
     std::vector<int32_t> history_, prompt_;
     std::optional<int32_t> ready_;
-    bool active_ = false, stop_ = false, closed_ = false;
+    bool started_ = false, active_ = false, stop_ = false, closed_ = false;
+    std::exception_ptr failure_;
 
 public:
+    // The native loop calls next() only after weights, KV and drafter are ready.
+    void wait_started() {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [&] { return started_ || closed_; });
+        if (failure_) std::rethrow_exception(failure_);
+        if (!started_) throw std::runtime_error("Hy4.1 worker exited before reaching the request loop");
+    }
     bool next(std::vector<int32_t>& prompt) override {
         std::unique_lock lock(mutex_);
+        started_ = true;
         active_ = false;
         changed_.notify_all();
         changed_.wait(lock, [&] { return closed_ || !prompt_.empty(); });
@@ -39,8 +49,9 @@ public:
         std::lock_guard lock(mutex_);
         return stop_;
     }
-    void close() {
+    void close(std::exception_ptr failure = {}) {
         std::lock_guard lock(mutex_);
+        if (failure) failure_ = failure;
         closed_ = stop_ = true;
         changed_.notify_all();
     }
@@ -51,6 +62,7 @@ public:
         ready_.reset();
         changed_.notify_all();
         changed_.wait(lock, [&] { return closed_ || !active_; });
+        if (failure_) std::rethrow_exception(failure_);
         history_.resize(keep);
     }
     bool submit(const int32_t* ids, std::size_t count, std::size_t context) {
@@ -65,12 +77,14 @@ public:
         changed_.notify_all();
         changed_.wait(lock, [&] { return closed_ || ready_ || (!active_ && prompt_.empty()); });
         if (!ready_) history_.resize(old);
+        if (failure_) std::rethrow_exception(failure_);
         return ready_.has_value();
     }
     int32_t take(std::vector<int32_t>* accepted) {
         if (accepted) accepted->clear();
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [&] { return closed_ || ready_ || !active_; });
+        if (failure_) std::rethrow_exception(failure_);
         if (!ready_) return -1;
         const auto id = *ready_;
         history_.push_back(id);

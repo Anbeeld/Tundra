@@ -46,6 +46,41 @@ std::string pack_source(const fs::path& path) {
     return name;
 }
 
+// Pair by the source recorded by the packer, not by a quant substring.
+// Different quantizations (and even different trunks) can share a directory.
+fs::path find_pack(const fs::path& model) {
+    const auto dir = fs::absolute(model).parent_path();
+    for (const auto& root : {dir, dir / "packs", dir.parent_path() / "packs"}) {
+        std::error_code ec;
+        std::vector<fs::path> matches;
+        for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+            const auto& p = it->path();
+            if (root == dir && !p.filename().string().starts_with("pack-")) continue;
+            std::error_code ignored;
+            if (fs::is_regular_file(p / "index.txt", ignored) && pack_source(p) == model.filename())
+                matches.push_back(p);
+        }
+        if (!matches.empty()) return *std::min_element(matches.begin(), matches.end());
+    }
+    return {};
+}
+
+fs::path pack_model(const fs::path& pack) {
+    const auto name = pack_source(pack);
+    if (name.empty()) return {};
+    const auto dir = fs::absolute(pack).parent_path();
+    for (const auto& root : {pack, dir, dir.parent_path()})
+        if (fs::is_regular_file(root / name)) return root / name;
+    if (dir.filename() == "packs") {
+        std::error_code ec;
+        for (fs::directory_iterator it(dir.parent_path(), ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code ignored;
+            if (fs::is_regular_file(it->path() / name, ignored)) return it->path() / name;
+        }
+    }
+    return {};
+}
+
 std::string model_name(const fs::path& path) {
     if (fs::is_directory(path))
         if (auto name = pack_source(path); !name.empty()) return lower(name);
@@ -174,27 +209,31 @@ std::vector<std::string> qwen4_native_args(const Qwen4Plan& p, std::vector<std::
     const fs::path model(c.model_path);
     if (fs::is_directory(model)) {
         put("--pack", c.model_path);
-        if (auto name = pack_source(model); !name.empty() && !has("--native")) {
-            for (const fs::path& dir : {model, model.parent_path(), model.parent_path().parent_path() / "UD-IQ4_XS"})
-                if (fs::is_regular_file(dir / name)) { put("--native", (dir / name).string()); break; }
-        }
+        if (!has("--native")) put("--native", pack_model(model).string());
     } else put("--native", c.model_path);
-    if (!has("--pack") && model.extension() == ".gguf") {
-        const auto stem = model.stem().string();
-        for (auto quant : {"IQ3_XXS", "IQ3_S", "UD-IQ4_XS"}) {
-            if (stem.find(quant) == std::string::npos) continue;
-            auto dir = model.parent_path();
-            auto pack = p.shape == Qwen4Shape::Lite ? dir / ("pack-" + std::string(quant))
-                                                    : dir.parent_path() / "packs" / lower(quant);
-            if (fs::is_regular_file(pack / "index.txt")) put("--pack", pack.string());
-        }
-    }
+    if (!has("--pack") && model.extension() == ".gguf") put("--pack", find_pack(model).string());
+    put("--prefill", "auto");
+    [&]<class Config>(const Config& config) {
+        if constexpr (requires { config.max_context; })
+            if (config.max_context > 0) put("--max-context", std::to_string(config.max_context));
+    }(c);
     if (has("--serve")) {
+        if (!c.defaults.vision) std::erase(a, "--vision");
+        if (!c.defaults.prompt_cache) {
+            for (auto i = a.begin(); i != a.end(); ++i)
+                if (*i == "--prompt-cache" && i + 1 != a.end()) *(i + 1) = "0";
+        }
         if (c.defaults.vision && !has("--vision")) a.emplace_back("--vision");
         put("--prompt-cache", c.defaults.prompt_cache ? "6" : "0");
     }
     if (!c.device_ids.empty()) put("--gpu", std::to_string(c.device_ids.front()));
-    put("--expert-profile", c.expert_profile_path);
+    if (!has("--expert-profile")) {
+        auto profile = c.expert_profile_path;
+        if (profile.empty() && !has("--expert-profile-save")) profile = p.shape == Qwen4Shape::Lite
+            ? sidecar(model, {"expert-profile-40x256.bin"})
+            : sidecar(model, {"expert-profile-48x512.bin"});
+        put("--expert-profile", profile);
+    }
     put("--loop-adapter", c.looped_adapter_path);
     if (c.cpu_lane_threads > 0) put("--pool-workers", std::to_string(c.cpu_lane_threads));
     put("--expert-cache", c.vram_hot_slots ? std::to_string(c.vram_hot_slots) : "auto");
@@ -203,7 +242,7 @@ std::vector<std::string> qwen4_native_args(const Qwen4Plan& p, std::vector<std::
         put("--ple-io", c.nvme_direct_io ? "direct" : "mmap");
         if (!has("--mmap-experts")) a.emplace_back("--mmap-experts");
     }
-    if (!has("--draft")) {
+    if (!has("--draft") && !has("--mtp")) {
         if (c.specdec_kind == Kind::DFlash2) {
             put("--draft", "dflash2");
             put("--draft-model", c.drafter_path);
@@ -218,10 +257,10 @@ std::vector<std::string> qwen4_native_args(const Qwen4Plan& p, std::vector<std::
             put("--lookup-max-t", "0");
             put("--suffix-draft", "0");
         }
-        // The native pack verifier requires a window >= 2 even without a draft source.
-        put("--spec", std::to_string(c.specdec_kind == Kind::Off ? 2 :
-              c.specdec_max_draft > 0 ? std::max(2, c.specdec_max_draft) : c.specdec_kind == Kind::MTP ? 2 : 8));
     }
+    // The native pack verifier needs a window even without a draft source.
+    put("--spec", std::to_string(c.specdec_kind == Kind::Off ? 2 :
+          c.specdec_max_draft > 0 ? std::max(2, c.specdec_max_draft) : c.specdec_kind == Kind::MTP ? 2 : 8));
     if (!c.control_vectors.empty()) {
         const auto& first = c.control_vectors.front();
         std::ostringstream specs;

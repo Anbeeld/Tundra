@@ -247,12 +247,19 @@ void host() {
     check(c.specdec_kind == Kind::Auto && p.config.specdec_kind == Kind::DFlash2 &&
           has("dflash2") && has("block-input") && has("--vision") && has("direct") &&
           has("a.gguf:0.5,b.gguf:1") && std::count(a.begin(),a.end(),"--prompt-cache") == 1, "auto");
+    check(has("--prefill") && has("auto"), "automatic prefill");
+    c.control_vectors = {{"steer.gguf", -0.5f, 0, 0}};
+    a = qwen4_native_args(qwen4_plan(c), {"--prefill", "512"});
+    auto range = std::find(a.begin(), a.end(), "--control-vector-layer-range");
+    check(has("steer.gguf:-0.5") && range != a.end() && a.end() - range >= 3 &&
+          range[1] == "0" && range[2] == "0", "signed steering at layer zero");
+    check(std::count(a.begin(), a.end(), "--prefill") == 1 && has("512"), "explicit prefill");
     c.specdec_kind = Kind::Off;
     c.defaults.vision = false;
     c.defaults.prompt_cache = false;
     c.nvme_direct_io = false;
-    a = qwen4_native_args(qwen4_plan(c), {"--serve"});
-    check(!has("--draft") && !has("--vision") && has("mmap") && has("0"), "disabled defaults");
+    a = qwen4_native_args(qwen4_plan(c), {"--serve", "--vision", "--prompt-cache", "9"});
+    check(!has("--draft") && !has("--vision") && has("mmap") && !has("9"), "disabled defaults");
     c.specdec_kind = Kind::MTP;
     c.drafter_path = "mtp-rt";
     a = qwen4_native_args(qwen4_plan(c), {});
