@@ -4,7 +4,7 @@
 
 **RTX 3090, 24 GB per card.** Both rates are in tokens per second.
 Prefill (PP) measures prompt processing. Decode (TG) measures generation.
-Pairs read **prose / code**. A dash means no verified measurement.
+Pairs read **prose / code**. DeepSeek 1017 is a pre-Tundra reference.
 
 | Model | Quant | GPUs | Speculation | Prefill | Decode |
 | --- | --- | ---: | --- | ---: | ---: |
@@ -12,11 +12,11 @@ Pairs read **prose / code**. A dash means no verified measurement.
 | [Qwen3.8-Flash-Next](#qwen38-flash-next) | UD-IQ4_XS | 4 | DFlash-2 | 3729 / 3841 | 128 / 165 |
 | [Hy4.1-Flash](#hy41-flash) | IQ2_S | 4 | DFly2.1 | 2151 | 188 |
 | [Muse-Glimmer-1.5-30B](#muse-glimmer-15-30b) | IQ3_XXS | 1 | DFlash-2 | 1726 | 421 |
-| [Inkling-2-Mini](#inkling-2-mini) | IQ2_S | 1 | DSpark | - | 158 / 165 |
-| [Mistral-5-Nano](#mistral-5-nano) | MXFP4 | 1 | MTP | 78 | 104 |
-| [DeepSeek-V4.1-Flash](#deepseek-v41-flash) | IQ2_XXS | - | - | - | - |
+| [Inkling-2-Mini](#inkling-2-mini) | IQ2_S | 1 | DSpark | 2075 / 2028 | 136 / 152 |
+| [Mistral-5-Nano](#mistral-5-nano) | MXFP4 | 1 | MTP | 189 / 181 | 53 / 39 |
+| [DeepSeek-V4.1-Flash 1017](#deepseek-v41-flash) | IQ1_S | 4 | DSpark + lookup | 2642 | 57 |
 
-Hy4.1 and Glimmer report code generation. Nano used a 24-token prompt.
+Hy4.1 and Glimmer report code generation.
 Prompt lengths and tasks vary by model. Select a model for the test conditions.
 
 ## Qwen4-35B-A3B
@@ -85,34 +85,44 @@ includes both runs.
 
 ## Inkling-2-Mini
 
-Use DSpark Q8_0 with either GSQ-RCO pack on one card.
-IQ2_S gave the fastest decode on both tasks.
+Tundra v0.1.0 used GSQ-RCO IQ2_S, DSpark Q8_0, FP8 KV and an 8192-token
+window. All experts fit on one card. The tasks used 90 weeks of bakery
+sales to write a report or plot the data in Python.
 
-| Quant | GPUs | Draft | Prose | Code |
-| --- | ---: | --- | ---: | ---: |
-| IQ2_S | 1 | DSpark | 157.9 | 165.2 |
-| IQ3_XXS | 1 | DSpark | 151.4 | 155.6 |
+| Task | Input | Prefill | Decode |
+| --- | ---: | ---: | ---: |
+| Report | 969 | 2074.9 | 136.3 |
+| Python | 978 | 2028.2 | 151.9 |
 
-The warm engine generated 160 tokens from 51 prose or 49 code tokens.
-Decode counts the 159 steps after the first token.
+Short prompts gave higher decode rates. With 51 / 49 input and 160 output
+tokens, IQ2_S reached 157.9 / 165.2 and IQ3_XXS reached 151.4 / 155.6.
 
 ## Mistral-5-Nano
 
-The packaged MXFP4 runner used one GPU plus RAM and 203 expert slots.
-Explicit MTP gave the fastest decode. Auto gave the fastest prefill.
+Tundra v0.1.0 used MXFP4, Q6 dense weights, MTP depth 3 and an 8704-token
+window. Each MoE layer kept 203 of 512 experts on the GPU. The rest used
+27.89 GiB of RAM. The split used eight CPU threads, 256-token chunks and
+a frozen expert profile (SHA-256 prefix `7867eaf50a52`). Both tasks used
+the hardware guide.
 
-| Mode | Input | Output | Prefill | Decode |
-| --- | ---: | ---: | ---: | ---: |
-| MTP | 24 | 400 | 77.6 | 103.7 |
-| Auto (off) | 24 | 400 | 79.7 | 96.0 |
+| Task | Input | Prefill | Decode |
+| --- | ---: | ---: | ---: |
+| Hardware advice | 1066 | 188.9 | 52.7 |
+| Python GPU selector | 1072 | 181.1 | 38.5 |
 
-MTP accepted 250 of 447 proposed tokens in this run.
+Prefill ranged from 175 to 201 across the six runs. During a heavier
+CPU build, the same 1066-token request fell to 81.5 prefill and 12.4
+decode. A separate 196-slot run fell to 56.8 and 6.9. The earlier 77.6
+prefill figure came from just 24 tokens in 309.35 ms.
 
 ## DeepSeek-V4.1-Flash
 
-The 1214 IQ2_XXS profile streams experts from NVMe and uses a separate
-Engram table. Full-model prefill and decode remain unmeasured.
-Only the Q8 matrix-vector and Engram read checks ran.
+The October 2026 test of revision 1017 predates Tundra.
+Build `v1.1.26-opt1` used the XS pack, a four-card layer
+split, 16 CPU threads, NVMe Engram and a 256K window with vision enabled.
+Three warm runs with 32,768 uncached input and 512 greedy output tokens
+gave medians of 2642.2 prefill and 57.2 decode. The 1214 IQ2_XXS profile
+remains unmeasured. Its GGUF weights were unavailable.
 
 ## Run a model
 
@@ -126,7 +136,10 @@ bin/tundra serve --config qwen4.json
 ## Test conditions
 
 These Linux measurements span Tundra development and release builds.
-Engine timings exclude loading and HTTP. The Flash-Next test used an
+Engine timings exclude loading and HTTP. Inkling IQ2_S and Nano report
+medians of three warm runs per task with 256 greedy output tokens,
+thinking off and no prefix reuse. Decode counts 255 steps after the first
+token. CPU builds ran alongside the tests. These runs and Flash-Next used an
 EPYC 7642, 512 GB DDR4, Ubuntu 22.04, CUDA 12.8, driver 610.43.02
 and a 300 W limit per GPU. See the [hardware guide](HARDWARE.md).
 
