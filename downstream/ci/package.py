@@ -199,6 +199,7 @@ def stage(build, folder, version, archs):
     for name in terminal.local_imports(ROOT / "terminal", entries):
         shutil.copy2(ROOT / "terminal/tools" / (name + ".py"), tools)
     shutil.copy2(ROOT / "terminal/strata.py", folder / "terminal")
+    shutil.copy2(ROOT / "terminal/modular_flags.py", folder / "terminal")
     (folder / "terminal/strata.py").chmod(0o644)
     shutil.copy2(ROOT / "brand/brand.json", folder / "terminal/strata_control")
     (folder / "bin").mkdir()
