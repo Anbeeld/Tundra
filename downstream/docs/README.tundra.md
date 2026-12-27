@@ -50,12 +50,11 @@ Choose a model below. Once it starts, open **http://127.0.0.1:8080/** or point y
 
 ## Models
 
-<details>
-<summary>Choose a model and launch it</summary>
+Run the download and setup once. Choose **standard** (first serve line) or **abliteration / uncensored** (second line with `--cvec`, where available).
 
-Run the download and setup once. Choose **standard** (first serve line) or **abliteration / uncensored** (second line with `--cvec`, where available). Restart without the vector to turn steering off. On Windows use `bin\tundra.cmd` in place of `bin/tundra`. [Setup and options](BUILDING.md#model-profiles).
+Restart without the vector to turn steering off. On Windows use `bin\tundra.cmd` in place of `bin/tundra`. [Setup and options](BUILDING.md#model-profiles).
 
-### <img src="../../docs/media/models/qwen.svg" width="22" alt="" align="middle"> Qwen4-35B-A3B
+<details><summary><img src="../../docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen4-35B-A3B</b></summary>
 
 [alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF](https://huggingface.co/alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF) includes DFlash-2 and the n-gram table. For UD-IQ4_XS, UD-Q4_K_M or UD-Q4_K_XL, see [Unsloth Dynamic](https://huggingface.co/alesha-pro/Qwen4-35B-A3B-Uncensored-GGUF).
 
@@ -65,8 +64,8 @@ python configs/prepare.py qwen4
 bin/tundra serve --config qwen4.json
 bin/tundra serve --config qwen4.json --cvec models/qwen4/qwen4-35b-a3b-cvec-nht.gguf:1.0 --cvec-layers 1:39
 ```
-
-### <img src="../../docs/media/models/meta.svg" width="22" alt="" align="middle"> Meta Muse-Glimmer 1.5 30B
+</details>
+<details><summary><img src="../../docs/media/models/meta.svg" width="22" alt="" align="middle"> &nbsp;<b>Meta Muse-Glimmer 1.5 30B</b></summary>
 
 [alesha-pro/Muse-Glimmer-1.5-30B-Uncensored-Strata](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-Uncensored-Strata) · [Standalone vector](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction) · [Model guide](../../engine/src/glimmer/sm86/README.md). On Linux, install `python -m pip install tokenizers torch torchvision safetensors pillow` for the SM86 chat API and images. On Windows run only the standard command. The ZIP has no SM86 Glimmer runner.
 
@@ -76,8 +75,8 @@ python configs/prepare.py glimmer
 bin/tundra serve --config glimmer.json
 bin/tundra serve --config glimmer.json --cvec models/glimmer/Muse-Glimmer-1.5-30B-refusal-direction.gguf:1.0
 ```
-
-### <img src="../../docs/media/models/qwen.svg" width="22" alt="" align="middle"> Qwen3.8-Flash-Next
+</details>
+<details><summary><img src="../../docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen3.8-Flash-Next</b></summary>
 
 [alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF](https://huggingface.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF) · [Pruned Coder](https://huggingface.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Coder-Strata-GGUF) · [Looped adapter](https://huggingface.co/alesha-pro/Looped-Qwen3.8-Flash-Next). Use the [Linux flash_next archive](https://github.com/alesha-pro/Tundra/releases/download/v0.1.0/tundra-0.1.0-flash_next-linux-x86_64-cuda12.8.tar.gz) in its own folder. Use `--looped-adapter` with the [setup below](BUILDING.md#model-profiles). On Windows [build flash_next](BUILDING.md#model-profiles).
 
@@ -87,8 +86,8 @@ python configs/prepare.py flash
 bin/tundra serve --config flash.json
 bin/tundra serve --config flash.json --cvec models/flash/Huihui-Qwen3.8-Flash-Next-refusal-direction-r.gguf:1.0 --cvec-layers 1:47
 ```
-
-### <img src="../../docs/media/models/hunyuan.svg" width="22" alt="" align="middle"> Hy4.1-Flash
+</details>
+<details><summary><img src="../../docs/media/models/hunyuan.svg" width="22" alt="" align="middle"> &nbsp;<b>Hy4.1-Flash</b></summary>
 
 [alesha-pro/Hy4.1-Flash-Uncensored](https://huggingface.co/alesha-pro/Hy4.1-Flash-Uncensored) includes Maya-S, Engram, DFly and Vision. For **2× or 4× RTX 3090**, change `launch.py 1` to `launch.py 2` or `launch.py 4` and append `--tp 2` or `--tp 4` to either start command.
 
@@ -98,8 +97,8 @@ python configs/launch.py 1 --weights models/hy41 --print-config > hy41.json
 bin/tundra serve --config hy41.json
 bin/tundra serve --config hy41.json --cvec models/hy41/refusal-directions/Hy4.1-Flash-refusal-direction.gguf:1.0
 ```
-
-### <picture><source media="(prefers-color-scheme: dark)" srcset="../../docs/media/models/thinking-machines-white.png"><img src="../../docs/media/models/thinking-machines.png" width="22" alt="" align="middle"></picture> Inkling 2 Mini
+</details>
+<details><summary><picture><source media="(prefers-color-scheme: dark)" srcset="../../docs/media/models/thinking-machines-white.png"><img src="../../docs/media/models/thinking-machines.png" width="22" alt="" align="middle"></picture> &nbsp;<b>Inkling 2 Mini</b></summary>
 
 [alesha-pro/Inkling-2-Mini-GSQ-RCO-Uncensored-GGUF](https://huggingface.co/alesha-pro/Inkling-2-Mini-GSQ-RCO-Uncensored-GGUF) pairs each quant with its own refusal bank. Use one GPU for steering. [Other builds](HARDWARE.md#inkling-2-mini-builds).
 
@@ -109,8 +108,8 @@ python configs/prepare.py inkling
 bin/tundra serve --config inkling.json
 bin/tundra serve --config inkling.json --cvec models/inkling/refusal-directions/Inkling-2-Mini-GSQ-RCO-IQ3_XXS-refusal-direction.gguf:1.0
 ```
-
-### <img src="../../docs/media/models/mistral.svg" width="22" alt="" align="middle"> Mistral 5 NemoChonk Nano
+</details>
+<details><summary><img src="../../docs/media/models/mistral.svg" width="22" alt="" align="middle"> &nbsp;<b>Mistral 5 NemoChonk Nano</b></summary>
 
 [alesha-pro/Mistral-5-Nano-95B-A7B-Uncensored-Strata](https://huggingface.co/alesha-pro/Mistral-5-Nano-95B-A7B-Uncensored-Strata) uses MXFP4, embedded Vision and MTP. Prefer GGUF? [Unsloth weights](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF) have a [separate setup](BUILDING.md#model-profiles).
 
@@ -120,8 +119,8 @@ python configs/prepare.py nano
 bin/tundra serve --config nano.json
 bin/tundra serve --config nano.json --cvec models/nano/mistral5-nano-cvec-uncensored.ncb:0.7
 ```
-
-### <img src="../../docs/media/models/deepseek.svg" width="22" alt="" align="middle"> DeepSeek-V4.1-Flash
+</details>
+<details><summary><img src="../../docs/media/models/deepseek.svg" width="22" alt="" align="middle"> &nbsp;<b>DeepSeek-V4.1-Flash</b></summary>
 
 [ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) streams experts from NVMe. Add `--tp 4` for four GPUs. The shipped DeepSeek runner rejects `--cvec`.
 
@@ -130,7 +129,6 @@ hf download ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF --include "DeepSee
 python configs/prepare.py dsv41
 bin/tundra serve --config dsv41.json --offload nvme
 ```
-
 </details>
 
 ## Hardware

@@ -46,8 +46,12 @@ def test_readme_mirror():
 
     assert LINK.sub(relative, source) == mirror
     assert len(source.splitlines()) <= 150
-    assert source.count("<details>") == source.count("</details>") == 1
-    assert len(re.findall(r"^### <(?:img|picture)", source, re.MULTILINE)) == 7
+    assert source.count("<details>") == source.count("</details>") == 7
+    rows = re.findall(r"<details>\s*<summary><(?:img|picture).*?<b>([^<]+)</b></summary>", source)
+    assert rows == [
+        "Qwen4-35B-A3B", "Meta Muse-Glimmer 1.5 30B", "Qwen3.8-Flash-Next",
+        "Hy4.1-Flash", "Inkling 2 Mini", "Mistral 5 NemoChonk Nano", "DeepSeek-V4.1-Flash",
+    ]
     assert "modular" not in source.lower() and not re.search(r"^\|", source, re.MULTILINE)
     assert source.count("bin/tundra serve --config ") >= 13
     assert "](engine/src/glimmer/sm86/README.md)" in source
