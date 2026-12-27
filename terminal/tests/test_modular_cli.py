@@ -87,10 +87,30 @@ class GrammarTests(unittest.TestCase):
         self.assertEqual(parse(["--parallel", "tp", "--tp", "2"])[0].parallel, "tp")
         self.assertEqual(parse(["--parallel", "ep", "--ep", "4"])[0].to_env()["SHUNTMOD_PARALLEL"], "ep")
 
+    def test_one_rank_is_a_valid_degree_of_a_named_mode(self):
+        # one rank is one GPU: `--parallel tp --tp 1` and `--parallel ep --ep 1` start, as the engine's parser has it
+        for words, mode in ((["--parallel", "tp", "--tp", "1"], "tp"), (["--parallel", "ep", "--ep", "1"], "ep"),
+                            (["--parallel", "tp"], "tp"), (["--parallel", "ep"], "ep")):
+            config = parse(words)[0]
+            self.assertEqual((config.parallel, config.parallel_explicit, config.tp, config.ep), (mode, True, 1, 1), words)
+            self.assertEqual(config.ranks(), 1)
+            self.assertEqual(config.to_env(legacy=False)["SHUNTMOD_PARALLEL"], mode)
+            self.assertEqual(parse(config.to_argv())[0], config)
+            self.assertEqual(parse([], config.to_env())[0], config)
+        self.assertEqual(parse([], {"SHUNTMOD_PARALLEL": "tp", "SHUNTMOD_TP": "1"})[0].parallel, "tp")
+        # a degree that was named is kept, so `--tp 1` can replace a profile's own `--tp 4`
+        named = parse(["--tp", "1"])[0]
+        self.assertTrue(named.tp_named and named.split_named())
+        self.assertEqual(named.to_env(legacy=False), {"SHUNTMOD_TP": "1"})
+        self.assertEqual(named.to_argv(), ["--tp", "1"])
+        self.assertFalse(parse([])[0].split_named())
+        self.assertEqual((parse(["--tp", "4"])[0].ranks(), parse(["--tp", "2", "--ep", "2"])[0].ranks()), (4, 4))
+
     def test_a_mode_that_contradicts_the_degrees_is_refused(self):
-        self.assertRefused(["--parallel", "tp"], "--parallel tp needs --tp 2 or --tp 4")
-        self.assertRefused(["--parallel", "ep"], "--parallel ep needs --ep 2 or --ep 4")
         self.assertRefused(["--parallel", "hybrid", "--tp", "2"], "--parallel hybrid needs both")
+        self.assertRefused(["--parallel", "hybrid"], "--parallel hybrid needs both")
+        self.assertRefused(["--parallel", "tp", "--ep", "2"], "use --parallel hybrid")
+        self.assertRefused(["--parallel", "ep", "--tp", "4"], "use --parallel hybrid")
         self.assertRefused(["--parallel", "tp", "--tp", "2", "--ep", "2"], "use --parallel hybrid")
         self.assertRefused(["--parallel", "ep", "--tp", "4", "--ep", "2"], "use --parallel hybrid")
         self.assertRefused(["--parallel", "mesh"], "--parallel: tp, ep or hybrid is expected, got 'mesh'")
@@ -127,10 +147,14 @@ class GrammarTests(unittest.TestCase):
                                   ("C:\\vec\\steer.gguf", "C:\\vec\\steer.gguf", 1.0),
                                   ("C:\\vec\\steer.gguf:0.5", "C:\\vec\\steer.gguf", 0.5),
                                   ("C:steer.gguf", "C:steer.gguf", 1.0), ("dir:2/steer.gguf", "dir:2/steer.gguf", 1.0),
-                                  ("a:0.5", "a", 0.5)):
+                                  ("a:0.5", "a", 0.5),
+                                  # a negative scale steers away from the direction: any finite number is a scale
+                                  ("vec.gguf:-0.5", "vec.gguf", -0.5), ("a:-1", "a", -1.0),
+                                  ("/m/vec.gguf:-2e-1", "/m/vec.gguf", -0.2), ("C:\\vec\\steer.gguf:-3", "C:\\vec\\steer.gguf", -3.0)):
             vec = mf.parse_cvec(text)
             self.assertEqual((vec.path, vec.scale), (path, scale), text)
-        for text, part in (("vec.gguf:-0.5", "cannot be negative"), ("a:-1", "cannot be negative"),
+        for text, part in (("vec.gguf:-inf", "must be a number"), ("vec.gguf:-nan", "must be a number"),
+                           ("vec.gguf:-1e99", "finite"),
                            ("vec.gguf:", "must be a number"), ("vec.gguf:big", "must be a number"),
                            ("vec.gguf:nan", "must be a number"), ("vec.gguf:inf", "must be a number"),
                            ("vec.gguf:0x10", "must be a number"), ("vec.gguf:1e99", "finite"),
@@ -138,10 +162,55 @@ class GrammarTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=text) as caught:
                 mf.parse_cvec(text)
             self.assertIn(part, str(caught.exception), text)
-        self.assertRefused(["--cvec", "a.gguf:-1"], "--cvec: the scale cannot be negative, got '-1'")
+        negative = parse(["--cvec", "a.gguf:-1", "--cvec", "b.gguf:-0.25"])[0]
+        self.assertEqual([vec.scale for vec in negative.cvec], [-1.0, -0.25])
+        self.assertEqual(negative.to_env(legacy=False)["SHUNTMOD_CVEC"], f"{at('a.gguf')}:-1.0;{at('b.gguf')}:-0.25")
+        self.assertEqual(parse([], negative.to_env())[0], negative)
+        self.assertEqual(parse([], {"STRATA_CVEC": "a.gguf:-2"})[0].cvec[0].scale, -2.0)
+        self.assertRefused(["--cvec", "a.gguf:nan"], "--cvec: the scale after ':' must be a number, got 'nan'")
         self.assertRefused(["--cvec"], "--cvec: a value is expected")
         self.assertRefused(["--cvec", "--plan"], "--cvec: a value is expected")
         self.assertEqual(mf.ControlVec("a.gguf", 0.8).spec(), "a.gguf:0.8")
+        self.assertEqual(mf.ControlVec("a.gguf", -0.8).spec(), "a.gguf:-0.8")
+
+    def test_the_scale_and_the_layers_of_a_control_vector(self):
+        config = parse(["--cvec", "a.gguf", "--cvec-scale", "-0.5", "--cvec-layers", "4:20", "--cvec", "b.gguf:2",
+                        "--cvec", "c.gguf", "--cvec-layers=8:-1"])[0]
+        self.assertEqual([(vec.scale, vec.layer_begin, vec.layer_end) for vec in config.cvec],
+                         [(-0.5, 4, 20), (2.0, 0, -1), (1.0, 8, -1)])
+        self.assertEqual([vec.layers() for vec in config.cvec], ["4:20", "", "8:-1"])
+        env = config.to_env(legacy=False)
+        self.assertEqual(env["SHUNTMOD_CVEC"], f"{at('a.gguf')}:-0.5;{at('b.gguf')}:2.0;{at('c.gguf')}:1.0")
+        self.assertEqual(env["SHUNTMOD_CVEC_LAYERS"], "4:20;;8:-1")          # one entry for each vector, an empty one is every layer
+        self.assertEqual(parse([], env)[0], config)                          # the ranges survive the environment
+        self.assertEqual(parse([], config.to_env())[0], config)
+        self.assertEqual(parse(config.to_argv())[0], config)
+        self.assertEqual(config.to_env()["STRATA_CVEC_LAYERS"], "4:20;;8:-1")
+        self.assertNotIn("SHUNTMOD_CVEC_LAYERS", parse(["--cvec", "a.gguf"])[0].to_env())
+        # the two-word form of the engines: --cvec-layers FIRST LAST
+        self.assertEqual(parse(["--cvec", "a.gguf", "--cvec-layers", "3", "12", "--plan"]),
+                         (parse(["--cvec", "a.gguf", "--cvec-layers", "3:12"])[0], ["--plan"]))
+        self.assertEqual(parse(["--cvec", "a.gguf:0.5", "--cvec-scale", "2"])[0].cvec[0].scale, 2.0)      # the later word wins
+        self.assertEqual(mf.parse_layers(" 0:41 "), (0, 41))
+        self.assertEqual(mf.parse_scale("-1.5"), -1.5)
+        # the command line replaces the vectors of the environment together with their layers
+        replaced = parse(["--cvec", "cli.gguf"], {"SHUNTMOD_CVEC": "env.gguf", "SHUNTMOD_CVEC_LAYERS": "1:2"})[0]
+        self.assertEqual([(vec.path, vec.layers()) for vec in replaced.cvec], [(at("cli.gguf"), "")])
+        for words, part in ((["--cvec-scale", "2"], "--cvec-scale: it follows the --cvec it belongs to"),
+                            (["--cvec-layers", "1:2"], "--cvec-layers: it follows the --cvec it belongs to"),
+                            (["--cvec", "a.gguf", "--cvec-scale", "nan"], "--cvec-scale: a finite number is expected"),
+                            (["--cvec", "a.gguf", "--cvec-scale", "inf"], "--cvec-scale: a finite number is expected"),
+                            (["--cvec", "a.gguf", "--cvec-scale", "1e99"], "--cvec-scale: a finite number is expected"),
+                            (["--cvec", "a.gguf", "--cvec-layers", "9:3"], "--cvec-layers: FIRST:LAST"),
+                            (["--cvec", "a.gguf", "--cvec-layers", "-1:3"], "--cvec-layers: FIRST:LAST"),
+                            (["--cvec", "a.gguf", "--cvec-layers", "3"], "--cvec-layers: FIRST:LAST"),
+                            (["--cvec", "a.gguf", "--cvec-layers", "a:b"], "--cvec-layers: FIRST:LAST")):
+            self.assertRefused(words, part)
+        for env, part in (({"SHUNTMOD_CVEC_LAYERS": "1:2"}, "SHUNTMOD_CVEC_LAYERS: it names layers of SHUNTMOD_CVEC, which is not set"),
+                          ({"SHUNTMOD_CVEC": "a.gguf", "SHUNTMOD_CVEC_LAYERS": "1:2;3:4"},
+                           "SHUNTMOD_CVEC_LAYERS: more layer ranges than control vectors"),
+                          ({"SHUNTMOD_CVEC": "a.gguf", "STRATA_CVEC_LAYERS": "5:1"}, "STRATA_CVEC_LAYERS: FIRST:LAST")):
+            self.assertRefused([], part, env=env)
 
     def test_illegal_values_are_named(self):
         self.assertRefused(["--offload", "disk"], "--offload: vram, ram or nvme is expected, got 'disk'")
@@ -149,8 +218,8 @@ class GrammarTests(unittest.TestCase):
         self.assertRefused(["--expert-predictor", "net.bin"], "--expert-predictor: a .gguf file is expected")
         self.assertRefused(["--looped-adapter", "loop.safetensors"], "--looped-adapter: a .gguf file is expected")
         self.assertEqual(parse(["--expert-predictor", "NET.GGUF"])[0].expert_predictor, at("NET.GGUF"))
-        for flag in ("--tp", "--ep", "--offload", "--specdec", "--expert-predictor", "--cvec", "--router-plugin",
-                     "--looped-adapter"):
+        for flag in ("--tp", "--ep", "--offload", "--specdec", "--expert-predictor", "--cvec", "--cvec-scale", "--cvec-layers",
+                     "--router-plugin", "--looped-adapter"):
             for words in ([flag], [flag + "="], [flag, "--plan"]):
                 self.assertRefused(words, f"{flag}: a value is expected")
         for bad in (":arg", "name:", "bad name", "-lead", "a/b"):
@@ -159,7 +228,7 @@ class GrammarTests(unittest.TestCase):
             self.assertEqual(parse(["--router-plugin", good])[0].router_plugin, good)
 
     def test_every_problem_is_reported_at_once(self):
-        errors = errors_of(["--tp", "3", "--offload", "disk", "--cvec", "a.gguf:-1", "--parallel", "x"])
+        errors = errors_of(["--tp", "3", "--offload", "disk", "--cvec", "a.gguf:nan", "--parallel", "x"])
         self.assertEqual(len(errors), 4, errors)
         with self.assertRaises(mf.ModularFlagError) as caught:
             parse(["--tp", "3"])
@@ -223,10 +292,40 @@ class GrammarTests(unittest.TestCase):
                           ({"SHUNTMOD_PARALLEL": "4"}, "SHUNTMOD_PARALLEL: tp, ep or hybrid is expected"),
                           ({"SHUNTMOD_OFFLOAD": "disk"}, "SHUNTMOD_OFFLOAD"),
                           ({"SHUNTMOD_SPECDEC": "fast"}, "SHUNTMOD_SPECDEC"),
-                          ({"SHUNTMOD_CVEC": "a.gguf:-2"}, "SHUNTMOD_CVEC: the scale cannot be negative"),
+                          ({"SHUNTMOD_CVEC": "a.gguf:inf"}, "SHUNTMOD_CVEC: the scale after ':' must be a number"),
                           ({"SHUNTMOD_DISABLE": "vision,audio"},
                            "SHUNTMOD_DISABLE: vision, prompt-cache, tools or thinking is expected, got 'audio'")):
             self.assertRefused([], part, env=env)
+
+    def test_the_context_in_tokens(self):
+        config, rest = parse(["--config", "run.json", "--max-context", "4096", "--port", "8080"])
+        self.assertEqual((config.max_context, rest), (4096, ["--config", "run.json", "--port", "8080"]))
+        self.assertEqual((config.to_argv(), config.to_env(legacy=False)), (["--max-context", "4096"], {"SHUNTMOD_MAX_CONTEXT": "4096"}))
+        for words in (["--context", "4096"], ["--context=4096"], ["--max-context=4096"], ["--max-context", "+4096"],
+                      ["--context", "8192", "--max-context", "4096"], ["--max-context", "8192", "--context", "4096"]):   # one flag, two spellings: the last wins
+            self.assertEqual(parse(words)[0], config, words)
+        self.assertEqual(parse(["--max-context", "0"])[0], mf.ModularConfig())      # 0 keeps what the profile sets
+        self.assertEqual(parse(["--max-context", str(2**31 - 1)])[0].max_context, 2**31 - 1)
+        # the environment, and a flag over it, also when the flag says 0
+        self.assertEqual(parse([], {"SHUNTMOD_MAX_CONTEXT": "32768"})[0].max_context, 32768)
+        self.assertEqual(parse([], {"STRATA_MAX_CONTEXT": "8192"})[0].max_context, 8192)
+        self.assertEqual(parse([], {"SHUNTMOD_MAX_CONTEXT": "32768", "STRATA_MAX_CONTEXT": "8192"})[0].max_context, 32768)
+        self.assertEqual(parse(["--context", "4096"], {"SHUNTMOD_MAX_CONTEXT": "32768"})[0].max_context, 4096)
+        self.assertEqual(parse(["--max-context", "0"], {"SHUNTMOD_MAX_CONTEXT": "32768"})[0].max_context, 0)
+        # a wrong value names what was typed
+        self.assertRefused(["--max-context", "-1"], "--max-context: a number of tokens, 0 or more, is expected, got '-1'")
+        self.assertRefused(["--context", "32k"], "--context: a number of tokens, 0 or more, is expected, got '32k'")
+        self.assertRefused(["--max-context", "4096.5"], "got '4096.5'")
+        self.assertRefused(["--max-context", str(2**31)], "--max-context: a number of tokens")
+        self.assertRefused(["--max-context"], "--max-context: a value is expected")
+        self.assertRefused(["--context", "--plan"], "--context: a value is expected")
+        self.assertRefused([], "SHUNTMOD_MAX_CONTEXT: a number of tokens, 0 or more, is expected, got 'many'", env={"SHUNTMOD_MAX_CONTEXT": "many"})
+        # flags -> variables -> flags
+        both = parse(["--ep", "2", "--max-context", "131072", "--no-tools"])[0]
+        self.assertEqual(parse(both.to_argv())[0], both)
+        self.assertEqual(parse([], both.to_env(legacy=False))[0], both)
+        self.assertIn("--max-context N", mf.HELP)
+        self.assertIn("MAX_CONTEXT", mf.ENV_NAMES)
 
     def test_capabilities_are_on_until_switched_off(self):
         config, rest = parse(["--no-vision", "--no-prompt-cache", "--no-tools", "--no-thinking", "--plan"])
@@ -246,7 +345,7 @@ class GrammarTests(unittest.TestCase):
 
     def test_flags_and_variables_read_back_to_the_same_config(self):
         config = parse(["--parallel", "hybrid", "--tp", "4", "--ep", "2", "--offload", "ram", "--expert-predictor",
-                        "net.gguf", "--cvec", "a.gguf:0.8", "--cvec", "b.gguf", "--specdec", "dspark",
+                        "net.gguf", "--cvec", "a.gguf:-0.8", "--cvec-layers", "2:30", "--cvec", "b.gguf", "--specdec", "dspark",
                         "--router-plugin", "topk:8", "--looped-adapter", "loop.gguf", "--no-vision",
                         "--no-thinking"])[0]
         self.assertEqual(parse(config.to_argv())[0], config)
@@ -277,7 +376,8 @@ class ApplyTests(unittest.TestCase):
     def test_a_flag_at_its_default_beats_a_variable(self):
         env = {"SHUNTMOD_TP": "4", "STRATA_TP": "4", "STRATA_OFFLOAD": "nvme", "SHUNTMOD_SPECDEC": "mtp", "KEEP": "1"}
         mf.apply(["serve", "--config", "x", "--tp", "1", "--offload", "vram"], env, check_files=False)
-        self.assertEqual(env, {"KEEP": "1", "SHUNTMOD_SPECDEC": "mtp", "STRATA_SPECDEC": "mtp"})
+        # `--tp 1` was named: it is handed on, so it also replaces a `--tp 4` of the profile
+        self.assertEqual(env, {"KEEP": "1", "SHUNTMOD_TP": "1", "STRATA_TP": "1", "SHUNTMOD_SPECDEC": "mtp", "STRATA_SPECDEC": "mtp"})
 
     def test_variables_alone_are_checked_and_normalised(self):
         env = {"STRATA_TP": "2", "SHUNTMOD_CVEC": "rel.gguf"}
@@ -299,20 +399,23 @@ class ApplyTests(unittest.TestCase):
 
 
 def family_configs(root: Path) -> dict:
-    """A run config for each of the six families, as the Terminal's own kinds recognise them."""
-    from serve import dsv41_kind, glimmer_kind, hy4_kind, inkling_kind, nemochonk_kind, qwen4_kind
-    kinds = {"hy41": (hy4_kind.ARCH, "strata-hy4", hy4_kind.is_hy4),
-             "qwen4": (qwen4_kind.ARCH, "strata-q4-lite", qwen4_kind.is_qwen4),
-             "glimmer": (glimmer_kind.ARCH, "strata-glimmer", glimmer_kind.is_glimmer),
-             "nano": (nemochonk_kind.ARCH, "strata-nemochonk", nemochonk_kind.is_nemochonk),
-             "inkling": (inkling_kind.ARCH, "strata-inkling", inkling_kind.is_inkling),
-             "dsv41": (dsv41_kind.ARCH, "strata-dsv41", dsv41_kind.is_dsv41)}
+    """A run config for each of the six families, as serve recognises them (serve/modular_env.py family_of)."""
+    from serve import dsv41_kind, glimmer_kind, inkling_kind, modular_env, nemochonk_kind, qwen4_kind
+    shapes = {"hy41": ("hy4-flash", "shuntmod", ["--native", str(root / "hy41.gguf"), "--hy41-direct", "--context", "16384",
+                                                  "--engram-mode", "ram", "--draft", "dfly", "--draft-model",
+                                                  str(root / "dfly.gguf"), "--draft-max", "7", "--vision-shard",
+                                                  str(root / "vision.gguf"), "--tp", "4"]),
+              "qwen4": (qwen4_kind.ARCH, "shuntmod", ["--native", str(root / "qwen4.gguf"), "--pack", str(root / "pack"), "--vision"]),
+              "glimmer": (glimmer_kind.ARCH, "shuntmod-glimmer", ["--model", str(root / "glimmer.gguf"), "--draft",
+                                                                  str(root / "dflash.gguf"), "--mmproj", str(root / "mm.gguf")]),
+              "nano": (nemochonk_kind.ARCH, "shuntmod-nemochonk", ["--model", str(root / "nano.gguf"), "--mmproj", str(root / "mm.gguf")]),
+              "inkling": (inkling_kind.ARCH, "shuntmod-inkling", ["--model", str(root / "inkling.gguf"), "--dspark",
+                                                                  str(root / "dspark.gguf")]),
+              "dsv41": (dsv41_kind.ARCH, "shuntmod-dsv41", ["--model", str(root / "dsv41.gguf"), "--mmproj", str(root / "mm.gguf")])}
     configs = {}
-    for family, (arch, exe, is_family) in kinds.items():
-        cfg = {"exe": str(root / exe), "arch": arch, "args": ["--model", str(root / f"{family}.gguf")],
-               "cwd": str(root), "model_name": family}
-        assert is_family(cfg), family
-        assert [name for name, (_, _, other) in kinds.items() if other(cfg)] == [family], family
+    for family, (arch, exe, args) in shapes.items():
+        cfg = {"exe": str(root / exe), "arch": arch, "args": args, "cwd": str(root), "model_name": family}
+        assert modular_env.family_of(cfg) == family, family
         path = root / f"{family}.json"
         path.write_text(json.dumps(cfg), encoding="utf-8")
         configs[family] = path
@@ -320,7 +423,8 @@ def family_configs(root: Path) -> dict:
 
 
 class FamilyTests(unittest.TestCase):
-    """The flags are the same for every family: one line, one result, whichever config it starts."""
+    """The grammar is the same for every family: one line, one result. What a family's engine cannot take is refused when
+    the profile is known (serve/modular_env.py; terminal/serve/test_modular_env.py has the engine side)."""
 
     FLAGS = ["--parallel", "hybrid", "--tp", "2", "--ep", "2", "--offload", "nvme", "--expert-predictor", "net.gguf",
              "--cvec", "a.gguf:0.5", "--cvec", "b.gguf", "--specdec", "dspark", "--router-plugin", "topk:8",
@@ -336,6 +440,7 @@ class FamilyTests(unittest.TestCase):
 
     def test_the_six_families_are_the_engines(self):
         self.assertEqual(tuple(self.configs), mf.FAMILIES)
+        self.assertLessEqual(set(mf.FAMILIES), set(mf.FAMILY_SUPPORT))
 
     def test_one_line_gives_one_result_for_every_family(self):
         results = {}
@@ -368,9 +473,47 @@ class FamilyTests(unittest.TestCase):
     def test_a_wrong_line_is_refused_the_same_way_for_every_family(self):
         for family, path in self.configs.items():
             with self.assertRaises(mf.ModularFlagError, msg=family) as caught:
-                mf.apply(["serve", "--config", str(path), "--tp", "3", "--cvec", "a.gguf:-1",
+                mf.apply(["serve", "--config", str(path), "--tp", "3", "--cvec", "a.gguf:nan",
                           "--expert-predictor", "gone.gguf"], {}, cwd=self.root)
             self.assertEqual(len(caught.exception.errors), 3, family)
+
+    def test_the_support_table_names_what_each_engine_takes(self):
+        table = mf.FAMILY_SUPPORT
+        self.assertEqual({name: rules.tp for name, rules in table.items() if rules.tp != (1,)},
+                         {"hy41": (1, 2, 4), "dsv41": (1, 2, 4)})                 # tensor parallel: Hy4.1 and DeepSeek V4.1
+        self.assertEqual({name: rules.ep for name, rules in table.items() if rules.ep != (1,)},
+                         {"hy41": (1, 2, 4)})                                     # expert parallel: Hy4.1
+        self.assertTrue(all(rules.context and rules.context[0].startswith("--") for rules in table.values()))   # every engine has a context flag
+        self.assertEqual({name: rules.context[0] for name, rules in table.items() if rules.context[0] != "--max-context"},
+                         {"hy41": "--context", "nano": "--ctx", "ling32": "--ctx"})
+        self.assertEqual({name for name, rules in table.items() if rules.cvec}, {"hy41", "qwen4", "inkling"})
+        self.assertEqual({name for name, rules in table.items() if rules.looped_adapter}, {"qwen4"})
+        self.assertFalse(any(rules.expert_predictor or rules.router_plugin for rules in table.values()))
+        for name, rules in table.items():
+            self.assertEqual((rules.specdec[0], rules.specdec[-1]), ("auto", "off"), name)
+            self.assertIn("vram", rules.offload, name)
+        ask = parse(["--tp", "2", "--offload", "ram", "--expert-predictor", "net.gguf"])[0]
+        self.assertEqual(mf.family_errors("hy41", parse(["--parallel", "tp", "--tp", "4", "--cvec", "v.gguf:-1", "--specdec", "dfly",
+                                                         "--offload", "nvme", "--no-prompt-cache"])[0]), [])
+        dense = mf.family_errors("glimmer", ask)
+        self.assertEqual(len(dense), 3, dense)
+        self.assertTrue(dense[0].startswith("--tp 2: Glimmer does not take it"), dense)
+        self.assertTrue(dense[1].startswith("--offload ram: Glimmer does not take it"), dense)
+        self.assertTrue(dense[2].startswith("--expert-predictor: Glimmer does not take it"), dense)
+        self.assertTrue(mf.family_errors("qwen4", parse(["--tp", "2"])[0])[0].startswith("--tp 2: Qwen4 does not take it"))
+        self.assertEqual(mf.family_errors("qwen4", parse(["--parallel", "tp", "--tp", "1"])[0]), [])   # one rank is one GPU
+        # Hy4.1: several vectors, each with its own scale and layers, and tensor or expert parallel, not both
+        self.assertEqual(mf.family_errors("hy41", parse(["--cvec", "a.gguf", "--cvec", "b.gguf:-2", "--cvec-layers", "2:9"])[0]), [])
+        self.assertEqual(mf.family_errors("hy41", parse(["--parallel", "ep", "--ep", "2"])[0]), [])
+        self.assertEqual(mf.family_errors("hy41", parse(["--ep", "4", "--max-context", "4096"])[0]), [])
+        hybrid = mf.family_errors("hy41", parse(["--tp", "2", "--ep", "2"])[0])
+        self.assertTrue(hybrid[0].startswith("--parallel hybrid: Hy4.1 does not take it: it shares the model by tensor parallel or by expert parallel"), hybrid)
+        self.assertTrue(mf.family_errors("dsv41", parse(["--ep", "2"])[0])[0].startswith("--ep 2: DeepSeek V4.1 does not take it"))
+        self.assertTrue(mf.family_errors("inkling", parse(["--cvec", "a.gguf", "--cvec", "b.gguf"])[0])[0].startswith("--cvec: Inkling"))
+        self.assertTrue(mf.family_errors("nano", parse(["--no-prompt-cache"])[0])[0].startswith("--no-prompt-cache: Nano"))
+        for family in mf.FAMILIES:                                                # the four switches and nothing else start everywhere
+            self.assertEqual(mf.family_errors(family, parse(["--no-vision", "--no-tools", "--no-thinking", "--max-context", "8192"])[0]), [], family)
+            self.assertTrue(mf.family_errors(family, parse(["--parallel", "hybrid", "--tp", "2", "--ep", "2"])[0]), family)
 
 
 class CliTests(unittest.TestCase):
@@ -385,9 +528,7 @@ class CliTests(unittest.TestCase):
                                                 "STRATA_API_KEY": ""})
         self.env.start()
         self.addCleanup(self.env.stop)
-        for name in mf.ENV_NAMES:
-            for prefix in (mf.ENV_PREFIX, mf.LEGACY_ENV_PREFIX):
-                os.environ.pop(prefix + name, None)
+        self.forget()
         engine = self.root / "engine"
         engine.write_text("engine placeholder", encoding="utf-8")
         engine.chmod(0o700)
@@ -405,6 +546,12 @@ class CliTests(unittest.TestCase):
             "cwd": str(self.root), "tokenizer": str(tokenizer), "model_name": "test-model", "port": 8095}),
             encoding="utf-8")
 
+    @staticmethod
+    def forget():
+        for name in mf.ENV_NAMES:
+            for prefix in (mf.ENV_PREFIX, mf.LEGACY_ENV_PREFIX):
+                os.environ.pop(prefix + name, None)
+
     def run_cli(self, *words):
         from strata_cli.cli import main
         out, err = io.StringIO(), io.StringIO()
@@ -419,18 +566,18 @@ class CliTests(unittest.TestCase):
         code, out, _ = self.run_cli("serve", "--help")
         self.assertEqual(code, 0)
         for flag in ("--parallel tp|ep|hybrid", "--tp 1|2|4", "--ep 1|2|4", "--offload vram|ram|nvme",
-                     "--expert-predictor FILE.gguf", "--cvec FILE.gguf[:SCALE]",
+                     "--expert-predictor FILE.gguf", "--cvec FILE.gguf[:SCALE]", "--cvec-scale SCALE", "--cvec-layers FIRST:LAST",
                      "--specdec auto|dflash2|dfly|dspark|mtp|off", "--router-plugin NAME[:ARG]",
-                     "--looped-adapter FILE.gguf", "--no-vision --no-prompt-cache --no-tools --no-thinking"):
+                     "--looped-adapter FILE.gguf", "--max-context N", "--no-vision --no-prompt-cache --no-tools --no-thinking"):
             self.assertIn(flag, out)
         self.assertIn("requested concurrent engine slots", out)            # the request count is still there
 
     def test_a_wrong_flag_stops_before_anything_starts(self):
         with mock.patch("strata_cli.cli._serve", side_effect=AssertionError("serve ran")):
-            code, out, err = self.run_cli("serve", "--profile", str(self.config), "--tp", "3", "--cvec", "x.gguf:-1")
+            code, out, err = self.run_cli("serve", "--profile", str(self.config), "--tp", "3", "--cvec", "x.gguf:nan")
         self.assertEqual((code, out), (2, ""))
         self.assertIn("--tp: 1, 2 or 4 is expected, got '3'", err)
-        self.assertIn("--cvec: the scale cannot be negative", err)
+        self.assertIn("--cvec: the scale after ':' must be a number", err)
         self.assertNotIn("SHUNTMOD_TP", os.environ)
 
     def test_other_commands_do_not_take_the_flags(self):
@@ -439,7 +586,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("unrecognized arguments: --tp 2", err)
 
     @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
-    def test_serve_plan_takes_the_flags_and_leaves_the_engine_line_alone(self):
+    def test_serve_plan_writes_the_flags_into_the_engine_line(self):
         plain = ("serve", "--profile", str(self.config), "--plan", "--output", "json", "--parallel", "8")
         home = os.getcwd()
         with mock.patch("serve.server.main", side_effect=AssertionError("server started")):
@@ -449,31 +596,61 @@ class CliTests(unittest.TestCase):
             try:
                 os.chdir(self.root)                                        # relative paths are the caller's
                 code, out, err = self.run_cli(
-                    *plain, "--parallel", "tp", "--tp", "2", "--offload", "ram", "--expert-predictor", "net.gguf",
-                    "--cvec", "steer.gguf:0.5", "--specdec", "dfly", "--router-plugin", "topk:8", "--no-thinking")
+                    *plain, "--parallel", "tp", "--tp", "1", "--offload", "ram", "--cvec", "steer.gguf:-0.5",
+                    "--cvec-layers", "4:20", "--specdec", "off", "--context", "4096", "--no-prompt-cache", "--no-thinking")
             finally:
                 os.chdir(home)
         self.assertEqual(code, 0, err)
         plan = json.loads(out)["plan"]
         self.assertEqual(plan["effective"]["parallel"], 8)                 # --parallel 8 is the request count, as before
         self.assertEqual(plan["origin"]["parallel"], "command")
-        # no modular flag reaches the server's or the engine's own line: they go through the environment
-        self.assertEqual(plan["engine_argv"], before["engine_argv"])
-        self.assertEqual(plan["server_argv"], before["server_argv"])
-        for word in ("--tp", "--offload", "--cvec", "--specdec", "--router-plugin", "--no-thinking"):
-            self.assertNotIn(word, plan["server_argv"])
-            self.assertNotIn(word, plan["engine_argv"])
-        expect = {"PARALLEL": "tp", "TP": "2", "OFFLOAD": "ram", "EXPERT_PREDICTOR": str(self.root / "net.gguf"),
-                  "CVEC": f"{self.root / 'steer.gguf'}:0.5", "SPECDEC": "dfly", "ROUTER_PLUGIN": "topk:8",
-                  "DISABLE": "thinking"}
+        self.assertEqual(plan["server_argv"], before["server_argv"])       # the server's own line is untouched: it reads the environment
+        engine = plan["engine_argv"]
+        # ... and writes every setting into the engine's line, in the engine's own words: nothing is dropped
+        for words in (["--ple-io", "ram"], ["--control-vector-scaled", f"{self.root / 'steer.gguf'}:-0.5"],
+                      ["--control-vector-layer-range", "4", "20"], ["--prompt-cache", "0"], ["--max-context", "4096"]):
+            at_word = engine.index(words[0])
+            self.assertEqual(engine[at_word:at_word + len(words)], words, engine)
+        self.assertNotIn("--control-vector-scaled", before["engine_argv"])
+        self.assertNotIn("--max-context", before["engine_argv"])
+        self.assertNotIn("--context", engine)                              # the engine's own word, not the one that was typed
+        self.assertTrue(any(line.startswith("[strata] modular flags (qwen4): --parallel tp --tp 1 --offload ram")
+                            for line in plan["notes"]), plan["notes"])
+        expect = {"PARALLEL": "tp", "TP": "1", "OFFLOAD": "ram", "CVEC": f"{self.root / 'steer.gguf'}:-0.5",
+                  "CVEC_LAYERS": "4:20", "SPECDEC": "off", "MAX_CONTEXT": "4096", "DISABLE": "prompt-cache,thinking"}
         for name in mf.ENV_NAMES:
             for prefix in (mf.ENV_PREFIX, mf.LEGACY_ENV_PREFIX):
                 self.assertEqual(os.environ.get(prefix + name), expect.get(name), prefix + name)
 
     @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
-    def test_the_engine_child_gets_the_settings_under_both_names(self):
-        from serve import server
-        self.run_cli("serve", "--profile", str(self.config), "--plan", "--tp", "4", "--no-vision")
+    def test_a_flag_the_family_cannot_take_stops_the_plan_with_exit_code_2(self):
+        with mock.patch("serve.server.main", side_effect=AssertionError("server started")):
+            for words, part in ((("--tp", "2"), "--tp 2: Qwen4 does not take it"),
+                                (("--parallel", "ep", "--ep", "4"), "--ep 4: Qwen4 does not take it"),
+                                (("--expert-predictor", str(self.root / "net.gguf")), "--expert-predictor: Qwen4 does not take it"),
+                                (("--router-plugin", "topk:8"), "--router-plugin: Qwen4 does not take it"),
+                                (("--specdec", "dfly"), "--specdec dfly: Qwen4 does not take it")):
+                self.forget()                                              # every line is a process of its own
+                code, out, err = self.run_cli("serve", "--profile", str(self.config), "--plan", *words)
+                self.assertEqual(code, 2, (words, out, err))
+                self.assertIn(part, out + err, words)
+                self.forget()
+                code, out, err = self.run_cli("serve", "--profile", str(self.config), "--plan", "--output", "json", *words)
+                self.assertEqual(code, 2, (words, out, err))
+                self.assertIn(part, json.loads(out)["error"]["message"], words)
+
+    @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
+    def test_the_engine_gets_the_settings_in_its_arguments_and_once(self):
+        from serve import modular_env, server
+        self.run_cli("serve", "--profile", str(self.config), "--plan", "--cvec", str(self.root / "steer.gguf") + ":2", "--no-vision")
+        self.assertEqual((os.environ["SHUNTMOD_CVEC"], os.environ["STRATA_DISABLE"]), (f"{self.root / 'steer.gguf'}:2.0", "vision"))
+        cfg = modular_env.apply(json.loads(self.config.read_text(encoding="utf-8")))
+        self.assertIn("--control-vector-scaled", cfg["args"])
+        self.assertIs(cfg["ui_vision_enabled"], False)
+        env = server.child_env(cfg)
+        for name in mf.ENV_NAMES:                                          # written into the arguments: not read a second time from the environment
+            for prefix in (mf.ENV_PREFIX, mf.LEGACY_ENV_PREFIX):
+                self.assertNotIn(prefix + name, env)
         seen = {}
 
         def fake_popen(args, role, **kw):
@@ -482,9 +659,8 @@ class CliTests(unittest.TestCase):
 
         with mock.patch.object(server.lifeline, "popen", fake_popen):
             with self.assertRaises(OSError):
-                server.popen("the engine", ["engine"], env=dict(os.environ))
-        self.assertEqual((seen["SHUNTMOD_TP"], seen["STRATA_TP"]), ("4", "4"))
-        self.assertEqual((seen["SHUNTMOD_DISABLE"], seen["STRATA_DISABLE"]), ("vision", "vision"))
+                server.popen("the engine", ["engine"], env=env)
+        self.assertNotIn("SHUNTMOD_CVEC", seen)
 
     @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
     def test_a_missing_file_is_refused_by_serve(self):

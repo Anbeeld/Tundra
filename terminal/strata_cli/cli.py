@@ -73,6 +73,16 @@ def _modular_flags():
     return modular_flags
 
 
+def _engine_name(value: str) -> str:
+    """`--engine`: the product's names for the configured engine (shuntmod, shuntmod-hy4) are the server's word `strata`."""
+    try:
+        from strata_control import hy41_cvec
+        value = hy41_cvec.engine_name(value)
+    except ImportError:                          # a thin bundle ships without strata_control
+        pass
+    return brand.engine_name(value)
+
+
 def parser(shared=None) -> argparse.ArgumentParser:
     ap = _StrataParser(prog=brand.CLI_PROG, description=brand.TAGLINE or f"{brand.APP_NAME} serving and terminal clients")
     ap.add_argument("--version", action=_VersionAction, nargs=0,
@@ -81,7 +91,7 @@ def parser(shared=None) -> argparse.ArgumentParser:
     serve = sp.add_parser("serve", help=f"start the {brand.APP_NAME} inference server in the foreground",
                           **(shared.parser_options() if shared else {}))
     serve.add_argument("--profile", "--config", dest="config", required=True, metavar="CONFIG.json")
-    serve.add_argument("--engine", type=brand.engine_name, choices=("strata", "mock"), metavar=f"{{{brand.CLI_PROG},strata,mock}}", default="strata",
+    serve.add_argument("--engine", type=_engine_name, choices=("strata", "mock"), metavar=f"{{{brand.CLI_PROG},strata,mock}}", default="strata",
                        help=f"{brand.CLI_PROG} runs the configured engine (default). Use mock for client tests with "
                             "no GPU and no model")
     serve.add_argument("--host")
@@ -984,10 +994,16 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
         effective_cfg["parallel"] = values["parallel"]
     if values["batch_groups"] is not None:
         effective_cfg["args"] += ["--batch-groups", str(values["batch_groups"])]
+    from serve import modular_env
     from serve.server import engine_args
+    # --tp, --offload, --cvec, --specdec, --no-... (terminal/modular_flags.py): written into the engine's arguments as the server does at its
+    # start, so the plan shows the line that will run. A flag this model family cannot take is a ModularFlagError here (exit code 2).
+    effective_cfg = modular_env.apply(effective_cfg, engine=getattr(cli, "engine", "strata") == "strata")
     notes = io.StringIO()
     with contextlib.redirect_stdout(notes):
         engine_argv = engine_args(effective_cfg)
+    for line in modular_env.lines(effective_cfg):
+        print(line, file=notes)
     plan = {"profile": saved["id"] if saved else None, "profile_revision": revision,
             "source_config": str(path), "model_name": cfg.get("model_name"),
             "effective": values, "origin": origins, "server_argv": server_args,

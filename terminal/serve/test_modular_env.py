@@ -1,0 +1,511 @@
+"""The unified modular flags as serve applies them (serve/modular_env.py): what the environment asks for is written into
+the engine's arguments in the words of each model family, a setting the family's engine cannot take stops the start, and
+SHUNTMOD_DISABLE switches Vision, Prompt Cache, Tools and Thinking off.  No GPU, no model, no network.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TERMINAL = Path(__file__).resolve().parents[1]
+if str(TERMINAL) not in sys.path:
+    sys.path.insert(0, str(TERMINAL))
+if str(TERMINAL / "tools") not in sys.path:
+    sys.path.insert(0, str(TERMINAL / "tools"))
+
+import modular_flags as mf
+from serve import dsv41_kind, hy4_kind, inkling_kind, modular_env, muse_kind, nemochonk_kind
+
+WORK = Path(os.path.abspath(os.sep)) / "work"
+
+
+def at(name: str) -> str:
+    return str(WORK / name)
+
+
+def asked(*words) -> dict:
+    """The environment `bin/shuntmod serve <words>` leaves for the server."""
+    env = {}
+    mf.apply(["serve", "--config", "run.json", *words], env, check_files=False, cwd=WORK)
+    return env
+
+
+def pair(args: list, flag: str, count: int = 1) -> list:
+    """`flag` and the `count` words after it, as the engine reads them."""
+    where = args.index(flag)
+    return args[where:where + 1 + count]
+
+
+HY41 = {"exe": "/opt/shuntmod/shuntmod", "arch": "hy4-flash",
+        "args": ["--native", "/m/Maya-S-00001-of-00002.gguf", "--hy41-direct", "--context", "16384", "--engram-mode", "ram",
+                 "--draft", "dfly", "--draft-model", "/m/dfly.gguf", "--draft-max", "7", "--vision-shard", "/m/mmproj.gguf", "--tp", "4"]}
+QWEN4 = {"exe": "/opt/shuntmod/shuntmod", "args": ["--pack", "/m/pack", "--native", "/m/qwen4.gguf", "--vision"],
+         "vision": {"exe": "/opt/shuntmod/shuntmod-vision", "mmproj": "/m/mmproj.gguf"}, "mcp_servers": {"files": {"command": "x"}}}
+GLIMMER = {"exe": "/opt/shuntmod/shuntmod-glimmer", "arch": muse_kind.ARCH,
+           "args": ["--model", "/m/glimmer.gguf", "--draft", "/m/dflash.gguf", "--mmproj", "/m/mmproj.gguf"]}
+NANO = {"exe": "/opt/shuntmod/shuntmod-nemochonk", "arch": nemochonk_kind.ARCH,
+        "args": ["--model", "/m/nano.gguf", "--mmproj", "/m/pixtral.gguf", "--mtp", "1"]}
+INKLING = {"exe": "/opt/shuntmod/shuntmod-inkling", "arch": inkling_kind.ARCH,
+           "args": ["--model", "/m/inkling.gguf", "--dspark", "/m/dspark.gguf", "--vision", "/m/mmproj.gguf", "--ssd-experts"]}
+DSV41 = {"exe": "/opt/shuntmod/shuntmod-dsv41", "arch": dsv41_kind.ARCH,
+         "args": ["--model", "/m/dsv41.gguf", "--mmproj", "/m/mmproj.gguf", "--mmap-experts", "auto"]}
+
+
+def refused(cfg: dict, *words) -> list:
+    try:
+        modular_env.apply(cfg, asked(*words))
+    except mf.ModularFlagError as exc:
+        assert exc.exit_code == 2
+        return exc.errors
+    return []
+
+
+class Families(unittest.TestCase):
+    def test_each_config_is_its_family(self):
+        for cfg, family in ((HY41, "hy41"), (QWEN4, "qwen4"), (GLIMMER, "glimmer"), (NANO, "nano"), (INKLING, "inkling"), (DSV41, "dsv41"),
+                            ({"exe": "strata-hy4", "args": ["--native", "m.strata", "--engram", "e.strata"]}, "hy4"),
+                            ({"exe": "shuntmod-hy4", "args": ["--native", "m.gguf", "--hy41-direct"]}, "hy41")):
+            self.assertEqual(modular_env.family_of(cfg), family)
+            self.assertIn(family, mf.FAMILY_SUPPORT)
+
+    def test_nothing_asked_changes_nothing(self):
+        for cfg in (HY41, QWEN4, GLIMMER, NANO, INKLING, DSV41):
+            self.assertIs(modular_env.apply(cfg, {}), cfg)
+            self.assertIs(modular_env.apply(cfg, {"PATH": "/bin", "STRATA_TOOLS": "/opt/tools"}), cfg)
+            self.assertEqual(modular_env.lines(cfg), [])
+        self.assertIsNone(modular_env.settled({}))
+
+    def test_the_config_given_is_never_changed(self):
+        before = json.dumps(HY41, sort_keys=True)
+        out = modular_env.apply(HY41, asked("--tp", "2", "--cvec", "vec.gguf", "--no-vision", "--no-thinking"))
+        self.assertEqual(json.dumps(HY41, sort_keys=True), before)
+        self.assertIsNot(out["args"], HY41["args"])
+
+    def test_a_wrong_variable_stops_the_start(self):
+        with self.assertRaises(mf.ModularFlagError) as caught:
+            modular_env.apply(HY41, {"SHUNTMOD_TP": "3"})
+        self.assertEqual(caught.exception.exit_code, 2)
+        self.assertIn("SHUNTMOD_TP: 1, 2 or 4 is expected", caught.exception.errors[0])
+
+
+class Hy41(unittest.TestCase):
+    def test_the_line_of_the_audit_reaches_the_engine(self):
+        # bin/shuntmod serve --profile maya_s_4gpu.json --parallel tp --tp 4 --cvec vec.gguf:1.0 --specdec dfly
+        out = modular_env.apply(HY41, asked("--parallel", "tp", "--tp", "4", "--cvec", "vec.gguf:1.0", "--specdec", "dfly"))
+        args = out["args"]
+        self.assertEqual(pair(args, "--tp"), ["--tp", "4"])
+        self.assertEqual(pair(args, "--cvec"), ["--cvec", at("vec.gguf")])              # the engine's own spelling of vec.gguf:1.0
+        self.assertEqual(pair(args, "--cvec-scale"), ["--cvec-scale", "1.0"])
+        self.assertEqual(pair(args, "--draft"), ["--draft", "dfly"])
+        self.assertEqual(pair(args, "--draft-model"), ["--draft-model", "/m/dfly.gguf"])
+        self.assertEqual(args.count("--tp"), 1)
+        self.assertEqual(modular_env.lines(out), [f"[strata] modular flags (hy41): --parallel tp --tp 4 --cvec {at('vec.gguf')}:1.0 --specdec dfly"])
+
+    def test_the_variables_alone_do_the_same(self):
+        env = {"SHUNTMOD_PARALLEL": "tp", "SHUNTMOD_TP": "2", "SHUNTMOD_CVEC": "/v/steer.gguf:-0.75", "SHUNTMOD_CVEC_LAYERS": "1:41",
+               "SHUNTMOD_OFFLOAD": "nvme", "SHUNTMOD_SPECDEC": "off", "SHUNTMOD_DISABLE": "prompt-cache"}
+        for prefix in ("SHUNTMOD_", "STRATA_"):
+            out = modular_env.apply(HY41, {prefix + key[len("SHUNTMOD_"):]: value for key, value in env.items()})
+            args = out["args"]
+            self.assertEqual(pair(args, "--tp"), ["--tp", "2"])
+            self.assertEqual(pair(args, "--engram-mode"), ["--engram-mode", "nvme"])
+            self.assertEqual(pair(args, "--cvec"), ["--cvec", "/v/steer.gguf"])
+            self.assertEqual(pair(args, "--cvec-scale"), ["--cvec-scale", "-0.75"])      # a negative scale reaches the engine as it is
+            self.assertEqual(pair(args, "--cvec-layers"), ["--cvec-layers", "1:41"])
+            for gone in ("--draft", "--draft-model", "--draft-max", "--mtp"):
+                self.assertNotIn(gone, args)
+            self.assertEqual(out[modular_env.MARK]["env"], {"STRATA_HY4_FLASH_NO_REUSE": "1"})
+
+    def test_one_rank_replaces_the_degree_of_the_profile(self):
+        for words in (("--parallel", "tp", "--tp", "1"), ("--tp", "1"), ("--parallel", "tp")):
+            args = modular_env.apply(HY41, asked(*words))["args"]
+            self.assertEqual(pair(args, "--tp"), ["--tp", "1"], words)
+            self.assertEqual(args.count("--tp"), 1)
+        untouched = modular_env.apply(HY41, asked("--cvec", "vec.gguf"))["args"]         # the split was not named: the profile's own stays
+        self.assertEqual(pair(untouched, "--tp"), ["--tp", "4"])
+
+    def test_drafters(self):
+        mtp = modular_env.apply(HY41, asked("--specdec", "mtp"))["args"]
+        self.assertIn("--mtp", mtp)
+        self.assertNotIn("--draft", mtp)
+        no_file = {**HY41, "args": ["--native", "/m/a.gguf", "--hy41-direct", "--mtp"]}
+        self.assertIn("--specdec dfly: Hy4.1: the profile names no drafter file", refused(no_file, "--specdec", "dfly")[0])
+        named = {**HY41, "args": ["--native", "/m/a.gguf", "--hy41-direct", "--mtp", "--draft-model", "/m/dfly.gguf"]}
+        args = modular_env.apply(named, asked("--specdec", "dfly"))["args"]
+        self.assertEqual((pair(args, "--draft"), "--mtp" in args), (["--draft", "dfly"], False))
+        kept = {**HY41, "args": ["--native", "/m/a.gguf", "--hy41-direct", "--draft", "dfly2.1", "--draft-model", "/m/d.gguf"]}
+        self.assertEqual(pair(modular_env.apply(kept, asked("--specdec", "dfly"))["args"], "--draft"), ["--draft", "dfly2.1"])
+
+    def test_the_last_layer_and_the_layer_count(self):
+        args = modular_env.apply(HY41, asked("--cvec", "vec.gguf", "--cvec-layers", "8:-1"))["args"]
+        self.assertEqual(pair(args, "--cvec-layers"), ["--cvec-layers", "8:41"])
+        self.assertIn("--cvec-layers: Hy4.1: its layers are 0..41", refused(HY41, "--cvec", "vec.gguf", "--cvec-layers", "8:64")[0])
+        replaced = {**HY41, "args": [*HY41["args"], "--cvec", "/old.gguf", "--cvec-scale", "3", "--cvec-layers", "1:2"]}
+        args = modular_env.apply(replaced, asked("--cvec", "new.gguf:-2"))["args"]       # the command line replaces the profile's vector
+        self.assertEqual((args.count("--cvec"), pair(args, "--cvec"), pair(args, "--cvec-scale")), (1, ["--cvec", at("new.gguf")], ["--cvec-scale", "-2.0"]))
+        self.assertNotIn("--cvec-layers", args)
+
+    def test_expert_parallel_reaches_the_engine(self):
+        for words, degree in ((("--parallel", "ep", "--ep", "2"), "2"), (("--ep", "4"), "4"), (("--ep", "2"), "2")):
+            args = modular_env.apply(HY41, asked(*words))["args"]
+            self.assertEqual(pair(args, "--ep"), ["--ep", degree], words)
+            self.assertEqual((args.count("--ep"), "--tp" in args, "--parallel" in args), (1, False, False), words)   # the profile's --tp 4 gives way
+        one = modular_env.apply(HY41, asked("--parallel", "ep", "--ep", "1"))["args"]    # one rank is one GPU
+        self.assertEqual((pair(one, "--tp"), "--ep" in one), (["--tp", "1"], False))
+        # the profile's own mode word gives way; its `--parallel 4` (requests at once) is not a mode and stays
+        mixed = {**HY41, "args": [*HY41["args"], "--parallel", "tp", "--ep", "1", "--parallel", "4"], "user_args": ["--parallel=ep", "--ep", "2"]}
+        out = modular_env.apply(mixed, asked("--tp", "2"))
+        self.assertEqual((pair(out["args"], "--tp"), pair(out["args"], "--parallel"), out["args"].count("--parallel"), "--ep" in out["args"]),
+                         (["--tp", "2"], ["--parallel", "4"], 1, False))
+        self.assertEqual(out["user_args"], [])
+
+    def test_every_control_vector_reaches_the_engine(self):
+        out = modular_env.apply(HY41, asked("--cvec", "calm.gguf:0.8", "--cvec", "formal.gguf:-0.4", "--cvec-layers", "8:24",
+                                            "--cvec", "plain.gguf", "--cvec-layers", "30:-1"))
+        args = out["args"]
+        groups = args[args.index("--cvec"):]
+        self.assertEqual(groups, ["--cvec", at("calm.gguf"), "--cvec-scale", "0.8",
+                                  "--cvec", at("formal.gguf"), "--cvec-scale", "-0.4", "--cvec-layers", "8:24",
+                                  "--cvec", at("plain.gguf"), "--cvec-scale", "1.0", "--cvec-layers", "30:41"])
+        self.assertIn("--cvec-layers: Hy4.1: its layers are 0..41", refused(HY41, "--cvec", "a.gguf", "--cvec", "b.gguf", "--cvec-layers", "8:64")[0])
+        env = modular_env.apply(HY41, {"SHUNTMOD_CVEC": "/v/a.gguf:2;/v/b.gguf:-1", "SHUNTMOD_CVEC_LAYERS": ";3:9"})["args"]
+        self.assertEqual(env[env.index("--cvec"):], ["--cvec", "/v/a.gguf", "--cvec-scale", "2.0", "--cvec", "/v/b.gguf", "--cvec-scale", "-1.0", "--cvec-layers", "3:9"])
+
+    def test_what_the_engine_cannot_take_is_refused(self):
+        for words, part in ((("--parallel", "hybrid", "--tp", "2", "--ep", "2"), "--parallel hybrid: Hy4.1 does not take it: it shares the model by tensor parallel or by expert parallel"),
+                            (("--tp", "2", "--ep", "2"), "--parallel hybrid: Hy4.1 does not take it"),
+                            (("--expert-predictor", "net.gguf"), "--expert-predictor: Hy4.1 does not take it"),
+                            (("--router-plugin", "topk:8"), "--router-plugin: Hy4.1 does not take it"),
+                            (("--looped-adapter", "loop.gguf"), "--looped-adapter: Hy4.1 does not take it"),
+                            (("--specdec", "dflash2"), "--specdec dflash2: Hy4.1 does not take it")):
+            errors = refused(HY41, *words)
+            self.assertTrue(errors and errors[0].startswith(part), (words, errors))
+        both = refused(HY41, "--expert-predictor", "net.gguf", "--specdec", "dspark")   # every problem at once
+        self.assertEqual(len(both), 2, both)
+
+
+class OtherFamilies(unittest.TestCase):
+    def test_qwen4(self):
+        self.assertEqual(refused(QWEN4, "--cvec", "a.gguf", "--cvec-layers", "2:30", "--cvec", "b.gguf")[0].split(":")[0], "--cvec-layers")
+        shared = modular_env.apply(QWEN4, asked("--cvec", "calm.gguf:0.8", "--cvec-layers", "2:30", "--cvec", "formal.gguf:-0.4", "--cvec-layers", "2:30",
+                                                "--offload", "nvme", "--specdec", "dflash2", "--looped-adapter", "loop.gguf"))
+        args = shared["args"]
+        self.assertEqual(pair(args, "--control-vector-scaled"), ["--control-vector-scaled", f"{at('calm.gguf')}:0.8,{at('formal.gguf')}:-0.4"])
+        self.assertEqual(pair(args, "--control-vector-layer-range", 2), ["--control-vector-layer-range", "2", "30"])
+        # the engine reads 0 as block zero and -1 as the model's last block: both reach it as they were given
+        for layers, words in (("2:-1", ["2", "-1"]), ("0:0", ["0", "0"]), ("5:5", ["5", "5"])):
+            ranged = modular_env.apply(QWEN4, asked("--cvec", "calm.gguf", "--cvec-layers", layers))["args"]
+            self.assertEqual(pair(ranged, "--control-vector-layer-range", 2), ["--control-vector-layer-range", *words], layers)
+        self.assertNotIn("--control-vector-layer-range", modular_env.apply(QWEN4, asked("--cvec", "calm.gguf"))["args"])
+        replaced = {**QWEN4, "args": [*QWEN4["args"], "--control-vector-layer-range", "1", "-1", "--control-vector", "/old.gguf"]}
+        again = modular_env.apply(replaced, asked("--cvec", "calm.gguf", "--cvec-layers", "4:-1"))["args"]
+        self.assertEqual((again.count("--control-vector-layer-range"), pair(again, "--control-vector-layer-range", 2), "--control-vector" in again),
+                         (1, ["--control-vector-layer-range", "4", "-1"], False))
+        self.assertEqual((pair(args, "--ple-io"), "--mmap-experts" in args), (["--ple-io", "direct"], True))
+        self.assertEqual(pair(args, "--loop-adapter"), ["--loop-adapter", at("loop.gguf")])
+        self.assertEqual(shared["drafting"], "dflash2")
+        self.assertTrue(refused(QWEN4, "--cvec", "a.gguf", "--cvec-layers", "2:30", "--cvec", "b.gguf", "--cvec-layers", "3:30"))
+        ram = modular_env.apply({**QWEN4, "args": [*QWEN4["args"], "--mmap-experts", "--ple-io", "mmap"]}, asked("--offload", "ram", "--specdec", "off"))
+        self.assertEqual((pair(ram["args"], "--ple-io"), "--mmap-experts" in ram["args"], ram["drafting"], ram["mtp"]), (["--ple-io", "ram"], False, "off", False))
+        self.assertEqual(pair(modular_env.apply(QWEN4, asked("--no-prompt-cache"))["args"], "--prompt-cache"), ["--prompt-cache", "0"])
+        # the single-GPU serve path: more than one rank, the predictor and the router are refused, not dropped
+        for words in (("--tp", "2"), ("--parallel", "tp", "--tp", "4"), ("--ep", "2"), ("--expert-predictor", "net.gguf"),
+                      ("--router-plugin", "topk:8"), ("--specdec", "dfly"), ("--specdec", "dspark")):
+            errors = refused(QWEN4, *words)
+            self.assertTrue(errors and "Qwen4 does not take it" in errors[0], (words, errors))
+        self.assertEqual(refused(QWEN4, "--parallel", "tp", "--tp", "1"), [])            # one rank is one GPU
+
+    def test_glimmer_is_dense(self):
+        for words in (("--offload", "ram"), ("--offload", "nvme"), ("--expert-predictor", "net.gguf"), ("--tp", "2"), ("--cvec", "a.gguf"),
+                      ("--specdec", "mtp"), ("--looped-adapter", "loop.gguf")):
+            errors = refused(GLIMMER, *words)
+            self.assertTrue(errors and "Glimmer does not take it" in errors[0], (words, errors))
+        self.assertEqual(modular_env.apply(GLIMMER, asked("--specdec", "dflash2"))["args"], GLIMMER["args"])
+        self.assertNotIn("--draft", modular_env.apply(GLIMMER, asked("--specdec", "off"))["args"])
+        bare = {**GLIMMER, "args": ["--model", "/m/glimmer.gguf"]}
+        self.assertIn("the profile names no drafter file", refused(bare, "--specdec", "dflash2")[0])
+        self.assertEqual(modular_env.apply(GLIMMER, asked("--no-prompt-cache"))["args"], GLIMMER["args"])   # its switch is a key of every request
+
+    def test_nano(self):
+        self.assertEqual(modular_env.apply(NANO, asked("--offload", "ram", "--specdec", "mtp"))["args"], NANO["args"])
+        self.assertEqual(pair(modular_env.apply(NANO, asked("--specdec", "off"))["args"], "--mtp"), ["--mtp", "0"])
+        for words in (("--offload", "nvme"), ("--tp", "2"), ("--cvec", "a.gguf"), ("--specdec", "dflash2"), ("--no-prompt-cache",)):
+            errors = refused(NANO, *words)
+            self.assertTrue(errors and "Nano does not take it" in errors[0], (words, errors))
+
+    def test_inkling(self):
+        out = modular_env.apply(INKLING, asked("--offload", "ram", "--specdec", "dspark", "--cvec", "bank.gguf"))
+        self.assertEqual((pair(out["args"], "--draft"), pair(out["args"], "--control-bank"), "--ssd-experts" in out["args"]),
+                         (["--draft", "dspark"], ["--control-bank", at("bank.gguf")], False))
+        off = modular_env.apply({**INKLING, "args": INKLING["args"][:-1]}, asked("--offload", "nvme", "--specdec", "off"))
+        self.assertEqual((pair(off["args"], "--draft"), "--ssd-experts" in off["args"], off["drafting"]), (["--draft", "off"], True, "off"))
+        for words in (("--tp", "2"), ("--cvec", "a.gguf:0.5"), ("--cvec", "a.gguf", "--cvec-layers", "1:9"), ("--cvec", "a.gguf", "--cvec", "b.gguf"),
+                      ("--specdec", "mtp"), ("--no-prompt-cache",), ("--expert-predictor", "net.gguf")):
+            errors = refused(INKLING, *words)
+            self.assertTrue(errors and "Inkling does not take it" in errors[0], (words, errors))
+
+    def test_dsv41(self):
+        out = modular_env.apply(DSV41, asked("--tp", "2", "--offload", "nvme", "--specdec", "off", "--no-prompt-cache"))
+        self.assertEqual((pair(out["args"], "--tp"), pair(out["args"], "--mmap-experts"), out["drafting"]), (["--tp", "2"], ["--mmap-experts", "on"], "off"))
+        self.assertEqual(out[modular_env.MARK]["env"], {"STRATA_DS4_REUSE": "0"})
+        on = modular_env.apply({**DSV41, "drafting": "off", "mtp": False, "args": [*DSV41["args"], "--dspark", "off"]}, asked("--offload", "ram", "--specdec", "dspark"))
+        self.assertEqual((pair(on["args"], "--mmap-experts"), on["drafting"], "mtp" in on, "--dspark" in on["args"]), (["--mmap-experts", "off"], "auto", False, False))
+        for words in (("--ep", "2"), ("--cvec", "a.gguf"), ("--specdec", "mtp"), ("--router-plugin", "topk")):
+            errors = refused(DSV41, *words)
+            self.assertTrue(errors and "DeepSeek V4.1 does not take it" in errors[0], (words, errors))
+
+
+class Context(unittest.TestCase):
+    """--max-context N (and --context N): the context in the engine's arguments, under the flag that family's engine reads."""
+
+    HY4 = {"exe": "strata-hy4", "args": ["--native", "m.strata", "--engram", "e.strata", "--max-context", "32768"]}
+    LING = {"exe": "strata-ling32", "arch": "ling32", "args": ["--model", "/m/ling.gguf", "--ctx", "8192"]}
+
+    def test_each_family_takes_it_under_its_own_flag(self):
+        for cfg, flag in ((HY41, "--context"), (QWEN4, "--max-context"), (GLIMMER, "--max-context"), (NANO, "--ctx"), (INKLING, "--max-context"),
+                          (DSV41, "--max-context"), (self.HY4, "--max-context"), (self.LING, "--ctx")):
+            for words in (("--max-context", "4096"), ("--context", "4096"), ("--context=4096",)):
+                out = modular_env.apply(cfg, asked(*words))
+                args = out["args"]
+                self.assertEqual((pair(args, flag), args.count(flag)), ([flag, "4096"], 1), (cfg["exe"], words))
+                self.assertEqual(modular_env.lines(out)[0].split(": ")[1], "--max-context 4096")
+            self.assertEqual(mf.FAMILY_SUPPORT[modular_env.family_of(cfg)].context[0], flag)
+
+    def test_the_profiles_own_spelling_stays_and_its_value_goes(self):
+        for cfg, spelled in (({**GLIMMER, "args": [*GLIMMER["args"], "--ctx", "32768"]}, "--ctx"),
+                             ({**GLIMMER, "args": [*GLIMMER["args"], "--capacity", "12288"]}, "--capacity"),
+                             ({**QWEN4, "args": [*QWEN4["args"], "--max-ctx", "8192"]}, "--max-ctx"),
+                             ({**INKLING, "args": [*INKLING["args"], "--ctx", "8192"]}, "--ctx"),
+                             ({**HY41, "args": [word.replace("--context", "--max-context") for word in HY41["args"]]}, "--max-context")):
+            args = modular_env.apply(cfg, asked("--max-context", "4096"))["args"]
+            self.assertEqual((pair(args, spelled), args.count(spelled)), ([spelled, "4096"], 1), spelled)
+            self.assertEqual(sum(args.count(name) for name in ("--context", "--max-context", "--ctx", "--capacity", "--max-ctx")), 1, args)
+        own = {**HY41, "user_args": ["--context", "999", "--expert-vram", "9"]}          # the person's own value gives way too
+        out = modular_env.apply(own, asked("--max-context", "4096"))
+        self.assertEqual((pair(out["args"], "--context"), out["user_args"]), (["--context", "4096"], ["--expert-vram", "9"]))
+
+    def test_the_variable_alone_and_zero(self):
+        for name in ("SHUNTMOD_MAX_CONTEXT", "STRATA_MAX_CONTEXT"):
+            self.assertEqual(pair(modular_env.apply(HY41, {name: "65536"})["args"], "--context"), ["--context", "65536"])
+        self.assertIs(modular_env.apply(HY41, asked("--max-context", "0")), HY41)        # 0: the profile's own context stays
+        self.assertEqual(asked("--max-context", "0"), {})
+        both = modular_env.apply(DSV41, asked("--tp", "2", "--max-context", "131072"))["args"]
+        self.assertEqual((pair(both, "--tp"), pair(both, "--max-context")), (["--tp", "2"], ["--max-context", "131072"]))
+        mock_engine = modular_env.apply(QWEN4, asked("--max-context", "4096"), engine=False)
+        self.assertEqual(mock_engine["args"], QWEN4["args"])                             # the mock engine keeps its arguments
+
+    def test_a_wrong_value_stops_the_start(self):
+        for env, part in (({"SHUNTMOD_MAX_CONTEXT": "32k"}, "SHUNTMOD_MAX_CONTEXT: a number of tokens, 0 or more, is expected, got '32k'"),
+                          ({"STRATA_MAX_CONTEXT": "-1"}, "STRATA_MAX_CONTEXT: a number of tokens")):
+            with self.assertRaises(mf.ModularFlagError) as caught:
+                modular_env.apply(HY41, env)
+            self.assertEqual(caught.exception.exit_code, 2)
+            self.assertIn(part, caught.exception.errors[0])
+        for words in (("--max-context", "-1"), ("--context", "many"), ("--max-context",), ("--max-context", str(2**31))):
+            with self.assertRaises(mf.ModularFlagError):
+                asked(*words)
+
+    def test_the_engine_does_not_read_the_variable_twice(self):
+        env = {"PATH": "/bin", **asked("--max-context", "4096")}
+        self.assertEqual({"SHUNTMOD_MAX_CONTEXT", "STRATA_MAX_CONTEXT"} & set(env), {"SHUNTMOD_MAX_CONTEXT", "STRATA_MAX_CONTEXT"})
+        self.assertEqual(modular_env.scrub(env), {"PATH": "/bin"})
+
+
+class Disable(unittest.TestCase):
+    """SHUNTMOD_DISABLE / STRATA_DISABLE = vision, prompt-cache, tools, thinking."""
+
+    def test_vision_off_starts_no_picture_reader(self):
+        for cfg, gone in ((HY41, ("--vision-shard",)), (QWEN4, ("--vision",)), (GLIMMER, ("--mmproj",)), (NANO, ("--mmproj",)),
+                          (INKLING, ("--vision",)), (DSV41, ("--mmproj",))):
+            for env in (asked("--no-vision"), {"SHUNTMOD_DISABLE": "vision"}, {"STRATA_DISABLE": "vision"}):
+                out = modular_env.apply(cfg, env)
+                self.assertIs(out["ui_vision_enabled"], False)
+                self.assertNotIn("vision", out)
+                for flag in gone:
+                    self.assertNotIn(flag, out["args"], (cfg["exe"], flag))
+                self.assertTrue(modular_env.disabled(out, "vision"))
+                self.assertFalse(modular_env.disabled(out, "tools"))
+        self.assertIn("--vision-shard", modular_env.apply(HY41, asked("--no-tools"))["args"])      # on until switched off
+
+    def test_dsv41_vision_off_is_the_engines_own_word(self):
+        cfg = modular_env.apply(DSV41, {"SHUNTMOD_DISABLE": "vision"})
+        args = dsv41_kind.engine_args(cfg, None, announce=False)
+        self.assertEqual(pair(args, "--vision"), ["--vision", "off"])
+        self.assertNotIn("--mmproj", args)
+
+    def test_prompt_cache_off_by_family(self):
+        self.assertEqual(modular_env.apply(HY41, {"SHUNTMOD_DISABLE": "prompt-cache"})[modular_env.MARK]["env"], {"STRATA_HY4_FLASH_NO_REUSE": "1"})
+        self.assertEqual(pair(modular_env.apply(QWEN4, {"STRATA_DISABLE": "prompt_cache"})["args"], "--prompt-cache"), ["--prompt-cache", "0"])
+        legacy = {"exe": "strata-hy4", "arch": "hy4flash", "args": ["--native", "m.strata", "--session-reuse", "1"]}
+        self.assertEqual(pair(modular_env.apply(legacy, {"SHUNTMOD_DISABLE": "prompt-cache"})["args"], "--session-reuse"), ["--session-reuse", "0"])
+        env = modular_env.engine_env({"KEEP": "1"}, modular_env.apply(DSV41, {"SHUNTMOD_DISABLE": "prompt-cache"}))
+        self.assertEqual(env, {"KEEP": "1", "STRATA_DS4_REUSE": "0"})
+        self.assertEqual(modular_env.engine_env({"KEEP": "1"}, DSV41), {"KEEP": "1"})
+
+    def test_tools_and_thinking(self):
+        out = modular_env.apply(QWEN4, {"SHUNTMOD_DISABLE": "tools,thinking"})
+        self.assertNotIn("mcp_servers", out)                                              # no MCP server is started: nothing injects tools
+        self.assertEqual(out["reasoning_effort"], "none")                                 # a request that names no level runs without thinking
+        self.assertTrue(modular_env.disabled(out, "tools") and modular_env.disabled(out, "thinking"))
+        self.assertEqual(out["args"], QWEN4["args"])                                      # the engine's own line is the profile's
+        self.assertEqual(modular_env.lines(out), ["[strata] modular flags (qwen4): --no-tools --no-thinking"])
+        req = {"model": "m", "messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "tool_calls": [{"id": "1"}]}],
+               "tools": [{"type": "function"}], "tool_choice": "auto", "parallel_tool_calls": True, "functions": [], "strata_mcp": True}
+        self.assertEqual(modular_env.without_tools(req), {"model": "m", "messages": req["messages"]})
+        plain = {"model": "m", "messages": []}
+        self.assertIs(modular_env.without_tools(plain), plain)
+        self.assertFalse(modular_env.disabled(QWEN4, "tools"))
+
+    def test_the_mock_engine_takes_only_the_switches(self):
+        out = modular_env.apply(QWEN4, asked("--tp", "4", "--expert-predictor", "net.gguf", "--no-thinking"), engine=False)
+        self.assertEqual((out["args"], out["reasoning_effort"], out[modular_env.MARK]["family"]), (QWEN4["args"], "none", None))
+
+    def test_the_engines_environment_has_each_setting_once(self):
+        env = {"PATH": "/bin", **asked("--tp", "2", "--cvec", "a.gguf", "--cvec-layers", "1:2", "--offload", "ram", "--specdec", "off",
+                                       "--no-vision"), "STRATA_HY4_FLASH_EP": "4", "SHUNTMOD_HY41_TP_HEAD": "1"}
+        self.assertEqual(modular_env.scrub(env), {"PATH": "/bin", "STRATA_HY4_FLASH_EP": "4", "SHUNTMOD_HY41_TP_HEAD": "1"})
+
+
+class Hy41Kind(unittest.TestCase):
+    """The packaged `shuntmod-hy4` starts the direct Hy4.1 GGUF engine too: its arguments say so before its name does."""
+
+    def test_the_arguments_are_asked_before_the_name(self):
+        direct = ["--native", "/m/Maya-S-00001-of-00002.gguf", "--hy41-direct", "--vision-shard", "/m/mmproj.gguf"]
+        for exe in ("/opt/shuntmod/shuntmod-hy4", "strata-hy4", r"C:\\x\\shuntmod-hy4.exe", "component:strata-hy4"):
+            self.assertFalse(hy4_kind.is_hy4({"exe": exe, "arch": "hy4-flash", "args": direct}), exe)
+            self.assertFalse(hy4_kind.is_hy4({"exe": exe, "args": direct}), exe)
+            self.assertFalse(hy4_kind.is_hy4({"exe": exe, "arch": "hy4flash", "args": direct}), exe)       # --hy41-direct is only the direct engine's
+            self.assertFalse(hy4_kind.is_hy4({"exe": exe, "args": ["--native", "/m/Hy4.1.GGUF"]}), exe)
+            self.assertFalse(hy4_kind.is_hy4({"exe": exe, "args": ["--model", "/m/hy41.gguf"]}), exe)
+        self.assertFalse(hy4_kind.is_hy4_exe("/opt/shuntmod/shuntmod-hy4", direct))
+        self.assertTrue(hy4_kind.is_direct_gguf(direct))
+        self.assertTrue(hy4_kind.is_direct_gguf(["--hy41-direct"]))
+        self.assertFalse(hy4_kind.is_direct_gguf(["--native", "m.strata"]))
+        self.assertFalse(hy4_kind.is_direct_gguf(None))
+        self.assertFalse(hy4_kind.is_direct_gguf(["--native"]))
+
+    def test_the_strata_program_is_still_itself(self):
+        legacy = ["--native", "/m/hy4-flash-sq-64.strata", "--engram", "/m/e.strata", "--max-context", "131072"]
+        for cfg in ({"arch": "hy4flash"}, {"exe": "component:strata-hy4"}, {"exe": r"C:\\x\\strata-hy4.exe"},
+                    {"exe": "/opt/shuntmod/shuntmod-hy4", "args": legacy}, {"exe": "strata-hy4", "arch": "hy4flash", "args": ["--model", "m.gguf"]}):
+            self.assertTrue(hy4_kind.is_hy4(cfg), cfg)
+        self.assertTrue(hy4_kind.is_hy4_exe("/opt/shuntmod/shuntmod-hy4"))
+        self.assertTrue(hy4_kind.is_hy4_exe("/opt/shuntmod/shuntmod-hy4", legacy))
+        self.assertFalse(hy4_kind.is_hy4({"exe": "/opt/shuntmod/shuntmod", "args": legacy}))
+        self.assertFalse(hy4_kind.is_hy4(None))
+
+    def test_cvec_takes_the_products_engine_names(self):
+        from strata_control import hy41_cvec
+        self.assertEqual([hy41_cvec.engine_name(name) for name in ("strata", "shuntmod", "shuntmod-hy4", "mock")], ["strata", "strata", "strata", "mock"])
+        with tempfile.TemporaryDirectory() as folder:
+            vec = Path(folder) / "vec.gguf"
+            vec.write_bytes(b"x")
+            for engine in hy41_cvec.ENGINES:
+                parser = argparse.ArgumentParser()
+                cfg = {"arch": "hy4-flash", "args": ["--native", "m.gguf", "--hy41-direct"]}
+                hy41_cvec.apply(parser, argparse.Namespace(engine=engine, cvec=vec, cvec_scale=-0.5, cvec_layers="1:41"), cfg)
+                self.assertEqual(cfg["args"][:6], ["--cvec", str(vec.resolve()), "--cvec-scale", "-0.5", "--cvec-layers", "1:41"], engine)
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                hy41_cvec.apply(argparse.ArgumentParser(), argparse.Namespace(engine="mock", cvec=vec, cvec_scale=None, cvec_layers=None),
+                                {"arch": "hy4-flash", "args": ["--hy41-direct"]})
+
+
+SERVER_PACKAGES = ("jinja2", "yaml", "regex", "psutil", "requests", "numpy", "PIL")
+
+
+def have_server() -> bool:
+    import importlib.util
+    return all(importlib.util.find_spec(name) is not None for name in SERVER_PACKAGES)
+
+
+@unittest.skipUnless(have_server(), "the API server's packages are not installed")
+class Server(unittest.TestCase):
+    """The same settings through serve.server: the engine's arguments and environment, the request defaults, and exit code 2."""
+
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, {})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        for name in mf.ENV_NAMES:
+            for prefix in (mf.ENV_PREFIX, mf.LEGACY_ENV_PREFIX):
+                os.environ.pop(prefix + name, None)
+
+    def test_engine_args_and_child_env(self):
+        from serve import server
+        os.environ.update(asked("--parallel", "tp", "--tp", "4", "--cvec", "vec.gguf:1.0", "--specdec", "dfly", "--no-prompt-cache"))
+        cfg = modular_env.apply(HY41)
+        args = server.engine_args(cfg, None, announce=False)
+        for words in (["--tp", "4"], ["--cvec", at("vec.gguf")], ["--cvec-scale", "1.0"], ["--draft", "dfly"]):
+            self.assertEqual(pair(args, words[0]), words, args)
+        env = server.child_env(cfg)
+        self.assertEqual(env.get("STRATA_HY4_FLASH_NO_REUSE"), "1")
+        for name in mf.ENV_NAMES:
+            for prefix in (mf.ENV_PREFIX, mf.LEGACY_ENV_PREFIX):
+                self.assertNotIn(prefix + name, env)
+
+    def test_the_direct_engine_under_the_hy4_name_keeps_its_pictures(self):
+        from serve import server
+        cfg = {"exe": "/opt/shuntmod/shuntmod-hy4", "args": list(HY41["args"])}
+        server._autocorrect_shape_config(cfg)
+        self.assertEqual(cfg["arch"], "hy4-flash")                                        # the generic start: Hy4FlashPictures reads its images
+        self.assertEqual(cfg["exe"], "/opt/shuntmod/shuntmod-hy4")
+        self.assertEqual(server.engine_args(cfg, None, announce=False)[:len(HY41["args"])], HY41["args"])
+        wrong = {"exe": "/opt/shuntmod/shuntmod-hy4", "arch": "hy4flash", "args": list(HY41["args"])}
+        server._autocorrect_shape_config(wrong)
+        self.assertEqual(wrong["arch"], "hy4-flash")
+        legacy = {"exe": "/opt/shuntmod/shuntmod-hy4", "args": ["--native", "/m/hy4-flash-sq-64.strata"]}
+        server._autocorrect_shape_config(legacy)
+        self.assertEqual(legacy["arch"], hy4_kind.ARCH)
+
+    def test_glimmer_sends_its_cache_key_with_every_request(self):
+        from serve import server
+        self.addCleanup(setattr, server.StrataEngine, "prefix_cache_off", False)
+        self.assertNotIn("cache_prompt", server.StrataEngine.sampling_keys({"temperature": 0.7}, muse=True))
+        server.StrataEngine.prefix_cache_off = True
+        self.assertTrue(server.StrataEngine.sampling_keys({"temperature": 0.7}, muse=True).endswith(" cache_prompt=0"))
+        self.assertNotIn("cache_prompt", server.StrataEngine.sampling_keys({"temperature": 0.7}))            # only the engine that has the key
+
+    def test_requests_lose_their_tools_and_think_only_when_asked(self):
+        from serve import server
+        svc = server.Service.__new__(server.Service)
+        svc.shared, svc.config_effort = {"reasoning_effort": "high"}, "medium"
+        svc.tools_off = svc.thinking_off = False
+        req = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "tools": [{"type": "function", "function": {"name": "f"}}], "tool_choice": "auto"}
+        with mock.patch.object(server.Service, "default_output_cap", lambda self: None):
+            kept = svc.with_shared(dict(req), "openai")
+            self.assertEqual((kept["tools"], kept["reasoning_effort"]), (req["tools"], "high"))
+            svc.tools_off = svc.thinking_off = True
+            self.assertEqual(svc.effort_default(), "none")                                # whatever the Chat settings saved
+            off = svc.with_shared(dict(req), "openai")
+            self.assertEqual(off, {"model": "m", "messages": req["messages"], "reasoning_effort": "none"})
+            self.assertEqual(svc.with_shared({**req, "reasoning_effort": "high"}, "openai")["reasoning_effort"], "high")   # a request's own word wins
+            other = svc.with_shared({"model": "m", "messages": req["messages"], "tools": [{"name": "f"}]}, "anthropic")
+            self.assertEqual(other, {"model": "m", "messages": req["messages"], "thinking": {"type": "disabled"}})
+
+    def test_main_stops_with_exit_code_2(self):
+        from serve import server
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "qwen4.json"
+            path.write_text(json.dumps({"exe": str(Path(folder) / "shuntmod"), "args": ["--native", str(Path(folder) / "q.gguf"), "--serve"],
+                                        "cwd": folder, "model_name": "qwen4"}), encoding="utf-8")
+            for env, part in (({"SHUNTMOD_TP": "2"}, "--tp 2: Qwen4 does not take it"),
+                              ({"STRATA_EXPERT_PREDICTOR": "/n/net.gguf"}, "--expert-predictor: Qwen4 does not take it"),
+                              ({"SHUNTMOD_OFFLOAD": "disk"}, "SHUNTMOD_OFFLOAD: vram, ram or nvme is expected")):
+                err = io.StringIO()
+                with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(SystemExit) as caught:
+                        server.main(["--engine", "strata", "--config", str(path), "--port", "0"])
+                self.assertEqual(caught.exception.code, 2, env)
+                self.assertIn(part, err.getvalue(), env)
+
+
+if __name__ == "__main__":
+    unittest.main()

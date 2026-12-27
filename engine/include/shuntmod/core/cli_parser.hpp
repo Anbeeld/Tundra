@@ -10,6 +10,7 @@
 //   --specdec <auto|dflash2|dfly|dspark|mtp|off>   SHUNTMOD_SPECDEC
 //   --router-plugin <name[:arg]>          SHUNTMOD_ROUTER_PLUGIN
 //   --looped-adapter <path.gguf>          SHUNTMOD_LOOPED_ADAPTER
+//   --max-context <N>                     SHUNTMOD_MAX_CONTEXT    (--context <N> is the same; 0: the model's default)
 //   --no-vision --no-prompt-cache --no-tools --no-thinking
 //                                         SHUNTMOD_DISABLE=vision,prompt-cache,tools,thinking
 //
@@ -19,7 +20,10 @@
 // Kept working from before:
 //   --parallel <N>            a number is the family's own request count: left alone
 //   --cvec FILE --cvec-scale S --cvec-layers FIRST:LAST   (or "--cvec-layers FIRST LAST")
+//   --cvec-layers also travels as SHUNTMOD_CVEC_LAYERS: one FIRST:LAST for each --cvec, ';' between them
 //   --expert-profile FILE     recorded as the read-only expert profile, and left in place
+//   --max-context N, --context N   recorded as max_context, and left in place: each engine
+//                             takes its context under its own flag
 #pragma once
 #include <functional>
 #include <optional>
@@ -44,7 +48,8 @@ std::optional<SpecDecKind> parse_specdec_kind(std::string_view text) noexcept;
 
 constexpr bool is_valid_parallel_degree(int degree) noexcept { return degree == 1 || degree == 2 || degree == 4; }
 
-// "path.gguf" or "path.gguf:scale". The scale is a finite number, zero or more.
+// "path.gguf" or "path.gguf:scale". The scale is any finite number: a negative one
+// steers away from the direction.
 // A Windows drive letter ("C:\vec.gguf") is part of the path.
 bool parse_control_vec(std::string_view text, ControlVecSpec& out, std::string& error);
 
@@ -64,6 +69,7 @@ struct ParseResult {
     // What the core did not take, in order: family flags, --serve, positionals, the
     // family's own "--parallel N". Every unified flag is gone from this list, so a
     // runner that still reads --tp or --cvec itself must take them from `config`.
+    // Two are recorded and also left here: --expert-profile and --max-context / --context.
     std::vector<std::string> passthrough;
     std::vector<std::string> errors;      // empty: the config can be used
     std::vector<std::string> warnings;

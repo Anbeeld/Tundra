@@ -6,17 +6,24 @@
     --offload vram|ram|nvme          SHUNTMOD_OFFLOAD
     --expert-predictor FILE.gguf     SHUNTMOD_EXPERT_PREDICTOR
     --cvec FILE.gguf[:SCALE]         SHUNTMOD_CVEC          (repeatable; ';' between entries)
+    --cvec-scale SCALE               the scale of the --cvec before it (any finite number)
+    --cvec-layers FIRST:LAST         SHUNTMOD_CVEC_LAYERS   (the layers of the --cvec before it)
     --specdec auto|dflash2|dfly|dspark|mtp|off   SHUNTMOD_SPECDEC
     --router-plugin NAME[:ARG]       SHUNTMOD_ROUTER_PLUGIN
     --looped-adapter FILE.gguf       SHUNTMOD_LOOPED_ADAPTER
+    --max-context N                  SHUNTMOD_MAX_CONTEXT   (--context N is the same; 0 keeps the profile's)
     --no-vision --no-prompt-cache --no-tools --no-thinking
                                      SHUNTMOD_DISABLE=vision,prompt-cache,tools,thinking
 
-The Terminal checks them before anything starts and hands them to the engine through
-the environment, under both the SHUNTMOD_ and the STRATA_ name. The engine reads the
-same grammar (engine/include/shuntmod/core/cli_parser.hpp), so a flag means the same
-in `serve` and in a direct run of an engine program. A flag wins over SHUNTMOD_<NAME>,
-which wins over STRATA_<NAME>.
+The Terminal checks them before anything starts and writes what was settled to the
+environment, under both the SHUNTMOD_ and the STRATA_ name. `serve` reads them back
+(terminal/serve/modular_env.py), checks them against the model family of the profile
+and puts them into the arguments of the engine it starts. A flag the family's engine
+cannot take stops the start with exit code 2: nothing is dropped in silence
+(FAMILY_SUPPORT below). The engine's own parser reads the same grammar
+(engine/include/shuntmod/core/cli_parser.hpp), so a flag means the same in `serve`
+and in a direct run of an engine program. A flag wins over SHUNTMOD_<NAME>, which
+wins over STRATA_<NAME>.
 
 `--parallel N` with a number keeps its meaning: the requests served at once.
 Vision, Prompt Cache, Tools and Thinking stay on for every model that supports them
@@ -45,14 +52,21 @@ LEGACY_ENV_PREFIX = "STRATA_"
 #: The commands that take the flags. Everything else is left to its own parser.
 COMMANDS = ("serve",)
 #: The variables this module owns, without their prefix.
-ENV_NAMES = ("PARALLEL", "TP", "EP", "OFFLOAD", "EXPERT_PREDICTOR", "CVEC", "SPECDEC", "ROUTER_PLUGIN",
-             "LOOPED_ADAPTER", "DISABLE")
+ENV_NAMES = ("PARALLEL", "TP", "EP", "OFFLOAD", "EXPERT_PREDICTOR", "CVEC", "CVEC_LAYERS", "SPECDEC",
+             "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE")
 
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _PLUGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::.+)?", re.DOTALL)
 _FLOAT32_MAX = 3.4028234663852886e38
-_VALUE_FLAGS = ("--tp", "--ep", "--offload", "--expert-predictor", "--cvec", "--specdec", "--router-plugin",
-                "--looped-adapter")
+_INTEGER = re.compile(r"[+-]?\d+")
+_VALUE_FLAGS = ("--tp", "--ep", "--offload", "--expert-predictor", "--cvec", "--cvec-scale", "--cvec-layers",
+                "--specdec", "--router-plugin", "--looped-adapter", "--max-context", "--context")
+#: Two spellings of one flag: the value is kept under the first.
+_ALIASES = {"--context": "--max-context"}
+#: The largest context the engine's parser reads (a C int).
+_INT_MAX = 2**31 - 1
+#: Flags that change the --cvec written before them.
+_CVEC_FOLLOWERS = ("--cvec-scale", "--cvec-layers")
 _SWITCHES = {"--no-vision": "vision", "--no-prompt-cache": "prompt_cache", "--no-tools": "tools",
              "--no-thinking": "thinking"}
 
@@ -65,14 +79,21 @@ modular engine options (every model family):
   --ep 1|2|4                   expert parallel degree (SHUNTMOD_EP, default 1)
   --offload vram|ram|nvme      where experts live beyond VRAM (SHUNTMOD_OFFLOAD, default vram)
   --expert-predictor FILE.gguf a trained predictor that prefetches experts (SHUNTMOD_EXPERT_PREDICTOR)
-  --cvec FILE.gguf[:SCALE]     a control vector, repeatable (SHUNTMOD_CVEC, ';' between entries)
+  --cvec FILE.gguf[:SCALE]     a control vector, repeatable (SHUNTMOD_CVEC, ';' between entries);
+                               a negative scale steers away from the direction
+  --cvec-scale SCALE           the scale of the --cvec before it
+  --cvec-layers FIRST:LAST     the layers of the --cvec before it (SHUNTMOD_CVEC_LAYERS)
   --specdec auto|dflash2|dfly|dspark|mtp|off
                                speculative decoding (SHUNTMOD_SPECDEC, default auto)
   --router-plugin NAME[:ARG]   a custom expert router hook (SHUNTMOD_ROUTER_PLUGIN)
   --looped-adapter FILE.gguf   a recurrent depth-looping adapter (SHUNTMOD_LOOPED_ADAPTER)
+  --max-context N              the context in tokens (SHUNTMOD_MAX_CONTEXT); --context N is
+                               the same. 0 or not given: the context the profile sets
   --no-vision --no-prompt-cache --no-tools --no-thinking
                                switch off what is on by default when the model supports it
                                (SHUNTMOD_DISABLE=vision,prompt-cache,tools,thinking)
+
+A flag the model family of the profile cannot take stops the start with exit code 2.
 """
 
 
@@ -90,9 +111,18 @@ class ModularFlagError(ValueError):
 class ControlVec:
     path: str
     scale: float = 1.0
+    layer_begin: int = 0                # the first layer it steers
+    layer_end: int = -1                 # the last one; -1 is the model's last layer
 
     def spec(self) -> str:
         return f"{self.path}:{self.scale!r}"
+
+    def ranged(self) -> bool:
+        return self.layer_begin != 0 or self.layer_end != -1
+
+    def layers(self) -> str:
+        """`FIRST:LAST`, or nothing when it steers every layer."""
+        return f"{self.layer_begin}:{self.layer_end}" if self.ranged() else ""
 
 
 @dataclass
@@ -103,16 +133,35 @@ class ModularConfig:
     parallel_explicit: bool = False     # --parallel or SHUNTMOD_PARALLEL named the mode
     tp: int = 1
     ep: int = 1
+    tp_named: bool = False              # --tp or SHUNTMOD_TP was given: `--tp 1` then replaces a profile's own degree
+    ep_named: bool = False
     offload: str = "vram"
     expert_predictor: str = ""
     cvec: list = field(default_factory=list)
     specdec: str = "auto"
     router_plugin: str = ""
     looped_adapter: str = ""
+    max_context: int = 0                # tokens of context; 0 keeps what the profile sets
     vision: bool = True
     prompt_cache: bool = True
     tools: bool = True
     thinking: bool = True
+
+    def split_named(self) -> bool:
+        """Did the command line or the environment say how the cards share the model? Then a profile's own split gives way."""
+        return self.parallel_explicit or self.tp_named or self.ep_named
+
+    def ranks(self) -> int:
+        """How many GPUs the degrees ask for. One rank is one GPU, whatever --parallel says."""
+        return max(self.tp, self.ep) if self.parallel != "hybrid" else self.tp * self.ep
+
+    def disabled(self) -> list:
+        """The capabilities switched off, in the order of CAPABILITIES."""
+        return [name for name in CAPABILITIES if not getattr(self, name)]
+
+    def engine_settings(self) -> list:
+        """The flags that reach the engine (everything but the four --no-... switches), as typed."""
+        return [word for word in self.to_argv() if word not in _SWITCHES]
 
     def to_env(self, legacy: bool = True) -> dict:
         """The settings that differ from the defaults, as SHUNTMOD_ variables (and their
@@ -120,9 +169,9 @@ class ModularConfig:
         values = {}
         if self.parallel_explicit:
             values["PARALLEL"] = self.parallel
-        if self.tp != 1:
+        if self.tp != 1 or self.tp_named:
             values["TP"] = str(self.tp)
-        if self.ep != 1:
+        if self.ep != 1 or self.ep_named:
             values["EP"] = str(self.ep)
         if self.offload != "vram":
             values["OFFLOAD"] = self.offload
@@ -130,12 +179,16 @@ class ModularConfig:
             values["EXPERT_PREDICTOR"] = self.expert_predictor
         if self.cvec:
             values["CVEC"] = ";".join(vec.spec() for vec in self.cvec)
+            if any(vec.ranged() for vec in self.cvec):      # one entry for each vector, in the same order
+                values["CVEC_LAYERS"] = ";".join(vec.layers() for vec in self.cvec)
         if self.specdec != "auto":
             values["SPECDEC"] = self.specdec
         if self.router_plugin:
             values["ROUTER_PLUGIN"] = self.router_plugin
         if self.looped_adapter:
             values["LOOPED_ADAPTER"] = self.looped_adapter
+        if self.max_context:
+            values["MAX_CONTEXT"] = str(self.max_context)
         disabled = [name.replace("_", "-") for name in CAPABILITIES if not getattr(self, name)]
         if disabled:
             values["DISABLE"] = ",".join(disabled)
@@ -149,9 +202,9 @@ class ModularConfig:
         argv = []
         if self.parallel_explicit:
             argv += ["--parallel", self.parallel]
-        if self.tp != 1:
+        if self.tp != 1 or self.tp_named:
             argv += ["--tp", str(self.tp)]
-        if self.ep != 1:
+        if self.ep != 1 or self.ep_named:
             argv += ["--ep", str(self.ep)]
         if self.offload != "vram":
             argv += ["--offload", self.offload]
@@ -159,14 +212,123 @@ class ModularConfig:
             argv += ["--expert-predictor", self.expert_predictor]
         for vec in self.cvec:
             argv += ["--cvec", vec.spec()]
+            if vec.ranged():
+                argv += ["--cvec-layers", vec.layers()]
         if self.specdec != "auto":
             argv += ["--specdec", self.specdec]
         if self.router_plugin:
             argv += ["--router-plugin", self.router_plugin]
         if self.looped_adapter:
             argv += ["--looped-adapter", self.looped_adapter]
+        if self.max_context:
+            argv += ["--max-context", str(self.max_context)]
         argv += [flag for flag, name in _SWITCHES.items() if not getattr(self, name)]
         return argv
+
+
+@dataclass(frozen=True)
+class FamilySupport:
+    """What the packaged engine of one model family takes from `serve`. Everything else is refused."""
+
+    label: str                          # the family as the documentation names it
+    tp: tuple = (1,)                    # --tp degrees
+    ep: tuple = (1,)                    # --ep degrees
+    offload: tuple = ("vram",)          # --offload tiers
+    specdec: tuple = ("auto", "off")    # --specdec kinds
+    cvec: int = 0                       # control vectors at once: 0, 1 or MANY
+    cvec_scale: bool = True             # a --cvec scale other than 1
+    cvec_layers: bool = True            # --cvec-layers
+    cvec_shared_layers: bool = False    # every vector has to name the same layers
+    expert_predictor: bool = False
+    router_plugin: bool = False
+    looped_adapter: bool = False
+    prompt_cache_switch: bool = True    # --no-prompt-cache
+    context: tuple = ("--max-context",)  # --max-context: the engine's own flag, then other spellings a profile may use
+    multi_gpu: str = ""                 # how this family uses several cards when it is not --tp / --ep
+    notes: dict = field(default_factory=dict, hash=False, compare=False)
+
+
+MANY = 64
+#: The families' engines as packaged. `serve` checks a start against this table, and the README table is written
+#: from it: a new engine ability is one more word here and one more branch in serve/modular_env.py.
+FAMILY_SUPPORT = {
+    "hy41": FamilySupport(
+        "Hy4.1", tp=(1, 2, 4), ep=(1, 2, 4), offload=OFFLOAD_TIERS, specdec=("auto", "dfly", "mtp", "off"), cvec=MANY,
+        context=("--context", "--max-context"),
+        notes={"offload": "ram and nvme place the Engram table (--engram-mode)",
+               "hybrid": "it shares the model by tensor parallel or by expert parallel, not both: "
+                         "use --tp 2|4 or --ep 2|4"}),
+    "qwen4": FamilySupport(
+        "Qwen4", offload=OFFLOAD_TIERS, specdec=("auto", "dflash2", "mtp", "off"), cvec=MANY,
+        cvec_shared_layers=True, looped_adapter=True, context=("--max-context", "--max-ctx"),
+        multi_gpu='it serves on one GPU; more cards are a layer split set in the profile ("gpu": [0, 1])'),
+    "glimmer": FamilySupport(
+        "Glimmer", specdec=("auto", "dflash2", "off"), context=("--max-context", "--ctx", "--capacity", "--max-ctx"),
+        multi_gpu="it is a dense model; two cards are a layer split set in the profile (--gpus 2)",
+        notes={"offload": "a dense model has no experts to move"}),
+    "nano": FamilySupport(
+        "Nano", offload=("vram", "ram"), specdec=("auto", "mtp", "off"), prompt_cache_switch=False, context=("--ctx",),
+        multi_gpu="it serves on one or two cards set in the profile (--gpus 2)",
+        notes={"offload": "the experts the card cannot hold stay in RAM; there is no NVMe tier"}),
+    "inkling": FamilySupport(
+        "Inkling", offload=OFFLOAD_TIERS, specdec=("auto", "dspark", "off"), cvec=1, cvec_scale=False,
+        cvec_layers=False, prompt_cache_switch=False, context=("--max-context", "--ctx"),
+        multi_gpu='more cards are a layer split set in the profile ("gpu": [0, 1])'),
+    "dsv41": FamilySupport(
+        "DeepSeek V4.1", tp=(1, 2, 4), offload=OFFLOAD_TIERS, specdec=("auto", "dspark", "dfly", "off"),
+        notes={"ep": "it shares the model by tensor parallel: use --tp 2 or --tp 4"}),
+    # Engines of the Terminal that are not one of the six modular families: the four --no-... switches and
+    # --max-context reach them.
+    "hy4": FamilySupport("Hy4-Flash (.strata)", specdec=("auto", "dfly", "off"), context=("--max-context", "--context")),
+    "ling32": FamilySupport("Ling-3.2-Air", prompt_cache_switch=False, context=("--ctx",)),
+}
+
+
+def family_errors(family: str, config: "ModularConfig") -> list:
+    """Every setting of `config` the engine of `family` cannot take, one line each. An empty list starts."""
+    rules = FAMILY_SUPPORT[family]
+    name = rules.label
+    errors = []
+
+    def refuse(flag: str, why: str) -> None:
+        errors.append(f"{flag}: {name} does not take it: {why}")
+
+    if config.parallel == "hybrid":
+        refuse("--parallel hybrid", rules.notes.get("hybrid") or rules.notes.get("ep") or rules.multi_gpu
+               or "no engine serves a hybrid split yet")
+    else:
+        if config.tp not in rules.tp:
+            refuse(f"--tp {config.tp}", rules.multi_gpu or "it serves on one GPU")
+        if config.ep not in rules.ep:
+            refuse(f"--ep {config.ep}", rules.notes.get("ep") or rules.multi_gpu or "it serves on one GPU")
+    if config.offload not in rules.offload:
+        refuse(f"--offload {config.offload}", rules.notes.get("offload") or "its experts stay in VRAM")
+    if config.specdec not in rules.specdec:
+        refuse(f"--specdec {config.specdec}", "its drafters are " + ", ".join(rules.specdec[1:-1]) +
+               " (auto picks the model's own, off drafts nothing)")
+    if config.expert_predictor and not rules.expert_predictor:
+        refuse("--expert-predictor", "its serve engine has no predictor hook")
+    if config.router_plugin and not rules.router_plugin:
+        refuse("--router-plugin", "its serve engine has no router hook")
+    if config.looped_adapter and not rules.looped_adapter:
+        refuse("--looped-adapter", "its serve engine loads no looped adapter")
+    if config.cvec:
+        if not rules.cvec:
+            refuse("--cvec", "its serve engine loads no control vector")
+        else:
+            if len(config.cvec) > rules.cvec:
+                refuse("--cvec", f"it loads one control vector, {len(config.cvec)} were given")
+            if not rules.cvec_scale and any(vec.scale != 1.0 for vec in config.cvec):
+                refuse("--cvec", "it applies the vector as the file has it: leave the scale out (1.0)")
+            if not rules.cvec_layers and any(vec.ranged() for vec in config.cvec):
+                refuse("--cvec-layers", "it applies the vector to the layers the file names")
+            elif rules.cvec_shared_layers and len({vec.layers() for vec in config.cvec}) > 1:
+                refuse("--cvec-layers", "every control vector of one start has to name the same layers")
+            if rules.cvec > 1 and any("," in vec.path for vec in config.cvec):
+                refuse("--cvec", "a control vector path cannot contain ','")
+    if not config.prompt_cache and not rules.prompt_cache_switch:
+        refuse("--no-prompt-cache", "its engine keeps the start of a conversation by itself and has no switch for it")
+    return errors
 
 
 def derive_parallel(tp: int, ep: int) -> str:
@@ -182,8 +344,9 @@ def derive_parallel(tp: int, ep: int) -> str:
 
 
 def parse_cvec(text: str) -> ControlVec:
-    """`FILE` or `FILE:SCALE`. The scale is a finite number, zero or more. A Windows
-    drive letter (C:\\vec.gguf) is part of the path. ValueError says what is wrong."""
+    """`FILE` or `FILE:SCALE`. The scale is any finite number: a negative one steers away
+    from the direction. A Windows drive letter (C:\\vec.gguf) is part of the path.
+    ValueError says what is wrong."""
     text = text.strip()
     if not text:
         raise ValueError("a file is expected")
@@ -199,11 +362,32 @@ def parse_cvec(text: str) -> ControlVec:
     scale = float(tail)
     if not math.isfinite(scale) or abs(scale) > _FLOAT32_MAX:
         raise ValueError(f"the scale must be a finite number, got '{tail}'")
-    if scale < 0:
-        raise ValueError(f"the scale cannot be negative, got '{tail}'")
     if not head:
         raise ValueError("a file is expected before ':'")
     return ControlVec(head, scale + 0.0)
+
+
+def parse_scale(text: str) -> float:
+    """The value of --cvec-scale: any finite number that fits a 32-bit float."""
+    text = text.strip()
+    if not _NUMBER.fullmatch(text):
+        raise ValueError(f"a finite number is expected, got '{text}'")
+    scale = float(text)
+    if not math.isfinite(scale) or abs(scale) > _FLOAT32_MAX:
+        raise ValueError(f"a finite number is expected, got '{text}'")
+    return scale + 0.0
+
+
+def parse_layers(text: str):
+    """`FIRST:LAST` -> (first, last). LAST -1 is the model's last layer."""
+    first, colon, last = text.strip().partition(":")
+    first, last = first.strip(), last.strip()
+    if not colon or not _INTEGER.fullmatch(first) or not _INTEGER.fullmatch(last):
+        raise ValueError(f"FIRST:LAST with 0 <= FIRST <= LAST is expected, got '{text.strip()}'")
+    begin, end = int(first), int(last)
+    if begin < 0 or end < -1 or (end != -1 and end < begin):
+        raise ValueError(f"FIRST:LAST with 0 <= FIRST <= LAST is expected, got '{text.strip()}'")
+    return begin, end
 
 
 def _env(environ, suffix: str):
@@ -270,6 +454,13 @@ class _Reader:
             return None
         return vec
 
+    def tokens(self, origin: str, text: str):
+        """A context in tokens: a whole number, 0 or more. 0 keeps what the profile sets."""
+        if not re.fullmatch(r"\+?\d+", text.strip()) or int(text) > _INT_MAX:
+            self.fail(origin, f"a number of tokens, 0 or more, is expected, got '{text}'")
+            return None
+        return int(text)
+
     def plugin(self, origin: str, text: str):
         if not _PLUGIN.fullmatch(text):
             self.fail(origin, f"name or name:arg is expected, got '{text}'")
@@ -286,7 +477,9 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
     environ = os.environ if environ is None else environ
     read = _Reader(cwd)
     config = ModularConfig()
-    given = {}                          # flag -> its last value (--cvec: every value)
+    given = {}                          # flag -> its last value
+    typed = {}                          # flag -> the spelling that was typed (--context for --max-context)
+    vectors = None                      # --cvec, in order: [text, scale or None, (first, last) or None]
     switches = set()
     rest = []
     words = list(argv)
@@ -321,17 +514,35 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
             i += 1
         if value is None or not value.strip():
             read.fail(flag, "a value is expected")
+            if flag == "--cvec" and vectors is None:
+                vectors = []            # the command line still replaces SHUNTMOD_CVEC
             continue
         value = value.strip()
         if flag == "--cvec":
-            given.setdefault(flag, []).append(value)
+            vectors = (vectors or []) + [[value, None, None]]
+        elif flag in _CVEC_FOLLOWERS:
+            if flag == "--cvec-layers" and not eq and ":" not in value and i < len(words) \
+                    and _INTEGER.fullmatch(value) and _INTEGER.fullmatch(words[i].strip()):
+                value = f"{value}:{words[i].strip()}"       # the two-word form: --cvec-layers FIRST LAST
+                i += 1
+            if not vectors:
+                read.fail(flag, "it follows the --cvec it belongs to")
+                continue
+            try:
+                if flag == "--cvec-scale":
+                    vectors[-1][1] = parse_scale(value)
+                else:
+                    vectors[-1][2] = parse_layers(value)
+            except ValueError as exc:
+                read.fail(flag, str(exc))
         else:
-            given[flag] = value
+            given[_ALIASES.get(flag, flag)] = value
+            typed[_ALIASES.get(flag, flag)] = flag
 
     def setting(flag: str, suffix: str):
         """(origin, text) from the command line, else from the environment."""
         if flag in given:
-            return flag, given[flag]
+            return typed[flag], given[flag]
         found = _env(environ, suffix)
         return found if found else (None, None)
 
@@ -346,6 +557,7 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
             degree = read.degree(origin, text)
             if degree:
                 setattr(config, name, degree)
+                setattr(config, name + "_named", True)
     origin, text = setting("--offload", "OFFLOAD")
     if text is not None:
         config.offload = read.choice(origin, text, OFFLOAD_TIERS, "vram, ram or nvme") or config.offload
@@ -362,16 +574,43 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
     origin, text = setting("--router-plugin", "ROUTER_PLUGIN")
     if text is not None:
         config.router_plugin = read.plugin(origin, text) or ""
-    if "--cvec" in given:
-        items, origin = given["--cvec"], "--cvec"
+    origin, text = setting("--max-context", "MAX_CONTEXT")
+    if text is not None:
+        config.max_context = read.tokens(origin, text) or 0
+    if vectors is not None:             # the command line replaces SHUNTMOD_CVEC and SHUNTMOD_CVEC_LAYERS
+        for text, scale, layers in vectors:
+            vec = read.cvec("--cvec", text, check_files)
+            if vec:
+                if scale is not None:
+                    vec.scale = scale
+                if layers is not None:
+                    vec.layer_begin, vec.layer_end = layers
+                config.cvec.append(vec)
     else:
         found = _env(environ, "CVEC")
-        origin = found[0] if found else None
-        items = [item.strip() for item in found[1].split(";") if item.strip()] if found else []
-    for item in items:
-        vec = read.cvec(origin, item, check_files)
-        if vec:
-            config.cvec.append(vec)
+        ranges = _env(environ, "CVEC_LAYERS")
+        entries = [item.strip() for item in found[1].split(";") if item.strip()] if found else []
+        read_all = True
+        for item in entries:
+            vec = read.cvec(found[0], item, check_files)
+            if vec:
+                config.cvec.append(vec)
+            else:
+                read_all = False
+        if ranges and not found:
+            read.fail(ranges[0], f"it names layers of {ENV_PREFIX}CVEC, which is not set")
+        elif ranges and read_all:       # one FIRST:LAST for each vector, in order; an empty entry is every layer
+            for at, item in enumerate(ranges[1].split(";")):
+                item = item.strip()
+                if not item:
+                    continue
+                if at >= len(config.cvec):
+                    read.fail(ranges[0], "more layer ranges than control vectors")
+                    break
+                try:
+                    config.cvec[at].layer_begin, config.cvec[at].layer_end = parse_layers(item)
+                except ValueError as exc:
+                    read.fail(ranges[0], str(exc))
     found = _env(environ, "DISABLE")
     for item in (found[1].split(",") if found else []):
         name = item.strip().lower().replace("-", "_")
@@ -386,14 +625,11 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
         tp, ep = config.tp, config.ep
         if not config.parallel_explicit:
             config.parallel = derive_parallel(tp, ep)
+        # One rank is one GPU: `--parallel tp --tp 1` and `--parallel ep --ep 1` are valid.
         elif config.parallel == "tp" and ep > 1:
             read.errors.append(f"--parallel tp cannot be combined with --ep {ep}: use --parallel hybrid")
-        elif config.parallel == "tp" and tp < 2:
-            read.errors.append("--parallel tp needs --tp 2 or --tp 4")
         elif config.parallel == "ep" and tp > 1:
             read.errors.append(f"--parallel ep cannot be combined with --tp {tp}: use --parallel hybrid")
-        elif config.parallel == "ep" and ep < 2:
-            read.errors.append("--parallel ep needs --ep 2 or --ep 4")
         elif config.parallel == "hybrid" and (tp < 2 or ep < 2):
             read.errors.append("--parallel hybrid needs both --tp and --ep at 2 or 4")
     if read.errors:

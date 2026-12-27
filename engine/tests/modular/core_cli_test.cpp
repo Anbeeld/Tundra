@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -279,8 +280,22 @@ void test_parallel_modes() {
     CHECK(parse({"--parallel", "tp", "--tp", "2"}).ok());
     CHECK(parse({"--parallel", "ep", "--ep", "4"}).ok());
 
-    CHECK(has_error(parse({"--parallel", "tp"}), "--parallel tp needs --tp 2 or --tp 4"));
-    CHECK(has_error(parse({"--parallel", "ep"}), "--parallel ep needs --ep 2 or --ep 4"));
+    // One rank is one GPU: --parallel tp --tp 1 and --parallel ep --ep 1 are the single mode, not an error.
+    for (const auto& one : {parse({"--parallel", "tp", "--tp", "1"}), parse({"--parallel", "tp"}),
+                            parse({"--parallel", "ep", "--ep", "1"}), parse({"--parallel", "ep"}),
+                            parse({"--parallel=tp", "--tp=1"}), parse({"--tp", "1"}, {{"SHUNTMOD_PARALLEL", "tp"}}),
+                            parse({}, {{"SHUNTMOD_PARALLEL", "ep"}, {"SHUNTMOD_EP", "1"}})}) {
+        CHECK(one.ok() && one.parallel_mode_explicit && one.config.parallel_mode == ParallelMode::Single &&
+              one.config.tp_degree == 1 && one.config.ep_degree == 1);
+        CHECK(to_argv(one.config).empty() && to_environment(one.config).empty());
+    }
+    ExecutionConfig one_rank;
+    one_rank.parallel_mode = ParallelMode::TP;          // built in code: the same rule
+    CHECK(validate(one_rank, false).empty());
+    one_rank.parallel_mode = ParallelMode::EP;
+    CHECK(validate(one_rank, false).empty());
+    one_rank.parallel_mode = ParallelMode::Hybrid;
+    CHECK(has_text(validate(one_rank, false), "--parallel hybrid needs both"));
     CHECK(has_error(parse({"--parallel", "hybrid", "--tp", "2"}), "--parallel hybrid needs both"));
     CHECK(has_error(parse({"--parallel", "tp", "--tp", "2", "--ep", "2"}), "use --parallel hybrid"));
     CHECK(has_error(parse({"--parallel", "ep", "--tp", "4", "--ep", "2"}), "use --parallel hybrid"));
@@ -325,7 +340,17 @@ void test_legacy_flags_stay() {
     CHECK((cv.passthrough == std::vector<std::string>{"--serve"}));
     CHECK(has_error(parse({"--cvec-scale", "0.5"}), "it follows the --cvec"));
     CHECK(has_error(parse({"--cvec", "a.gguf", "--cvec-layers", "9:3"}), "FIRST:LAST"));
-    CHECK(has_error(parse({"--cvec", "a.gguf", "--cvec-scale", "-0.5"}), "cannot be negative"));
+    // A negative scale steers away from the direction: any finite number is a scale.
+    const ParseResult away = parse({"--cvec", "a.gguf", "--cvec-scale", "-0.5", "--cvec", "b.gguf", "--cvec-scale=-2"});
+    CHECK(away.ok() && away.config.control_vectors.size() == 2 && away.config.control_vectors[0].scale == -0.5f &&
+          away.config.control_vectors[1].scale == -2.0f);
+    CHECK(has_error(parse({"--cvec", "a.gguf", "--cvec-scale", "nan"}), "a finite number is expected"));
+    CHECK(has_error(parse({"--cvec", "a.gguf", "--cvec-scale", "inf"}), "a finite number is expected"));
+    CHECK(has_error(parse({"--cvec", "a.gguf", "--cvec-scale", "1e99"}), "a finite number is expected"));
+    CHECK(has_error(parse({"--cvec", "a.gguf", "--cvec-layers", "-1:4"}), "FIRST:LAST"));
+    const ParseResult open_end = parse({"--cvec", "a.gguf", "--cvec-layers", "6:-1"});
+    CHECK(open_end.ok() && open_end.config.control_vectors[0].layer_begin == 6 &&
+          open_end.config.control_vectors[0].layer_end == -1);
 }
 
 void test_control_vectors() {
@@ -344,10 +369,16 @@ void test_control_vectors() {
           spec.scale == 0.5f);
     CHECK(parse_control_vec("C:steer.gguf", spec, error) && spec.path == "C:steer.gguf");
     CHECK(parse_control_vec("a:0.5", spec, error) && spec.path == "a" && spec.scale == 0.5f);   // one letter, then a number
-    CHECK(!parse_control_vec("a:-1", spec, error) && error.find("cannot be negative") != std::string::npos);
+    CHECK(parse_control_vec("a:-1", spec, error) && spec.path == "a" && spec.scale == -1.0f);
     CHECK(parse_control_vec("dir:2/steer.gguf", spec, error) && spec.path == "dir:2/steer.gguf");
 
-    CHECK(!parse_control_vec("vec.gguf:-0.5", spec, error) && error.find("cannot be negative") != std::string::npos);
+    // A negative scale steers away from the direction. Only NaN, infinity and overflow are refused.
+    CHECK(parse_control_vec("vec.gguf:-0.5", spec, error) && spec.path == "vec.gguf" && spec.scale == -0.5f);
+    CHECK(parse_control_vec("/m/vec.gguf:-2e-1", spec, error) && std::fabs(spec.scale + 0.2f) < 1e-7f);
+    CHECK(parse_control_vec("C:\\vec\\steer.gguf:-1.5", spec, error) && spec.path == "C:\\vec\\steer.gguf" &&
+          spec.scale == -1.5f);
+    CHECK(!parse_control_vec("vec.gguf:-inf", spec, error) && !parse_control_vec("vec.gguf:-nan", spec, error));
+    CHECK(!parse_control_vec("vec.gguf:-1e99", spec, error) && error.find("finite") != std::string::npos);
     CHECK(parse_control_vec("vec.gguf:-0", spec, error) && spec.scale == 0.0f);   // minus zero is zero
     CHECK(!parse_control_vec("vec.gguf:", spec, error) && error.find("must be a number") != std::string::npos);
     CHECK(!parse_control_vec("vec.gguf:big", spec, error));
@@ -357,15 +388,20 @@ void test_control_vectors() {
     CHECK(!parse_control_vec("vec.gguf:0x10", spec, error));
     CHECK(!parse_control_vec(":0.5", spec, error) && !parse_control_vec("", spec, error));
 
-    CHECK(has_error(parse({"--cvec", "a.gguf:-1"}), "--cvec: the scale cannot be negative"));
+    const ParseResult minus = parse({"--cvec", "a.gguf:-1", "--cvec=b.gguf:-0.25"});
+    CHECK(minus.ok() && minus.config.control_vectors.size() == 2 && minus.config.control_vectors[0].scale == -1.0f &&
+          minus.config.control_vectors[1].scale == -0.25f);
+    CHECK(has_error(parse({"--cvec", "a.gguf:-inf"}), "--cvec: the scale after ':' must be a number"));
     CHECK(has_error(parse({"--cvec"}), "--cvec: a value is expected"));
     CHECK(has_error(parse({"--cvec", "--serve"}), "--cvec: a value is expected"));
 
     // A config built in code is held to the same rules.
     ExecutionConfig config;
     config.control_vectors.push_back({"a.gguf", -0.25f, 0, -1});
-    CHECK(has_text(validate(config, false), "cannot be negative"));
+    CHECK(validate(config, false).empty());             // a negative scale is a scale
     config.control_vectors[0] = {"a.gguf", std::nanf(""), 0, -1};
+    CHECK(has_text(validate(config, false), "finite"));
+    config.control_vectors[0] = {"a.gguf", -std::numeric_limits<float>::infinity(), 0, -1};
     CHECK(has_text(validate(config, false), "finite"));
     config.control_vectors[0] = {"", 1.0f, 0, -1};
     CHECK(has_text(validate(config, false), "a file is expected"));
@@ -489,7 +525,31 @@ void test_environment() {
     CHECK(has_error(parse({}, {{"SHUNTMOD_PARALLEL", "4"}}), "SHUNTMOD_PARALLEL: tp, ep or hybrid is expected"));
     CHECK(has_error(parse({}, {{"SHUNTMOD_OFFLOAD", "disk"}}), "SHUNTMOD_OFFLOAD"));
     CHECK(has_error(parse({}, {{"SHUNTMOD_SPECDEC", "fast"}}), "SHUNTMOD_SPECDEC"));
-    CHECK(has_error(parse({}, {{"SHUNTMOD_CVEC", "a.gguf:-2"}}), "SHUNTMOD_CVEC: the scale cannot be negative"));
+    const ParseResult env_minus = parse({}, {{"SHUNTMOD_CVEC", "a.gguf:-2;b.gguf:0.5"}});
+    CHECK(env_minus.ok() && env_minus.config.control_vectors.size() == 2 &&
+          env_minus.config.control_vectors[0].scale == -2.0f && env_minus.config.control_vectors[1].scale == 0.5f);
+    CHECK(has_error(parse({}, {{"SHUNTMOD_CVEC", "a.gguf:nan"}}), "SHUNTMOD_CVEC: the scale after ':' must be a number"));
+
+    // SHUNTMOD_CVEC_LAYERS: one FIRST:LAST for each entry of SHUNTMOD_CVEC, in order. An empty entry is every layer.
+    const ParseResult ranged = parse({}, {{"SHUNTMOD_CVEC", "a.gguf:-0.5;b.gguf;c.gguf:2"},
+                                          {"SHUNTMOD_CVEC_LAYERS", "3:12;;8:-1"}});
+    CHECK(ranged.ok() && ranged.config.control_vectors.size() == 3);
+    CHECK(ranged.config.control_vectors[0].layer_begin == 3 && ranged.config.control_vectors[0].layer_end == 12 &&
+          ranged.config.control_vectors[1].layer_begin == 0 && ranged.config.control_vectors[1].layer_end == -1 &&
+          ranged.config.control_vectors[2].layer_begin == 8 && ranged.config.control_vectors[2].layer_end == -1);
+    const ParseResult legacy_ranged = parse({}, {{"STRATA_CVEC", "a.gguf"}, {"STRATA_CVEC_LAYERS", "1:41"}});
+    CHECK(legacy_ranged.ok() && legacy_ranged.config.control_vectors[0].layer_begin == 1 &&
+          legacy_ranged.config.control_vectors[0].layer_end == 41);
+    CHECK(has_error(parse({}, {{"SHUNTMOD_CVEC", "a.gguf"}, {"SHUNTMOD_CVEC_LAYERS", "1:4;2:5"}}),
+                    "SHUNTMOD_CVEC_LAYERS: more layer ranges than control vectors"));
+    CHECK(has_error(parse({}, {{"SHUNTMOD_CVEC", "a.gguf"}, {"SHUNTMOD_CVEC_LAYERS", "9:3"}}),
+                    "SHUNTMOD_CVEC_LAYERS: FIRST:LAST with 0 <= FIRST <= LAST is expected, got '9:3'"));
+    CHECK(has_error(parse({}, {{"SHUNTMOD_CVEC_LAYERS", "1:4"}}), "SHUNTMOD_CVEC_LAYERS: it names layers of SHUNTMOD_CVEC"));
+    // --cvec on the command line replaces both variables.
+    const ParseResult cli_over = parse({"--cvec", "cli.gguf"}, {{"SHUNTMOD_CVEC", "env.gguf"},
+                                                               {"SHUNTMOD_CVEC_LAYERS", "3:12"}});
+    CHECK(cli_over.ok() && cli_over.config.control_vectors.size() == 1 &&
+          cli_over.config.control_vectors[0].layer_begin == 0 && cli_over.config.control_vectors[0].layer_end == -1);
     CHECK(has_error(parse({}, {{"SHUNTMOD_DISABLE", "vision,audio"}}),
                     "SHUNTMOD_DISABLE: vision, prompt-cache, tools or thinking is expected, got 'audio'"));
 
@@ -564,6 +624,90 @@ void test_round_trip() {
           from_env.config.specdec_kind == SpecDecKind::DSpark && from_env.config.control_vectors.size() == 2 &&
           from_env.config.control_vectors[0].scale == 0.8f && !from_env.config.defaults.vision &&
           !from_env.config.defaults.thinking && from_env.config.defaults.prompt_cache);
+    // The layer range of a control vector survives the environment (SHUNTMOD_CVEC_LAYERS).
+    CHECK(env.count("SHUNTMOD_CVEC_LAYERS") == 1 && env["SHUNTMOD_CVEC_LAYERS"] == "4:30;");
+    CHECK(from_env.config.control_vectors[0].layer_begin == 4 && from_env.config.control_vectors[0].layer_end == 30 &&
+          from_env.config.control_vectors[1].layer_begin == 0 && from_env.config.control_vectors[1].layer_end == -1);
+    CHECK(to_argv(from_env.config) == argv);
+
+    // Negative scales and a range on a later vector: flags -> variables -> flags, nothing lost.
+    const ParseResult steer = parse({"--parallel", "tp", "--tp", "1", "--cvec", "a.gguf:-0.5", "--cvec", "b.gguf:-2",
+                                     "--cvec-layers", "7:19", "--no-tools", "--no-prompt-cache"});
+    CHECK(steer.ok() && steer.config.parallel_mode == ParallelMode::Single);
+    Env steer_env;
+    for (const auto& [name, value] : to_environment(steer.config)) steer_env[name] = value;
+    CHECK(steer_env.count("SHUNTMOD_PARALLEL") == 0 && steer_env.count("SHUNTMOD_TP") == 0);
+    CHECK(steer_env["SHUNTMOD_CVEC"] == "a.gguf:-0.5;b.gguf:-2" && steer_env["SHUNTMOD_CVEC_LAYERS"] == ";7:19");
+    CHECK(steer_env["SHUNTMOD_DISABLE"] == "prompt-cache,tools");
+    const ParseResult steer_back = parse({}, steer_env);
+    CHECK(steer_back.ok() && steer_back.config.control_vectors.size() == 2 &&
+          steer_back.config.control_vectors[0].scale == -0.5f && steer_back.config.control_vectors[1].scale == -2.0f &&
+          steer_back.config.control_vectors[0].layer_end == -1 && steer_back.config.control_vectors[1].layer_begin == 7 &&
+          steer_back.config.control_vectors[1].layer_end == 19);
+    CHECK(!steer_back.config.defaults.tools && !steer_back.config.defaults.prompt_cache &&
+          steer_back.config.defaults.vision && steer_back.config.defaults.thinking);
+    CHECK(to_argv(steer_back.config) == to_argv(steer.config));
+}
+
+void test_max_context() {
+    // ExecutionConfig::max_context: 0 is the model's or the adapter's own default.
+    CHECK(ExecutionConfig{}.max_context == 0);
+    const ParseResult flag = parse({"--native", "m.gguf", "--max-context", "4096", "--serve"});
+    CHECK(flag.ok() && flag.config.max_context == 4096);
+    // Recorded, and left in place: each engine takes its context under its own flag.
+    CHECK((flag.passthrough == std::vector<std::string>{"--native", "m.gguf", "--max-context", "4096", "--serve"}));
+    const ParseResult alias = parse({"--context=262144"});
+    CHECK(alias.ok() && alias.config.max_context == 262144);
+    CHECK((alias.passthrough == std::vector<std::string>{"--context=262144"}));
+    const ParseResult last = parse({"--context", "8192", "--max-context", "16384"});
+    CHECK(last.ok() && last.config.max_context == 16384);          // the last one wins
+    const ParseResult zero = parse({"--max-context", "0"});
+    CHECK(zero.ok() && zero.config.max_context == 0);
+    CHECK(to_argv(zero.config).empty() && to_environment(zero.config).empty());
+    // After "--" the words are the family's: nothing is recorded.
+    CHECK(parse({"--", "--max-context", "9"}).config.max_context == 0);
+
+    // A wrong value names the flag that was typed.
+    CHECK(has_error(parse({"--max-context", "-1"}), "--max-context: a number of tokens, 0 or more, is expected, got '-1'"));
+    CHECK(has_error(parse({"--context", "32k"}), "--context: a number of tokens, 0 or more, is expected, got '32k'"));
+    CHECK(has_error(parse({"--max-context", "4096.5"}), "got '4096.5'"));
+    CHECK(has_error(parse({"--max-context", "99999999999"}), "got '99999999999'"));
+    CHECK(has_error(parse({"--max-context="}), "--max-context: a number of tokens"));
+    CHECK(has_error(parse({"--max-context"}), "--max-context: a value is expected"));
+    CHECK(has_error(parse({"--context", "--serve"}), "--context: a value is expected"));
+
+    // The environment: SHUNTMOD_ first, then STRATA_. A flag wins, also when it says 0.
+    CHECK(parse({}, {{"SHUNTMOD_MAX_CONTEXT", "32768"}}).config.max_context == 32768);
+    CHECK(parse({}, {{"STRATA_MAX_CONTEXT", "8192"}}).config.max_context == 8192);
+    CHECK(parse({}, {{"SHUNTMOD_MAX_CONTEXT", "32768"}, {"STRATA_MAX_CONTEXT", "8192"}}).config.max_context == 32768);
+    CHECK(parse({"--max-context", "4096"}, {{"SHUNTMOD_MAX_CONTEXT", "32768"}}).config.max_context == 4096);
+    CHECK(parse({"--context", "0"}, {{"SHUNTMOD_MAX_CONTEXT", "32768"}}).config.max_context == 0);
+    CHECK(has_error(parse({}, {{"SHUNTMOD_MAX_CONTEXT", "many"}}), "SHUNTMOD_MAX_CONTEXT: a number of tokens"));
+    CHECK(has_error(parse({}, {{"STRATA_MAX_CONTEXT", "-8"}}), "STRATA_MAX_CONTEXT: a number of tokens"));
+    // A variable adds no word to the family's arguments: the family reads config.max_context.
+    CHECK((parse({"--serve"}, {{"SHUNTMOD_MAX_CONTEXT", "32768"}}).passthrough == std::vector<std::string>{"--serve"}));
+
+    // Flags -> variables -> flags.
+    const ParseResult r = parse({"--tp", "2", "--max-context", "131072"});
+    CHECK(r.ok() && r.config.max_context == 131072);
+    const std::vector<std::string> argv = to_argv(r.config);
+    CHECK((argv == std::vector<std::string>{"--parallel", "tp", "--tp", "2", "--max-context", "131072"}));
+    Env env;
+    for (const auto& [name, value] : to_environment(r.config)) env[name] = value;
+    CHECK(env.count("SHUNTMOD_MAX_CONTEXT") == 1 && env["SHUNTMOD_MAX_CONTEXT"] == "131072");
+    const ParseResult back = parse({}, env);
+    CHECK(back.ok() && back.config.max_context == 131072 && to_argv(back.config) == argv);
+    const ParseResult again = parse(argv);
+    CHECK(again.ok() && again.config.max_context == 131072 && to_argv(again.config) == argv);
+
+    // A config a program filled in is checked the same way.
+    ExecutionConfig config;
+    config.max_context = -4;
+    CHECK(has_text(validate(config, false), "--max-context cannot be negative, got -4"));
+    config.max_context = 262144;
+    CHECK(validate(config, false).empty());
+    CHECK(unified_flags_help().find("--max-context N") != std::string_view::npos);
+    CHECK(unified_flags_help().find("SHUNTMOD_MAX_CONTEXT") != std::string_view::npos);
 }
 
 void test_argv_entry() {
@@ -896,6 +1040,7 @@ int main() {
     test_environment();
     test_capability_switches();
     test_round_trip();
+    test_max_context();
     test_argv_entry();
     test_vision_discovery(tmp);
     test_registry();

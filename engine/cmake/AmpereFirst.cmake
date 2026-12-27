@@ -38,13 +38,14 @@ function(ampere_finish)
   if(_cuda)
     verify_cuda_root()
     # Match the Flash-Next control's line-aware code generation for the
-    # IlQ4K prefetch kernel. Suppress device debug sections; nvcc still
-    # records the source identifier in the fatbinary header.
+    # IlQ4K prefetch kernel. Both options go to ptxas only: nvcc itself
+    # never sees --generate-line-info, so it writes no source path into the
+    # fatbinary header, and ptxas drops the device debug sections.
     if(AMPERE_PROFILE STREQUAL "AMPERE_FIRST" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
        AND CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND CMAKE_CUDA_COMPILER_VERSION VERSION_EQUAL "12.8.93"
        AND STRATA_GEOMETRY STREQUAL "flash_next" AND NOT STRATA_GEOMETRY_FILE AND _strata_window_max_t EQUAL 8)
       set_property(SOURCE src/kernels/cuda/native_mmvq.cu APPEND PROPERTY COMPILE_OPTIONS
-        "$<$<CONFIG:Release>:--generate-line-info;-Xptxas=--suppress-debug-info>")
+        "$<$<CONFIG:Release>:-Xptxas=--generate-line-info,--suppress-debug-info>")
     endif()
     if(UNIX AND NOT APPLE)
       set_target_properties(strata-vision PROPERTIES BUILD_WITH_INSTALL_RPATH OFF

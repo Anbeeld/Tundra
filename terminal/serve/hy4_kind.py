@@ -29,18 +29,38 @@ def _base(exe) -> str:
     return str(exe or "").replace("\\", "/").rsplit("/", 1)[-1].lower().replace("shuntmod-", "strata-", 1)
 
 
+#: the flag that starts the direct Hy4.1 GGUF engine, whatever the program file is called
+DIRECT_FLAG = "--hy41-direct"
+
+
+def is_direct_gguf(args) -> bool:
+    """The arguments of the direct Hy4.1 GGUF engine: `--hy41-direct`, or a `--native` / `--model` that names a `.gguf` file.  The packaged `shuntmod-hy4` starts that engine too, and it
+    is not the `.strata` program of this module: it takes the generic arguments and reads images itself (`images=1`).  So this is asked BEFORE the program's name."""
+    words = [str(a) for a in args] if isinstance(args, (list, tuple)) else []
+    if DIRECT_FLAG in words:
+        return True
+    return any(word in ("--native", "--model") and words[i + 1].lower().endswith(".gguf") for i, word in enumerate(words[:-1]))
+
+
 def is_hy4(cfg: dict | None) -> bool:
-    """A run config for the Hy4-Flash engine: its arch, or its program."""
+    """A run config for the Hy4-Flash `.strata` engine: its arch, or its program.  A config whose arguments start the direct Hy4.1 GGUF engine is not one, even when the program is
+    called `shuntmod-hy4` (is_direct_gguf): judged by the name alone it lost its pictures (HTTP 400 "does not read images yet")."""
     if not isinstance(cfg, dict):
+        return False
+    args = cfg.get("args")
+    if isinstance(args, (list, tuple)) and DIRECT_FLAG in [str(a) for a in args]:
         return False
     if cfg.get("arch") == ARCH:
         return True
+    if is_direct_gguf(args):
+        return False
     exe = str(cfg.get("exe") or "")
     return exe == REFERENCE or _base(exe).startswith(EXE_PREFIX)
 
 
-def is_hy4_exe(exe) -> bool:
-    return _base(exe).startswith(EXE_PREFIX)
+def is_hy4_exe(exe, args=None) -> bool:
+    """The `.strata` program by its name.  With `args` (the arguments it starts with), the direct Hy4.1 GGUF engine under the same name is told apart."""
+    return _base(exe).startswith(EXE_PREFIX) and not is_direct_gguf(args)
 
 
 def is_hy4_model_path(path) -> bool:

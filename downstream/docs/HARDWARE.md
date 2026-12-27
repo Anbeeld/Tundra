@@ -29,7 +29,7 @@ Check these library names on newer distributions. Keep CUDA libraries
 on the loader path. Start with the [install steps](../../README.md#install).
 
 The highest glibc symbol version required by the 11 ELF files is
-`GLIBC_2.34`, below the packaging ceiling of 2.35. Newer compatible
+`GLIBC_2.34`, which is also the packaging ceiling. Newer compatible
 glibc versions work. The C++ runtime must also provide `GLIBCXX_3.4.30`
 and `CXXABI_1.3.13`. The optional Glimmer frontend has additional
 [Python and model dependencies](BUILDING.md#additional-sm86-engines).
@@ -50,8 +50,11 @@ or use a smaller quant before moving to more cards.
 - **DeepSeek-V4.1-Flash.** Use the native `shuntmod-dsv41` binary. Keep
   hot experts in VRAM and budget for the remaining weights in system RAM.
   Profile the actual request mix before tuning `--vram-experts`.
-- **Hy4.1-Flash.** Qualification on one, two and four cards is pending.
-  The existing `shuntmod-hy4` executable is a different model generation.
+- **Hy4.1-Flash.** The direct GGUF engine runs it on one, two or four
+  cards. `configs/launch.py` writes the profile, and both `shuntmod` and
+  `shuntmod-hy4` take its `--hy41-direct` arguments. Add `--tp 2` or
+  `--tp 4` for more cards. `--offload ram` or `--offload nvme` places
+  the Engram table. No speeds are published yet.
 
 ## Choosing a profile
 
@@ -68,7 +71,7 @@ each family has passed the corresponding test.
 | Mistral 5 Nano / NemoChonk 95B | Required | Required | Required | Required |
 | Muse Glimmer 1.5 30B | Required | Required | Required | Required |
 | Inkling 2 Mini | Required | Required | Required | Required |
-| Hy4.1 Flash (planned, outside this build) | Required | Required | Required | Required |
+| Hy4.1 Flash | Required | Required | Required | Required |
 | DeepSeek V4.1 Flash | Required | Required | Required | Required |
 
 Run the validators from a source checkout.

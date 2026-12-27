@@ -35,7 +35,7 @@ version and engine build.
 ```sh
 (cd engine && cmake --preset ampere-pair && cmake --build build/ampere-pair --target SpillGate -j 10)
 python3 downstream/ci/package.py engine/build/ampere-pair --version 0.2.43
-python3 tools/packaging/release/scan_tar_abi.py dist/*.tar.gz --ceiling 2.35
+python3 tools/packaging/release/scan_tar_abi.py dist/*.tar.gz --ceiling 2.34
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 

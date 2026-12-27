@@ -45,6 +45,11 @@ Vision, Prompt Cache, Tools and Thinking are on by default for every model
 that supports them. `ModelCapabilities` says what a family supports, and
 `--no-vision`, `--no-prompt-cache`, `--no-tools` and `--no-thinking` switch one off.
 
+`--max-context N` asks for a context of N tokens. `--context N` and
+`SHUNTMOD_MAX_CONTEXT` mean the same. The parser stores the number in
+`ExecutionConfig::max_context`, where 0 is the model's own default, and
+`serve` writes it into the engine's arguments under the flag that engine reads.
+
 ## ParallelismEngine
 
 One object runs a model on one, two or four cards.
@@ -220,11 +225,14 @@ sp::PluginRegistry::global().add(sp::PluginKind::ExpertPredictor, "expertnet",
     });
 ```
 
-## Adding a model family in under 500 lines
+## Adding a model family in about 500 lines
 
-An adapter is the code in `engine/src/modular/adapters/<family>/`. The limit
-for all of it is 500 lines, because the parts that used to fill a runner are
-no longer the adapter's job:
+An adapter is the code in `engine/src/modular/adapters/<family>/`. About 500
+lines is the target for one family, not a hard limit. `hy41/` is well under
+it and `qwen4/` is a little over. `glimmer_nano/` and `inkling_dsv41/` are
+larger because each holds two families, and the second also holds the Looped
+plugin. An adapter stays this small because the parts that used to fill a
+runner are no longer its job:
 
 | A cloned runner used to carry | Now comes from |
 | --- | --- |
@@ -277,22 +285,23 @@ void MySession::forward(void* hidden, int tokens, cudaStream_t stream) {
     const std::uint32_t mask = plugins::HookChain::mask_of(hooks);   // 0 without modules
     const plugins::LoopPlan loop = hooks ? hooks->plan_loop(0) : plugins::LoopPlan{};
 
+    int pass = 0;
     for (int layer = 0; layer < kLayers; ++layer) {
-        for (int pass = 0; pass < loop.visits(layer); ++pass) {
-            if (mask & plugins::kHookPredictor)
-                hooks->layer_lookahead(layer, hidden, tokens, stream);
+        if (loop.visits(layer) > 1)                          // on entry, before the block runs
+            hooks->block_residual(loop_step(layer, pass, loop.passes));
+        if (mask & plugins::kHookPredictor)
+            hooks->layer_lookahead(layer, hidden, tokens, stream);
 
-            attention(layer, hidden, tokens, stream);
-            route(layer, hidden, tokens, stream);            // fills scores
-            if (mask & plugins::kHookRouter)
-                hooks->router_scores(router_request(layer), router_selection(layer));
-            experts(layer, hidden, tokens, stream);          // TieredExpertStore
+        attention(layer, hidden, tokens, stream);
+        route(layer, hidden, tokens, stream);                // fills scores
+        if (mask & plugins::kHookRouter)
+            hooks->router_scores(router_request(layer), router_selection(layer));
+        experts(layer, hidden, tokens, stream);              // TieredExpertStore
 
-            if (mask & plugins::kHookControlVector)
-                hooks->layer_residual(layer, hidden, tokens, kHidden, plugins::kHiddenF32, stream);
-            if (loop.visits(layer) > 1)
-                hooks->block_residual(loop_step(layer, pass, loop.passes));
-        }
+        if (mask & plugins::kHookControlVector)
+            hooks->layer_residual(layer, hidden, tokens, kHidden, plugins::kHiddenF32, stream);
+        if (loop.loops() && layer + 1 == loop.core_end && ++pass < loop.passes)
+            layer = loop.core_begin - 1;                     // run the core blocks again
     }
 }
 ```
@@ -303,7 +312,7 @@ void MySession::forward(void* hidden, int tokens, cudaStream_t stream) {
 | `router_scores` | After the router scores, before top-k. | The score rows, editable in place. |
 | `layer_residual` | After the layer wrote its residual stream. | The residual rows, their width and element type. |
 | `plan_loop` | Once per prefill chunk or decode step. | The per-request pass count, or 0 for the adapter's default. |
-| `block_residual` | After each visit of a looped block. | The block, the pass index and the hidden state. |
+| `block_residual` | Before each core block, on every pass. | The block, the pass index and the hidden state on entry. After the first pass that is the previous pass's exit. |
 | `drafter()` | In the decode step, when `has_drafter()`. | `propose_tree`, verify, `select_accepted_path`, `commit_accepted`. |
 
 Call `host.reset(keep_prefix)` when a request starts or the KV cache is

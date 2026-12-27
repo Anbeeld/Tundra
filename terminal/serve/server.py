@@ -381,6 +381,7 @@ from serve import commit_limit  # noqa: E402
 from serve import oomd_pacer  # noqa: E402
 from serve import lastrun  # noqa: E402
 from serve import hy4_kind  # noqa: E402
+from serve import modular_env  # noqa: E402
 from serve import hy4_dialect  # noqa: E402
 from serve import inkling_kind  # noqa: E402
 from serve import inkling_dialect  # noqa: E402
@@ -989,6 +990,8 @@ class StrataEngine:
     (`temperature=F top_p=F top_k=N seed=N`, the engine's own spelling).  An absent temperature keeps the
     engine's default, which is greedy; `temperature=0` means the same thing, so it is not forwarded.
     """
+    #: --no-prompt-cache / SHUNTMOD_DISABLE=prompt-cache for an engine whose switch is a key of every request (Glimmer: cache_prompt=0); main sets it
+    prefix_cache_off = False
     silence_s = ENGINE_SILENCE_S         # #481: main() sets the config's engine_silence_s (survives restart())
     silent_note = None                   # #481: why the server ended a silent engine (death_note says it)
     gpu_busy = None                      # #1317: () -> bool, "the GPU is working" (the telemetry's reading); a GPU at work is not frozen
@@ -1040,7 +1043,7 @@ class StrataEngine:
         self.spawn = (exe, list(args), cwd, log, env, False, cpus)   # to start it again after it died (issue #27)
         # the all-cards split engine (sFNX, strata-split-N[-arch]): its GEN parser accepts fewer keys than Strata's engine (tests/split/test_split_gen_keys.py pins them)
         self.split_engine = os.path.basename(str(exe)).startswith(("shuntmod-split", "strata-split"))
-        self.hy4_engine = hy4_kind.is_hy4_exe(exe)     # the Hy4-Flash engine (serve/hy4_kind.py): one request at a time, no logprobs, no logit bias
+        self.hy4_engine = hy4_kind.is_hy4_exe(exe, args)     # the Hy4-Flash engine (serve/hy4_kind.py): one request at a time, no logprobs, no logit bias; not the direct Hy4.1 GGUF engine under the same name
         self.inkling_engine = inkling or inkling_kind.is_inkling_exe(exe)   # #6984: the config's arch (the model) says it too, not the exe name alone
         self._shape_inkling = inkling   # restart() and the retries below build again from this instance
         self.ling32_engine = ling32_kind.is_ling32_exe(exe)      # Ling-3.2-Air (serve/ling32_kind.py): one request at a time, a memory tier, no logprobs, no logit bias, no penalties
@@ -1771,6 +1774,8 @@ class StrataEngine:
                 keys += f" seed={seed}"
             for p in sampling.get("strata_hy4_images") or []:
                 keys += " image=" + muse_kind.encode_path(p)
+            if StrataEngine.prefix_cache_off:      # --no-prompt-cache / SHUNTMOD_DISABLE=prompt-cache: this engine's switch is a key of the request (glimmer_protocol.hpp)
+                keys += " cache_prompt=0"
             return keys
         if nemochonk:
             # NemoChonk-Nano-95B-A7B (serve/nemochonk_kind.py): the GEN keys it takes are temperature, top_p, top_k, min_p and seed (+ image=<path> per picture); the model's own sampling
@@ -5211,6 +5216,7 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
     """The engine's environment: the CUDA libraries setup installed (pip's nvidia packages, or the toolkit that
     compiled it) first on the library search path."""
     env = arena_env(quiet_crash_env(dict(os.environ)))   # no debugger on a user's machine (ggml's abort path forks gdb); glibc arenas capped (strata_control/childenv.py)
+    modular_env.scrub(env)                           # SHUNTMOD_TP, SHUNTMOD_CVEC, ...: main wrote them into the engine's arguments (serve/modular_env.py); an engine that read them too would apply them twice
     if gpu_all_off(cfg):                             # every card Off: the engine sees none (a CPU engine runs; the others say so at start)
         env["CUDA_VISIBLE_DEVICES"] = ""
         env["HIP_VISIBLE_DEVICES"] = ""
@@ -5228,6 +5234,7 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"      # own default order (fastest first) can number the cards otherwise
         env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in ordered_gpus(cfg))
     env = brand.merge_config(env, cfg.get("env") or {}, update_test=cfg.get("_update_test_start") is True)
+    modular_env.engine_env(env, cfg)                 # --no-prompt-cache on an engine that takes it from its environment (Hy4.1, DeepSeek V4.1)
     setup_lanecell_dropped(cfg, env)                 # 0.2.34: an older setup's STRATA_ATTN_LANECELL=1 (780M / 890M switch set) is not passed on
     qwen4_kind.with_exact_default_env(cfg, env)     # a .strata build on a matched Strix Halo / a gfx1100: the engine's EXACT switches (a name of the person's in the environment or the config wins, =0 too)
     hip_graph_env.with_gfx103_graph_env(cfg, env)    # 0.2.34: an engine on an RX 6000 card (gfx103x): the HIP runtime's graph segment scheduling off (a name of the person's wins)
@@ -6681,12 +6688,16 @@ class Service:
         "reasoning_effort" (#1641).  Every API reads it here (the Responses API did not: 0.1.44.1).  Inkling-2-Mini
         too (#7035; it used to return None here, from the time it could not think): a request that names a level and
         finds none here gets inkling_dialect.DEFAULT_EFFORT (low, or STRATA_INKLING_EFFORT)."""
+        if getattr(self, "thinking_off", False):         # --no-thinking / SHUNTMOD_DISABLE=thinking: off for a request that names no level, whatever the Chat settings saved
+            return "none"
         return self.shared.get("reasoning_effort") or self.config_effort
 
     def with_shared(self, req: dict, api: str) -> dict:
         """The request with the shared thinking level and max tokens filled in where it has none of its own (the Chat
         settings first, then the config's "max_tokens")."""
         check_service_tier(req)                                  # a service_tier this server has no word for is a 400; the ones it knows change nothing (one tier, reported as standard)
+        if getattr(self, "tools_off", False):                    # --no-tools / SHUNTMOD_DISABLE=tools: the model is not shown the request's tools (serve/modular_env.py)
+            req = modular_env.without_tools(req)
         s = self.shared
         effort = self.effort_default()
         cap = self.default_output_cap()
@@ -11659,6 +11670,10 @@ def _autocorrect_shape_config(cfg: dict) -> None:
     base = model_val.replace("\\", "/").rsplit("/", 1)[-1].lower()
     exe = str(cfg.get("exe") or "")
     exe_base = exe.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if hy4_kind.DIRECT_FLAG in [str(tok) for tok in args] or (not cfg.get("arch") and hy4_kind.is_hy4_exe(exe) and hy4_kind.is_direct_gguf(args)):
+        # the direct Hy4.1 GGUF engine, whatever its program is called (`shuntmod-hy4 --hy41-direct`): not the `.strata` program below, and it reads images itself
+        cfg["arch"] = "hy4-flash"
+        return
     generic_exe = (not exe) or exe == "component:strata-engine" or exe_base in ("shuntmod", "shuntmod.exe", "strata", "strata.exe")
     if dsv41_kind.is_dsv41(cfg) or dsv41_kind.is_dsv41_model_path(model_val):
         if cfg.get("arch") != dsv41_kind.ARCH:
@@ -11892,7 +11907,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             event_sink = None
 
     ap = argparse.ArgumentParser(prog=brand.CLI_PROG + " serve", description=brand.render_help(__doc__), formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--engine", type=brand.engine_name, choices=["mock", "strata"], metavar=f"{{mock,{brand.CLI_PROG},strata}}", default="mock")
+    from strata_control import hy41_cvec
+    ap.add_argument("--engine", type=lambda value: brand.engine_name(hy41_cvec.engine_name(value)), choices=["mock", "strata"], metavar=f"{{mock,{brand.CLI_PROG},strata}}", default="mock")
     ap.add_argument("--config", help="strata engine config (JSON: exe, args, cwd, tokenizer, model_name), "
                                      "written by setup.py")
     ap.add_argument("--host", default=None,
@@ -11984,7 +12000,6 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                          "stock single-pass (loop_passes=1) unless the request explicitly sets loop_passes "
                          "(also \"loop_direct_t1\": true in the config)")
     launch_args = list(sys.argv[1:] if argv is None else argv)
-    from strata_control import hy41_cvec
     hy41_cvec.options(ap)
     a = ap.parse_args(launch_args)
     if a.engine == "strata" and (_rt := rttime_limit_note()):   # #3238: say it before the first unexplained -9
@@ -12032,6 +12047,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             cfg = parse_config_text(config_bytes.decode("utf-8-sig"), a.config)
     split_joined_args(cfg)
     hy41_cvec.apply(ap, a, cfg)
+    try:                                                # --tp, --offload, --cvec, --specdec, --no-... of `serve` (serve/modular_env.py): written into the engine's arguments, or the start stops here
+        cfg = modular_env.apply(cfg, engine=a.engine == "strata")
+    except ValueError as exc:
+        ap.error("\n".join(getattr(exc, "errors", None) or [str(exc)]))
+    for line in modular_env.lines(cfg):
+        print(line, flush=True)
     if a.config and a.engine == "strata" and not hy4_kind.is_hy4(cfg) and not inkling_kind.is_inkling(cfg) and not ling32_kind.is_ling32(cfg) and not nemochonk_kind.is_nemochonk(cfg) and not muse_kind.is_muse(cfg) and not dsv41_kind.is_dsv41(cfg):     # (custom shape engines have no Flash-Next tuning knobs)
         cfg = apply_saved_tuning(cfg)
     attestation_key = os.environ.pop("STRATA_OWNER_ATTEST_KEY", None)
@@ -12152,7 +12173,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               f"Check {label}.",
               file=sys.stderr, flush=True)
         return 2
-    hub = hub_from_config(cfg, a.mcp_config)            # before the minutes of loading: a bad entry stops here
+    hub = None if modular_env.disabled(cfg, "tools") else hub_from_config(cfg, a.mcp_config)   # before the minutes of loading: a bad entry stops here (--no-tools: no MCP server is started)
     if a.offline and (hub is not None or cfg.get("before_load") or a.before_load):
         ap.error("--offline requires MCP servers and before_load commands to be disabled in this profile")
     if a.offline:
@@ -12291,6 +12312,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or (not a.no_fit_max_tokens and cfg.get("fit_max_tokens") is not False))
     svc.launch_attestation = launch_attestation
+    svc.tools_off = modular_env.disabled(cfg, "tools")          # --no-tools / --no-thinking of `serve` (serve/modular_env.py)
+    svc.thinking_off = modular_env.disabled(cfg, "thinking")
+    StrataEngine.prefix_cache_off = modular_env.disabled(cfg, "prompt-cache")
     if cfg.get("arch") == "hy4-flash" and "--vision-shard" in cfg.get("args", []) and a.engine == "strata":
         svc.vision = Hy4FlashPictures(tmp_dir=Path(cfg["log"]).parent / "hy4-flash-pictures" if cfg.get("log") else None)
     svc.offline = a.offline

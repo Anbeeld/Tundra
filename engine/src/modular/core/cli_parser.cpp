@@ -86,12 +86,56 @@ struct Setter {
         return true;
     }
 
+    // Tokens of context: a whole number, 0 or more. 0 keeps the model's own default.
+    bool context(std::string_view origin, std::string_view text) {
+        int value = 0;
+        if (!parse_int(trim(text), value) || value < 0) {
+            fail(origin, "a number of tokens, 0 or more, is expected, got '" + std::string(trim(text)) + "'");
+            return false;
+        }
+        config.max_context = value;
+        return true;
+    }
+
     bool control_vec(std::string_view origin, std::string_view text) {
         ControlVecSpec spec;
         std::string error;
         if (!parse_control_vec(text, spec, error)) return fail(origin, error), false;
         config.control_vectors.push_back(std::move(spec));
         return true;
+    }
+
+    // "FIRST:LAST" of a control vector's layers. LAST -1 is the model's last layer.
+    static bool layer_range(std::string_view text, int& first, int& last) {
+        const std::size_t colon = text.find(':');
+        if (colon == std::string_view::npos) return false;
+        int a = 0, b = -1;
+        if (!parse_int(trim(text.substr(0, colon)), a) || !parse_int(trim(text.substr(colon + 1)), b)) return false;
+        if (a < 0 || b < -1 || (b != -1 && b < a)) return false;
+        first = a, last = b;
+        return true;
+    }
+
+    // SHUNTMOD_CVEC_LAYERS: one "FIRST:LAST" for each entry of SHUNTMOD_CVEC, in the
+    // same order, ';' between them. An empty entry keeps every layer.
+    void control_vec_layers(std::string_view origin, std::string_view list, std::size_t first_vector) {
+        std::size_t at = first_vector;
+        while (true) {
+            const std::size_t cut = list.find(';');
+            const std::string_view item = trim(list.substr(0, cut));
+            if (!item.empty()) {
+                int first = 0, last = -1;
+                if (at >= config.control_vectors.size())
+                    fail(origin, "more layer ranges than control vectors");
+                else if (!layer_range(item, first, last))
+                    fail(origin, "FIRST:LAST with 0 <= FIRST <= LAST is expected, got '" + std::string(item) + "'");
+                else
+                    config.control_vectors[at].layer_begin = first, config.control_vectors[at].layer_end = last;
+            }
+            if (cut == std::string_view::npos) break;
+            list = list.substr(cut + 1);
+            ++at;
+        }
     }
 
     // "vision,tools": each named capability is switched off.
@@ -132,12 +176,9 @@ bool parse_control_vec(std::string_view text, ControlVecSpec& out, std::string& 
                 error = "the scale after ':' must be a number, got '" + std::string(tail) + "'";
                 return false;
             }
+            // Any finite number: a negative scale steers away from the direction.
             if (!std::isfinite(scale) || !std::isfinite(static_cast<float>(scale))) {
                 error = "the scale must be a finite number, got '" + std::string(tail) + "'";
-                return false;
-            }
-            if (scale < 0.0) {
-                error = "the scale cannot be negative, got '" + std::string(tail) + "'";
                 return false;
             }
             spec.scale = static_cast<float>(scale);
@@ -167,7 +208,7 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
     Setter set{config, result.errors};
 
     bool have_mode = false, have_tp = false, have_ep = false, have_offload = false, have_predictor = false;
-    bool have_cvec = false, have_specdec = false, have_router = false, have_looped = false;
+    bool have_cvec = false, have_specdec = false, have_router = false, have_looped = false, have_context = false;
     bool no_vision = false, no_prompt_cache = false, no_tools = false, no_thinking = false;
     std::string profile_save;
 
@@ -245,18 +286,16 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
             double scale = 0.0;
             if (config.control_vectors.empty())
                 set.fail("--cvec-scale", "it follows the --cvec it belongs to");
-            else if (!parse_number(text, scale) || !std::isfinite(static_cast<float>(scale)))
+            else if (!parse_number(text, scale) || !std::isfinite(scale) || !std::isfinite(static_cast<float>(scale)))
                 set.fail("--cvec-scale", "a finite number is expected, got '" + std::string(text) + "'");
-            else if (scale < 0.0)
-                set.fail("--cvec-scale", "the scale cannot be negative, got '" + std::string(text) + "'");
             else
                 config.control_vectors.back().scale = static_cast<float>(scale);
         } else if (flag == "--cvec-layers") {
             if (!value(text)) continue;
             int first = 0, last = -1;
             bool parsed = false;
-            if (const std::size_t colon = text.find(':'); colon != std::string_view::npos) {
-                parsed = parse_int(text.substr(0, colon), first) && parse_int(text.substr(colon + 1), last);
+            if (text.find(':') != std::string_view::npos) {
+                parsed = Setter::layer_range(text, first, last);
             } else if (!inline_value && i + 1 < args.size() && parse_int(text, first) && parse_int(args[i + 1], last)) {
                 ++i;                                // the two-word form: --cvec-layers FIRST LAST
                 parsed = true;
@@ -276,6 +315,18 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
                 config.expert_profile_path = std::string(trim(args[i]));
             }
             if (config.expert_profile_path.empty()) set.fail("--expert-profile", "a file is expected");
+        } else if (flag == "--max-context" || flag == "--context") {
+            // Recorded, and left for the family: each engine takes its context under its own flag.
+            result.passthrough.emplace_back(token);
+            have_context = true;                    // the command line replaces SHUNTMOD_MAX_CONTEXT, even when wrong
+            if (inline_value) {
+                set.context(flag, *inline_value);
+            } else if (i + 1 < args.size() && args[i + 1].substr(0, 2) != "--") {
+                result.passthrough.emplace_back(args[++i]);
+                set.context(flag, args[i]);
+            } else {
+                set.fail(flag, "a value is expected");
+            }
         } else if (flag == "--expert-profile-save") {
             result.passthrough.emplace_back(token);
             if (inline_value) {
@@ -322,15 +373,25 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
             if (const auto v = read_env(env, "ROUTER_PLUGIN")) config.router_plugin_spec = v->value;
         if (!have_cvec) {
             if (const auto v = read_env(env, "CVEC")) {
+                // An entry that fails still takes its place, so the layer ranges below stay aligned.
+                const std::size_t first_vector = config.control_vectors.size();
+                bool every_entry_read = true;
                 std::string_view rest = v->value;
                 while (!rest.empty()) {
                     const std::size_t cut = rest.find(';');
                     const std::string_view item = trim(rest.substr(0, cut));
-                    if (!item.empty()) set.control_vec(v->name, item);
+                    if (!item.empty()) every_entry_read = set.control_vec(v->name, item) && every_entry_read;
                     rest = cut == std::string_view::npos ? std::string_view{} : rest.substr(cut + 1);
                 }
+                if (every_entry_read)
+                    if (const auto layers = read_env(env, "CVEC_LAYERS"))
+                        set.control_vec_layers(layers->name, layers->value, first_vector);
+            } else if (const auto layers = read_env(env, "CVEC_LAYERS")) {
+                set.fail(layers->name, "it names layers of SHUNTMOD_CVEC, which is not set");
             }
         }
+        if (!have_context)
+            if (const auto v = read_env(env, "MAX_CONTEXT")) set.context(v->name, v->value);
         if (const auto v = read_env(env, "DISABLE")) set.disable(v->name, v->value);
     }
     if (no_vision) config.defaults.vision = false;
@@ -340,6 +401,10 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
 
     result.parallel_mode_explicit = have_mode;
     if (!have_mode) config.parallel_mode = derive_parallel_mode(config.tp_degree, config.ep_degree);
+    // One rank is one GPU: "--parallel tp --tp 1" and "--parallel ep --ep 1" name the single mode.
+    if (have_mode && config.tp_degree == 1 && config.ep_degree == 1 &&
+        (config.parallel_mode == ParallelMode::TP || config.parallel_mode == ParallelMode::EP))
+        config.parallel_mode = ParallelMode::Single;
 
     // A value that failed above is reported once: validate() checks the rest.
     if (result.errors.empty()) result.errors = validate(config, options.check_files, profile_save);
@@ -373,6 +438,7 @@ std::vector<std::string> to_argv(const ExecutionConfig& config) {
     if (!config.router_plugin_spec.empty()) add("--router-plugin", config.router_plugin_spec);
     if (!config.looped_adapter_path.empty()) add("--looped-adapter", config.looped_adapter_path);
     if (!config.expert_profile_path.empty()) add("--expert-profile", config.expert_profile_path);
+    if (config.max_context > 0) add("--max-context", std::to_string(config.max_context));
     if (!config.defaults.vision) argv.emplace_back("--no-vision");
     if (!config.defaults.prompt_cache) argv.emplace_back("--no-prompt-cache");
     if (!config.defaults.tools) argv.emplace_back("--no-tools");
@@ -391,16 +457,23 @@ std::vector<std::pair<std::string, std::string>> to_environment(const ExecutionC
     if (config.offload_tier != OffloadTier::VRAM) add("OFFLOAD", std::string(to_string(config.offload_tier)));
     if (!config.expert_predictor_path.empty()) add("EXPERT_PREDICTOR", config.expert_predictor_path);
     if (!config.control_vectors.empty()) {
-        std::string joined;
+        std::string joined, layers;
+        bool ranged = false;
         for (const ControlVecSpec& vec : config.control_vectors) {
-            if (!joined.empty()) joined += ';';
+            if (!joined.empty()) joined += ';', layers += ';';
             joined += vec.path + ":" + detail::format_float(vec.scale);
+            if (vec.layer_begin != 0 || vec.layer_end != -1) {
+                layers += std::to_string(vec.layer_begin) + ":" + std::to_string(vec.layer_end);
+                ranged = true;
+            }
         }
         add("CVEC", std::move(joined));
+        if (ranged) add("CVEC_LAYERS", std::move(layers));
     }
     if (config.specdec_kind != SpecDecKind::Auto) add("SPECDEC", std::string(to_string(config.specdec_kind)));
     if (!config.router_plugin_spec.empty()) add("ROUTER_PLUGIN", config.router_plugin_spec);
     if (!config.looped_adapter_path.empty()) add("LOOPED_ADAPTER", config.looped_adapter_path);
+    if (config.max_context > 0) add("MAX_CONTEXT", std::to_string(config.max_context));
     std::string disabled;
     const auto off = [&](bool enabled, std::string_view name) {
         if (enabled) return;
@@ -423,11 +496,16 @@ std::string_view unified_flags_help() noexcept {
            "  --ep 1|2|4                   expert parallel degree (SHUNTMOD_EP, default 1)\n"
            "  --offload vram|ram|nvme      where experts live beyond VRAM (SHUNTMOD_OFFLOAD, default vram)\n"
            "  --expert-predictor FILE.gguf a trained predictor that prefetches experts (SHUNTMOD_EXPERT_PREDICTOR)\n"
-           "  --cvec FILE.gguf[:SCALE]     a control vector, repeatable (SHUNTMOD_CVEC, ';' between entries)\n"
+           "  --cvec FILE.gguf[:SCALE]     a control vector, repeatable (SHUNTMOD_CVEC, ';' between entries);\n"
+           "                               a negative scale steers away from the direction\n"
+           "  --cvec-scale SCALE           the scale of the --cvec before it\n"
+           "  --cvec-layers FIRST:LAST     the layers of the --cvec before it (SHUNTMOD_CVEC_LAYERS)\n"
            "  --specdec auto|dflash2|dfly|dspark|mtp|off\n"
            "                               speculative decoding (SHUNTMOD_SPECDEC, default auto)\n"
            "  --router-plugin NAME[:ARG]   a custom expert router hook (SHUNTMOD_ROUTER_PLUGIN)\n"
            "  --looped-adapter FILE.gguf   a recurrent depth-looping adapter (SHUNTMOD_LOOPED_ADAPTER)\n"
+           "  --max-context N              the context in tokens (SHUNTMOD_MAX_CONTEXT); --context N is the\n"
+           "                               same; 0 or not given: the model's own default\n"
            "  --no-vision --no-prompt-cache --no-tools --no-thinking\n"
            "                               switch off what is on by default when the model supports it\n"
            "                               (SHUNTMOD_DISABLE=vision,prompt-cache,tools,thinking)\n";

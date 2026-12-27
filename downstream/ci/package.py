@@ -2,7 +2,9 @@
 
 import argparse
 import datetime as dt
+import gzip
 import json
+import mmap
 import os
 import re
 import shutil
@@ -52,6 +54,71 @@ def check_images(build, expected):
         if found != set(expected):
             raise ValueError(f"{exe.name}: unexpected architecture set {found}")
         print(exe.name, sorted(found))
+
+
+def build_paths(build=None, extra=()):
+    """The paths of this build machine that a package must not name."""
+    own = [ROOT, Path.home()] + ([Path(build).resolve()] if build else [])
+    # A folder directly under the root (/root, /w) is too short to search for.
+    return sorted({str(p) for p in own if len(p.parts) > 2} | {str(p) for p in extra})
+
+
+def leaked_paths(folder, paths):
+    """Search every file, and every device image inside a program, for `paths`."""
+    needles = [(path, path.encode()) for path in paths]
+    hits = []
+    images = 0
+
+    def search(file, label):
+        if not file.stat().st_size:
+            return
+        with open(file, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            hits.extend(f"{label}: {path}" for path, needle in needles if data.find(needle) != -1)
+
+    files = sorted(f for f in folder.rglob("*") if f.is_file() and not f.is_symlink())
+    for file in files:
+        name = file.relative_to(folder).as_posix()
+        search(file, name)
+        with open(file, "rb") as f:
+            if f.read(4) != b"\x7fELF":
+                continue
+        # nvcc may compress device code, so search what cuobjdump unpacks too.
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run(
+                ["cuobjdump", "-xelf", "all", file.resolve()],
+                cwd=tmp, capture_output=True, text=True,
+            )
+            text = done.stdout + done.stderr
+            if done.returncode and "does not contain device code" not in text:
+                raise ValueError(f"{name}: cuobjdump failed: {text.strip()}")
+            for image in sorted(Path(tmp).iterdir()):
+                images += 1
+                search(image, f"{name}!{image.name}")
+    return hits, len(files), images
+
+
+def check_paths(folder, paths, archive=None):
+    """Fail when the staged folder, or the finished archive, names a build path."""
+    hits, files, images = leaked_paths(folder, paths)
+    if archive:
+        # The tar stream as a whole: member names and owners are in its headers.
+        with tempfile.TemporaryDirectory() as tmp:
+            stream = Path(tmp) / "tar stream"
+            with gzip.open(archive, "rb") as src, open(stream, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            hits += leaked_paths(Path(tmp), paths)[0]
+    for hit in hits:
+        print("build path:", hit, file=sys.stderr)
+    if hits:
+        raise ValueError(f"{len(hits)} build-machine path(s) in the package")
+    print(f"build paths: 0 hits in {files} files and {images} device images for", *paths)
+
+
+def scan_archive(archive, paths):
+    """Search a finished .tar.gz: its headers, its files and their device images."""
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.unpack_archive(archive, tmp)
+        check_paths(Path(tmp), paths, archive)
 
 
 def write_json(file, data):
@@ -242,14 +309,19 @@ def stage(build, folder, version, archs):
     return manifest
 
 
-def package(build, out, version, archs):
+def package(build, out, version, archs, forbid=()):
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}", version):
         raise ValueError("expected a numeric release version")
     check_images(build, archs)
-    out.mkdir(parents=True, exist_ok=False)
+    if out.exists():
+        raise FileExistsError(out)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / f"{version}-{PLATFORM}-cuda12.8"
         manifest = stage(build, folder, version, archs)
+        if not WIN:
+            # Stop before an archive that names this machine is written.
+            check_paths(folder, build_paths(build, forbid))
+        out.mkdir(parents=True)
         write_json(out / "manifest.template.json", manifest)
         entry = ft.pack_engine(
             folder, out, "zip" if WIN else "tar.gz", prefix="shuntmod", url_prefix=""
@@ -285,11 +357,23 @@ def package(build, out, version, archs):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("build", type=Path)
+    p.add_argument("build", type=Path, help="the build folder; with --scan a finished .tar.gz")
     p.add_argument("--out", type=Path, default=Path("dist"))
-    p.add_argument("--version", required=True)
+    p.add_argument("--version")
     p.add_argument("--arch", choices=["pair", "86"], default=None)
+    p.add_argument("--forbid-path", action="append", default=[], metavar="PATH",
+                   help="one more build-machine path the package must not name")
+    p.add_argument("--scan", action="store_true",
+                   help="only search a finished archive for build-machine paths")
     a = p.parse_args()
+    if a.scan:
+        try:
+            scan_archive(a.build, build_paths(extra=a.forbid_path))
+        except ValueError as error:
+            sys.exit(f"{a.build.name}: {error}")
+        sys.exit(0)
+    if not a.version:
+        p.error("--version is required")
     if a.arch is None:
         a.arch = "pair"
         if WIN:
@@ -297,5 +381,6 @@ if __name__ == "__main__":
             if not re.search(r"^AMPERE_PROFILE:\w+=AMPERE_PAIR$", cache, re.MULTILINE):
                 a.arch = "86"
     package(
-        a.build, a.out, a.version, ["sm_86", "sm_80"] if a.arch == "pair" else ["sm_86"]
+        a.build, a.out, a.version, ["sm_86", "sm_80"] if a.arch == "pair" else ["sm_86"],
+        a.forbid_path,
     )

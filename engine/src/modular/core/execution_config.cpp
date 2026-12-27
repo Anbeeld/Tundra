@@ -151,16 +151,12 @@ std::vector<std::string> validate(const ExecutionConfig& config, bool check_file
                 if (ep > 1)
                     errors.push_back("--parallel tp cannot be combined with --ep " + std::to_string(ep) +
                                      ": use --parallel hybrid");
-                else if (tp < 2)
-                    errors.push_back("--parallel tp needs --tp 2 or --tp 4");
-                break;
+                break;                              // --tp 1: one rank, which is one GPU
             case ParallelMode::EP:
                 if (tp > 1)
                     errors.push_back("--parallel ep cannot be combined with --tp " + std::to_string(tp) +
                                      ": use --parallel hybrid");
-                else if (ep < 2)
-                    errors.push_back("--parallel ep needs --ep 2 or --ep 4");
-                break;
+                break;                              // --ep 1: one rank, which is one GPU
             case ParallelMode::Hybrid:
                 if (tp < 2 || ep < 2) errors.push_back("--parallel hybrid needs both --tp and --ep at 2 or 4");
                 break;
@@ -192,17 +188,16 @@ std::vector<std::string> validate(const ExecutionConfig& config, bool check_file
     }
     if (config.cpu_lane_threads < 0) errors.push_back("the CPU lane thread count cannot be negative");
     if (config.specdec_max_draft < 0) errors.push_back("the draft length cannot be negative");
+    if (config.max_context < 0)
+        errors.push_back("--max-context cannot be negative, got " + std::to_string(config.max_context));
 
     for (const ControlVecSpec& vec : config.control_vectors) {
         if (vec.path.empty()) {
             errors.push_back("--cvec: a file is expected");
             continue;
         }
-        if (!std::isfinite(vec.scale))
+        if (!std::isfinite(vec.scale))                  // any finite scale: a negative one steers away
             errors.push_back("--cvec " + vec.path + ": the scale must be a finite number");
-        else if (vec.scale < 0.0f)
-            errors.push_back("--cvec " + vec.path + ": the scale cannot be negative, got " +
-                             detail::format_float(vec.scale));
         if (vec.layer_begin < 0 || vec.layer_end < -1 || (vec.layer_end != -1 && vec.layer_end < vec.layer_begin))
             errors.push_back("--cvec " + vec.path + ": layers FIRST:LAST need 0 <= FIRST <= LAST, got " +
                              std::to_string(vec.layer_begin) + ":" + std::to_string(vec.layer_end));

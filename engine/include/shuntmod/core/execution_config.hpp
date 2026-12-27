@@ -1,7 +1,8 @@
 // shuntmod v2 core contract: the execution settings every model family shares.
-// The types below are the frozen Wave 1 ABI. Add helpers in the sibling headers,
-// never new members here. Including this header or model_adapter.hpp gives the
-// whole contract: each one pulls in the other.
+// The types below are the Wave 1 ABI: no member is removed, renamed or moved.
+// Wave 3 appended ExecutionConfig::max_context after the last Wave 1 member.
+// Add helpers in the sibling headers. Including this header or model_adapter.hpp
+// gives the whole contract: each one pulls in the other.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -55,6 +56,7 @@ struct ExecutionConfig {
     std::string router_plugin_spec;
     std::string looped_adapter_path;
     CapabilityDefaults defaults{};
+    int max_context = 0;                // tokens of context; 0 = the model's or the adapter's default
 };
 
 struct ModelCapabilities {

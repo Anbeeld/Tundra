@@ -195,9 +195,11 @@ def workflow(text, release):
             ]
         )
         if key == "linux":
-            checks.append("SpillGate")
-            if release:
-                checks.append("--ceiling 2.35")
+            checks += ["SpillGate", "--ceiling 2.34", "package.py --scan"]
+            require("--ceiling 2.35" not in commands, "loose ABI ceiling")
+            legs = job["strategy"]["matrix"]["include"]
+            shapes = {leg.get("geometry") or leg.get("target") for leg in legs}
+            require(len(legs) == 2 and "flash_next" in shapes, "Flash-Next leg")
         for cmd in checks:
             require(cmd in commands, "missing " + cmd)
 
