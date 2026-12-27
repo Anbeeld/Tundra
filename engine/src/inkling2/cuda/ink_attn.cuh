@@ -672,7 +672,7 @@ __global__ void __launch_bounds__(128) k_ink_flash_gqa_merge(
 
 // Prefill / Large-M Flash-GQA with 3-Head GQA KV Sharing (reads K and V ONCE for all 3 Q heads -> 3x faster prefill!)
 // Grid: (8 KV heads, M tokens), Block: 128 threads (4 warps)
-__global__ void __launch_bounds__(128) k_ink_flash_gqa_gqa3(
+__global__ void INK_GA100_BOUNDS(128) k_ink_flash_gqa_gqa3(
     const float* __restrict__ q,          // [M, 24, 128]
     const float* __restrict__ rel_table,  // [M, 24, 1025]
     const float* __restrict__ sinks,      // [M, 24]

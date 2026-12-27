@@ -383,6 +383,6 @@ def test_machine_paths_are_rejected_everywhere(repo):
     write("weights.bin", "\0" + HOME)
     run(*CHECK)
     legacy = write("downstream/bench/vs_basalt_ampere.py", f'LOCK = "{RIG}/lock.py"\n')
-    assert "NOTE" not in run(*CHECK)
+    assert "FAIL paths: downstream/bench/vs_basalt_ampere.py:1: machine-specific path" in run(*CHECK, ok=False)
     legacy.write_text('LOCK = "lock.py"\n')
-    assert "NOTE downstream/bench/vs_basalt_ampere.py: clean now" in run(*CHECK)
+    run(*CHECK)

@@ -629,7 +629,12 @@ template<int T> struct Wide {
     // Two groups per SM leave 128 registers per thread. Q4_K and Q5_K need
     // more and run one group at a time. For Q6_K and IQ2_XXS it is enough to
     // keep the input scales of two blocks here.
+    // GA100 needs a few more registers for IQ3_XXS and IQ3_S as well.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
+    static constexpr int residents=T==12||T==13||T==18||T==21?1:2;
+#else
     static constexpr int residents=T==12||T==13?1:2;
+#endif
     static constexpr bool parked=T==14||T==16;
     alignas(16) float scale[parked?2:1][parked?warps:1][X][16];
 };

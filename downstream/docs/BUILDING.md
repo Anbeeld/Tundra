@@ -8,9 +8,9 @@ a separate build directory for each architecture and geometry.
 
 | Preset | Native CUDA targets | Choose for |
 | --- | --- | --- |
-| `ampere-first` | `sm_86` | GeForce RTX 30 series or RTX A6000 |
+| `ampere-first` or `ampere-86` | `sm_86` | GeForce RTX 30 series or RTX A6000 |
 | `ampere-pair` | `sm_86` and `sm_80` | One build for both chip families |
-| `ampere-80` | `sm_80` | A100 |
+| `ampere-80` | `sm_80` | A100 or CMP 170HX |
 
 The presets build Release binaries with native SASS and the `q4_lite`
 geometry. The pair preset selects two architectures, independent of
@@ -43,20 +43,30 @@ A100 support alongside the RTX targets, run
 For A100 alone substitute `ampere-80` in both places. Use the corresponding
 directory under `engine/build/` in the examples below.
 
-### Additional SM86 engines
+### Fast Ampere engines
 
-The Linux SM86 archive includes two optional programs beyond the
-standard presets. Use a C++20 host compiler with OpenMP support and
-OpenSSL development headers. For a source build, run the following
-after setting up the Linux environment.
+On Linux x86-64, the Ampere presets build both fast runners with the
+selected CUDA architectures. The `-sm86` filenames are kept for existing
+profiles. Use a C++20 host compiler, OpenMP and OpenSSL development headers.
+To omit one runner, pass `-DSTRATA_GLIMMER_SM86=OFF` or
+`-DSTRATA_NANO_SM86=OFF` at configure time. Start with a fresh build
+directory if an old cache has either option disabled.
+
+For A100 or CMP 170HX, download the Glimmer files shown in the README,
+install the frontend dependencies below and run from the repository root.
 
 ```sh
-cd engine
-cmake --preset ampere-first -DSTRATA_NANO_SM86=ON -DSTRATA_GLIMMER_SM86=ON
-cmake --build --preset ampere-first -j 10
-cmake --build build/ampere-first --target SpillGate -j 10
-cd ..
+(cd engine && cmake --preset ampere-80 && cmake --build --preset ampere-80 -j 10)
+cmake --build engine/build/ampere-80 --target SpillGate
+python configs/prepare.py glimmer --build engine/build/ampere-80
+engine/build/ampere-80/bin/tundra serve --config glimmer.json --plan --output json --specdec dflash2 --cvec models/glimmer/Muse-Glimmer-1.5-30B-refusal-direction.gguf:1.0
 ```
+
+Check that the plan names `glimmer/sm86/tundra-glimmer-sm86`, the target
+GGUF and the DFlash-2 draft. Remove `--plan --output json` to serve.
+The optional `--build` selects the directory when several builds exist.
+Regenerate an older standard Glimmer profile with the prepare command
+to switch to the packed frontend.
 
 Keep `nemochonk/tundra-nano-tp-probe` next to `nemochonk/tundra-nemochonk-sm86`.
 This engine reads a Nano safetensors directory. Pixtral BF16 can run on

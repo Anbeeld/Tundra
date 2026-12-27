@@ -115,7 +115,7 @@ __global__ void __launch_bounds__(128) k_ink_post_qkv_fused_bspec(
 }
 
 // Mode-3 Flash-GQA: attends committed slot KV [k_start..pos0-1] + intra-slot draft [0..k]!
-__global__ void __launch_bounds__(128) k_ink_flash_gqa_bspec(
+__global__ void INK_GA100_BOUNDS(128) k_ink_flash_gqa_bspec(
     const float* __restrict__ q,
     const float* __restrict__ rel_table,
     const float* __restrict__ sinks,

@@ -1430,6 +1430,13 @@ endif()
 
 # ---- strata-nemochonk: Mistral 5 NemoChonk-Nano-95B / Flash-422B native engine (src/nemochonk, CUDA + AVX2) ----
 # OFF by default so existing CI presets stay unchanged; zero llama.cpp / zero GGML dependencies.
+# The sm86 suffix identifies the runner protocol. CUDA code follows the preset.
+if(AMPERE_PROFILE MATCHES "^AMPERE_(FIRST|PAIR|80)$" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  option(STRATA_NANO_SM86 "Build the Ampere Nano safetensors runner" ON)
+  option(STRATA_GLIMMER_SM86 "Build the Ampere Glimmer packed INT4 and tiled GGUF runner" ON)
+endif()
+
 option(STRATA_BUILD_NEMOCHONK "Build strata-nemochonk: Mistral 5 NemoChonk native CUDA+AVX2 engine" OFF)
 if(STRATA_BUILD_NEMOCHONK AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/nemochonk/CMakeLists.txt")
   if(NOT STRATA_ENABLE_CUDA OR STRATA_HIP_GFX906)

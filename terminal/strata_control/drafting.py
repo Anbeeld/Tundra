@@ -67,7 +67,7 @@ ARCH_CLASS = (
     (re.compile(r"^gfx1103$"), "radeon_780m"),
     (re.compile(r"^gfx120[01]$"), "rdna4"),
     (re.compile(r"^sm_12\d$"), "blackwell"),
-    (re.compile(r"^sm_86$"), "ampere"),
+    (re.compile(r"^sm_8[06]$"), "ampere"),
 )
 
 

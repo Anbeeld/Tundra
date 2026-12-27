@@ -560,7 +560,9 @@ def _source_builds(src: Path) -> list[Path]:
     """The engine programs a source checkout may hold (the names carry .exe on Windows, and a Visual Studio build sits in Release/)."""
     names = ("strata-hy4.exe", "strata-hy4", "strata.exe", "strata") if os.name == "nt" else ("strata-hy4", "strata")
     branded = tuple(name.replace("strata", "tundra", 1) for name in names)
-    folders = (src.parent / "engine/build/ampere-first", src.parent, src.parent / "engine/build", src.parent / "build", src / "build", src / "build/Release",
+    folders = (src.parent / "engine/build/ampere-first", src.parent / "engine/build/ampere-86",
+               src.parent / "engine/build/ampere-80", src.parent / "engine/build/ampere-pair",
+               src.parent, src.parent / "engine/build", src.parent / "build", src / "build", src / "build/Release",
                src.parent / "engine/build/Release", src / "build-4090", src / "build-local-h20")
     return [folder / name for group in (branded, names) for folder in folders for name in group]
 

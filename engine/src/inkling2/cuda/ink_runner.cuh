@@ -2469,7 +2469,7 @@ struct InkCudaModel {
                     else if (gh.gu_type != gt || gh.dn_type != dt) { uni = false; break; }
                 }
                 if (uni && !first) {
-                    verify_iq::configure(moe_info[il], gt, dt, sm_cc == 86 && mf.m.embed_host_tail && !ls_active && !ep2_active && !layer_has_host[il]);
+                    verify_iq::configure(moe_info[il], gt, dt, (sm_cc == 80 || sm_cc == 86) && mf.m.embed_host_tail && !ls_active && !ep2_active && !layer_has_host[il]);
                 }
             }
         }

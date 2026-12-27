@@ -75,10 +75,16 @@ def test_qwen4_release_dflash_prefill(tmp_path, monkeypatch, capsys):
                  "dflash2.pack", "mmproj-F16.gguf"):
         (root / name).touch()
     monkeypatch.setattr(prepare, "ROOT", tmp_path)
-    monkeypatch.setattr(prepare, "binary", lambda name: str(tmp_path / (name + ".exe")))
+    build = tmp_path / "engine/build/ampere-80"
+    (build / "bin").mkdir(parents=True)
+    suffix = ".exe" if prepare.os.name == "nt" else ""
+    (build / ("tundra" + suffix)).touch()
+    (build / "bin" / ("tundra-vision" + suffix)).touch()
     calls = []
     monkeypatch.setattr(prepare.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
     cfg = prepare.prepare("qwen4")
+    assert cfg["exe"] == str(build / ("tundra" + suffix))
+    assert cfg["vision"]["exe"] == str(build / "bin" / ("tundra-vision" + suffix))
     trunk = root / "trunk40.gguf"
     assert calls[0][1:] == [prepare.TOOLS / "qwen4_split_gguf.py", "--gguf",
                             str(root / "model-00001-of-00002.gguf"), "--out", trunk]

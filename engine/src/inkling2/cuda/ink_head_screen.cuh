@@ -74,7 +74,7 @@ __global__ void __launch_bounds__(1024) k_ink_hs_threshold(int* __restrict__ his
     // thread t owns bins [(1023 - t) * 64, +64): thread 0 the top bins
     const int b0 = (1023 - t) * 64;
     int sum = 0;
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 860
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860)
 #pragma unroll 8
 #endif
     for (int i = 0; i < 64; ++i) sum += hist[b0 + i];

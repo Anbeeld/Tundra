@@ -552,7 +552,7 @@ __global__ void __launch_bounds__(256) k_ink_rms_norm_3x(
 //   blockIdx.y in {0,1,2}: computes msg_c from bank (bst, msg_q[c]) AND src_c from depth states (stp, res_q[is_swa ? 0 : c]),
 //                          writes d_msgs[c], d_mixed[c], AND normalized [rms(src_c); rms(msg_c)] into cat3[c]!
 //   blockIdx.y == 3:       computes msg_3 (for MLP controller) from bank (bst, msg_q[3]) -> writes d_msgs[3]!
-__global__ void __launch_bounds__(256) k_ink_attn_res_3x_cat_rms(
+__global__ void INK_GA100_BOUNDS(256) k_ink_attn_res_3x_cat_rms(
     DepthStatePtrs stp,              // depth states [0..S-1]
     const float* __restrict__ q_res, // [1 or 3, D]
     bool is_swa,
@@ -1024,7 +1024,7 @@ __device__ __forceinline__ float ink_sconv_step(float h0, float h1, float h2, fl
 }
 
 // Single-slot / Prefill causal ShortConv over M consecutive tokens (updates history[3, C] in-place at end!)
-__global__ void __launch_bounds__(256) k_ink_sconv4_seq(
+__global__ void INK_GA100_BOUNDS(256) k_ink_sconv4_seq(
     const float* __restrict__ x,          // [M, C]
     const float* __restrict__ static_w,   // [C, 4]
     const float* __restrict__ dyn_taps,   // [M, n_heads, 4] or nullptr

@@ -27,4 +27,4 @@ Replace placeholders with real observations.
 <!-- check, why, and what stays unverified -->
 
 ## Quality and parity
-<!-- Parity / KL / SpillGate results for kernel or numerics changes, or "n/a — <reason>" if no model math/kernels changed. -->
+<!-- Parity / KL / SpillGate results for kernel or numerics changes, or "n/a - <reason>" if no model math/kernels changed. -->

@@ -896,7 +896,7 @@ __global__ void __launch_bounds__(256) k_gemv_multi_fp8_m1_l1(
 }
 
 template <int MAX_M>
-__global__ void __launch_bounds__(256) k_gemv_multi_fp8_smallM_l1(
+__global__ void INK_GA100_BOUNDS(256) k_gemv_multi_fp8_smallM_l1(
     InkMultiProjFp8 mp,
     const __half2* __restrict__ Xh_q, const __half2* __restrict__ Xh_k, const __half2* __restrict__ Xh_v,
     int M, int K) {

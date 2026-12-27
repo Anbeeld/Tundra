@@ -1,4 +1,4 @@
-"""Prepare one downloaded model from the root of an extracted Tundra release."""
+"""Prepare one downloaded model from a Tundra release or an Ampere source build."""
 import argparse
 import json
 import os
@@ -10,8 +10,22 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "terminal/tools"
 
 
-def binary(name):
-    return str((ROOT / (name + (".exe" if os.name == "nt" else ""))).resolve(strict=True))
+def build_root():
+    if (ROOT / "tundra").is_file() or (ROOT / "tundra.exe").is_file():
+        return ROOT
+    builds = [p for p in (ROOT / "engine/build").glob("ampere-*")
+              if (p / "tundra").is_file() or (p / "tundra.exe").is_file()]
+    if len(builds) > 1:
+        raise ValueError("Multiple Ampere builds found. Select one with --build engine/build/PRESET")
+    return builds[0] if builds else ROOT
+
+
+def program(build, name):
+    folder = {"tundra-glimmer-sm86": "glimmer/sm86", "tundra-nemochonk": "nemochonk",
+              "tundra-nemochonk-sm86": "nemochonk", "tundra-inkling": "src/inkling2",
+              "tundra-vision": "bin"}.get(name, "")
+    file = name + (".exe" if os.name == "nt" else "")
+    return build / file if (build / file).is_file() else build / folder / file
 
 
 def one(folder, pattern):
@@ -21,7 +35,12 @@ def one(folder, pattern):
     return str(files[0])
 
 
-def prepare(name):
+def prepare(name, build=None):
+    build = build.resolve(strict=True) if build else build_root()
+
+    def binary(name):
+        return str(program(build, name).resolve(strict=True))
+
     root = ROOT / "models" / name
     tok = root / "tokenizer"
     extra = {}
@@ -52,7 +71,7 @@ def prepare(name):
         extra["arch"] = "muse-glimmer"
         target = one(root, "gsq-rco-gguf/Muse*.gguf")
         draft = one(root, "gsq-rco-gguf/dflash*.gguf")
-        if (ROOT / "tundra-glimmer-sm86").exists():
+        if program(build, "tundra-glimmer-sm86").is_file():
             exe = "tundra-glimmer-sm86"
             tok = root / "packed-int4"
             args = ["--model-dir", str(root), "--gguf", target, "--draft-gguf", draft, "--capacity", "8192"]
@@ -93,9 +112,11 @@ def prepare(name):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name", choices=("qwen4", "ud", "flash", "coder", "glimmer", "inkling", "nano", "nano-gguf", "hy40", "dsv41"))
-    name = parser.parse_args().name
+    parser.add_argument("--build", type=Path, help="CMake build directory, for example engine/build/ampere-80")
+    args = parser.parse_args()
+    name = args.name
     try:
-        cfg = prepare(name)
+        cfg = prepare(name, args.build)
         (ROOT / f"{name}.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))

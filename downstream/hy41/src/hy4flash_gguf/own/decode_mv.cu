@@ -99,7 +99,12 @@ struct DArgs {
 /// up to NC consecutive entries with the same matrix index, which share the weight loads.
 /// R rows a warp; PAIR adds the same rows of the second matrix.
 template <int T, int NC, bool PAIR, int MODE, int R>
-__global__ void __launch_bounds__(kBlockThreads, (PAIR && NC == 4) ? 5 : 1) mv_kernel(const DArgs a) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
+__global__ void __launch_bounds__(kBlockThreads, (PAIR && NC == 4) ? 4 : 1)
+#else
+__global__ void __launch_bounds__(kBlockThreads, (PAIR && NC == 4) ? 5 : 1)
+#endif
+mv_kernel(const DArgs a) {
     constexpr int S = PAIR ? 2 * R : R;
     const int lane = threadIdx.x & 31;
     // MODE 0: the column chunks of one row block are ADJACENT blocks (the fastest grid index), so that two chunks reading the

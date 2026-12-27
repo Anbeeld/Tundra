@@ -999,7 +999,7 @@ __global__ void INK_AMPERE_BOUNDS(256) k_ink_attn_res_3x_fused_1cta(
 //     When BF16_ST=true: reads stp.p[0..S-2] as BF16 and stp.p[S-1] (d_cur) as FP32!
 // ============================================================================
 template <bool BF16_ST = false>
-__global__ void __launch_bounds__(256) k_ink_attn_res_mix_1pass(
+__global__ void INK_GA100_BOUNDS(256) k_ink_attn_res_mix_1pass(
     DepthStatePtrs stp,
     const float* __restrict__ q_res,  // [nq, D]
     float* __restrict__ out,          // [nq, M, D]

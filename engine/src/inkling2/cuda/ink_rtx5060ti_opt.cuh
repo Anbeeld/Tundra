@@ -2218,7 +2218,7 @@ __device__ __forceinline__ __half2 ink_cvt_e4m3x2_f16x2(uint16_t raw2, __half2 s
     __nv_fp8x2_storage_t s = raw2;
     __half2_raw h = __nv_cvt_fp8x2_to_halfraw2(s, __NV_E4M3);
     return __hmul2(*reinterpret_cast<const __half2*>(&h), sc2);
-#elif defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 860
+#elif defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860)
 #include "../../../../downstream/inkling/sm86_e4m3.inl"
 #else
     float f0 = e4m3_to_f32((uint8_t)(raw2 & 0xFFu));

@@ -40,7 +40,7 @@ struct Q8pStore {
 
 struct Q8pOutput { float *q, *rel, *gate, *k, *v, *sink; };
 template<int K, int T, class Store=Q8pStore>
-__global__ void __launch_bounds__(128) k_q8p_window(
+__global__ void INK_GA100_BOUNDS(128) k_q8p_window(
         const int8_t* __restrict__ q, const uint16_t* __restrict__ d,
         Q8pWindow x, Q8pOutput y, int M, bool shared, int rows, Store store = {}) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 610

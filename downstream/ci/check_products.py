@@ -4,11 +4,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-from package import ROOT, check_images, programs
+from package import ROOT, build_archs, check_images, programs
 
 if __name__ == "__main__":
     build = Path(sys.argv[1])
-    check_images(build, ["sm_86"])
+    check_images(build, build_archs(build))
     allowances = {
         "tundra-inkling": "inkling-tokens.txt",
         "tundra-vision": "vision-tokens.txt",

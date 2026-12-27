@@ -58,13 +58,6 @@ FORMAT_KEYS = re.compile(r'tokenizer\.ggml\.\w+|"GGML"|\bGGML_COMMON_(?:DECL|IMP
 
 # Absolute paths of one build machine or one home directory.
 LOCAL = re.compile("/mnt/" + "(?:nvme|ssd)" + r"\d*(?:/|\b)|/home/" + "alexey" + r"\b|/Users/" + "superalesha" + r"\b")
-# Files outside the modular tree that carried such a path before this check
-# existed. The list can only shrink.
-LEGACY_PATHS = (
-    "downstream/bench/vs_basalt_ampere.py",
-    "engine/src/glimmer/sm86/glimmer/target/fixture_inputs.py",
-    "engine/src/nemochonk/sm86/wave2.sh",
-)
 
 
 def tracked(root):
@@ -182,10 +175,8 @@ def paths(root, files):
         if data is None:
             continue
         match = LOCAL.search(data)
-        if match and name not in LEGACY_PATHS:
+        if match:
             yield f"{name}:{line_of(data, match.start())}: machine-specific path '{match[0].rstrip('/')}'"
-        elif not match and name in LEGACY_PATHS:
-            print(f"NOTE {name}: clean now, remove it from LEGACY_PATHS")
 
 
 CHECKS = {"decommissioned": decommissioned, "cleanroom": cleanroom, "layering": layering, "paths": paths}

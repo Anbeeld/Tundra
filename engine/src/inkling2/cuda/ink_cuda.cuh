@@ -7,12 +7,20 @@
 // on both Linux (x86_64 + aarch64) and Windows (MSVC/NVCC).
 #pragma once
 
-// On sm_86, declare the occupancy floor explicitly so ptxas can use
+// On sm_80 and sm_86, declare the occupancy floor explicitly so ptxas can use
 // spare registers without spilling at a block-residency boundary.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 860
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860)
 #define INK_AMPERE_BOUNDS(threads, ...) __launch_bounds__(threads, 1)
 #else
 #define INK_AMPERE_BOUNDS(...) __launch_bounds__(__VA_ARGS__)
+#endif
+
+// GA100 and GA10x have different warp residency limits. Only GA100 needs
+// the explicit register budget for these otherwise single-bound kernels.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
+#define INK_GA100_BOUNDS(threads) __launch_bounds__(threads, 1)
+#else
+#define INK_GA100_BOUNDS(threads) __launch_bounds__(threads)
 #endif
 
 #include <cuda_bf16.h>

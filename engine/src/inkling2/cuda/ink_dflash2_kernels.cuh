@@ -93,7 +93,7 @@ __global__ void __launch_bounds__(256) k_df2_quant_act(const float* __restrict__
 // Grid 1D: chunk (m / 8) varies fastest, so the CTAs that read the same weight rows run together (one DRAM read, the rest hit L2).
 constexpr int kGemvMR = 8;
 template <int MR>
-__global__ void __launch_bounds__(256) k_df2_gemv_q8(const int8_t* __restrict__ W, const float* __restrict__ wsc,
+__global__ void INK_GA100_BOUNDS(256) k_df2_gemv_q8(const int8_t* __restrict__ W, const float* __restrict__ wsc,
                                                      const int8_t* __restrict__ xq, const float* __restrict__ xs,
                                                      float* __restrict__ Y, int M, int N, int K, int n_chunks) {
     INK_PDL_WAIT();
@@ -313,7 +313,7 @@ __global__ void __launch_bounds__(256) k_df2_bf16_to_sf4(const uint16_t* __restr
 
 // E2M1 values times 2 are the integers 0 1 2 3 4 6 8 12; two nibbles of a byte -> two int8 through a 256-entry table in shared memory, then dp4a with the int8 activations.
 template <int MR>
-__global__ void __launch_bounds__(256) k_df2_gemv_sf4(const uint8_t* __restrict__ Wp, const uint8_t* __restrict__ Ws, float w_outer, const int8_t* __restrict__ xq,
+__global__ void INK_GA100_BOUNDS(256) k_df2_gemv_sf4(const uint8_t* __restrict__ Wp, const uint8_t* __restrict__ Ws, float w_outer, const int8_t* __restrict__ xq,
                                                       const float* __restrict__ xs, float* __restrict__ Y, int M, int N, int K, int n_chunks) {
     INK_PDL_WAIT();
     extern __shared__ __align__(16) uint8_t g_smem[];

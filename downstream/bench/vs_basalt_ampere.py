@@ -20,7 +20,7 @@ import threading
 import time
 import zlib
 
-LOCK = "/mnt/nvme/projects/hy41-strata-opt/hy41_gpu_lock.py"
+LOCK = os.environ.get("HY41_GPU_LOCK", "hy41_gpu_lock.py")
 OWNER = "AMPERE-1104-BENCH"
 LANES = {"gpu1": "1", "gpu2": "2", "gpu3": "3", "gpu23": "2,3", "all4": "0,1,2,3"}
 HERE = Path(__file__).resolve()
@@ -267,6 +267,8 @@ def inside(spec):
 
 
 def execute(cmd):
+    if not Path(LOCK).is_absolute():
+        raise ValueError("Set HY41_GPU_LOCK to the absolute path of the GPU scheduler")
     # Scheduler timeout covers queueing only. Bound queue + server + teardown as a group.
     start = time.monotonic()
     proc = subprocess.Popen(cmd, start_new_session=True)

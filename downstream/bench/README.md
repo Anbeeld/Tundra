@@ -11,7 +11,7 @@ Terminal dependencies. NumPy is needed for optional teacher traces and tests.
 
 Dry mode prints the lease commands, server previews and effective arguments.
 It starts no processes and takes no ticket. Omit --dry-run only for an authorized
-GPU run. The scheduler sets the visible cards. Check current occupancy and
+GPU run. Set `HY41_GPU_LOCK` to the absolute path of `hy41_gpu_lock.py`. The scheduler sets the visible cards. Check current occupancy and
 reservations before submission.
 
 ## Inputs

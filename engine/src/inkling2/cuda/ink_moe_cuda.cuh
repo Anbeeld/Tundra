@@ -1289,7 +1289,12 @@ __global__ void INK_AMPERE_BOUNDS(128) k_ink_moe_dn_gguf_dp4a(
 // WT = 8: Q8_0 (34-byte blocks); WT = 20: IQ4_NL (18-byte blocks; the fragment of a lane is one 4-byte load: its low nibbles are k = 4*tig..+3 and its high nibbles
 // k = 16 + 4*tig..+3, each mapped through the table by byte permutes). The accumulation order is the same as the dp4a kernel's for both.
 template <bool GU, int WT = 8>
-__global__ void __launch_bounds__(128) k_ink_moe_q80_tc(
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
+__global__ void __launch_bounds__(128, 4)
+#else
+__global__ void __launch_bounds__(128)
+#endif
+k_ink_moe_q80_tc(
     const uint8_t* __restrict__ sec4_base,
     const InkExpertDev* __restrict__ experts,
     InkMoeTables tb,
@@ -1355,8 +1360,15 @@ __global__ void __launch_bounds__(128) k_ink_moe_q80_tc(
                 const InkQ8_1_G32* xb = pb + b;
                 const uint32_t bw0 = vb ? *reinterpret_cast<const uint32_t*>(xb->qs + 4 * tig) : 0u;
                 const uint32_t bw1 = vb ? *reinterpret_cast<const uint32_t*>(xb->qs + 16 + 4 * tig) : 0u;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
+                // Inactive columns already point at row zero of this nonempty tile.
+                // Only live columns store a result. Save two predicates on GA100.
+                const float xd0 = pc0[b].d;
+                const float xd1 = pc1[b].d;
+#else
                 const float xd0 = v0 ? pc0[b].d : 0.0f;
                 const float xd1 = v1 ? pc1[b].d : 0.0f;
+#endif
 #pragma unroll
                 for (int mt = 0; mt < NMAT; ++mt) {
                     const uint8_t* pa = wr[mt][0] + (size_t)b * BB;
@@ -2372,7 +2384,7 @@ __device__ __forceinline__ void sk_unpack64_g_to_u32(const uint8_t* pl, int g, u
 #pragma unroll
         for (int i = 0; i < 16; ++i) {
             const int b0 = g * 64 + i * 4;
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 860
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860)
             const int byte = b0 / 5, offset = b0 % 5;
             uint32_t word = uint32_t(kS15Packed[pl[byte]] >> (8 * offset));
             if (offset > 1) word |= uint32_t(kS15Packed[pl[byte + 1]]) << (8 * (5 - offset));

@@ -37,7 +37,7 @@ __global__ void __launch_bounds__(32) k_q8p_merge(
 }
 template<class Runner>
 inline bool ink_q8p_merge(Runner& r, int cc, int fmt, int mode, int M, int splits, dim3 grid) {
-    if (cc!=86 || fmt!=kFmtQ8_0P || (splits!=16 && splits!=32) || M>8 || !r.d_gate_attn) {
+    if ((cc!=80 && cc!=86) || fmt!=kFmtQ8_0P || (splits!=16 && splits!=32) || M>8 || !r.d_gate_attn) {
         k_ink_flash_gqa_merge<<<grid,128,0,r.st>>>(r.d_attn_pm,r.d_attn_pl,r.d_attn_po,
                                                  r.d_gate_attn,r.d_attn_out,M,splits);
         return false;

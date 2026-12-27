@@ -64,6 +64,12 @@ target_include_directories(tundra_hy41 PRIVATE "${CMAKE_SOURCE_DIR}/src")
 
 target_sources(tundra_hy41 PRIVATE src/hy4flash_gguf/peer_team.cu
   src/hy4flash_gguf/gpu_sampler.cu)
+# CUDA 12.8 spills in CUB's FP32 radix downsweep on GA100 at the default
+# register usage level (5). Keep the adjustment local to the sampler.
+if("80-real" IN_LIST CMAKE_CUDA_ARCHITECTURES AND CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
+  set_property(SOURCE src/hy4flash_gguf/gpu_sampler.cu APPEND PROPERTY
+               COMPILE_OPTIONS "-Xptxas=--register-usage-level=4")
+endif()
 target_compile_definitions(tundra_hy41 PRIVATE STRATA_HY4_FLASH_VISION=1 STRATA_HY4_FLASH_GPU_SAMPLER=1)
 target_link_libraries(tundra_hy41 PRIVATE CUDA::cublas strata_hy4_flash)
 target_link_libraries(${_strata_hy4_standalone_target} PRIVATE tundra_hy41)

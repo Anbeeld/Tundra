@@ -3,9 +3,7 @@
 # NANO_BIN and GLIMMER_BIN are absolute paths with their matching probes beside them.
 set -euo pipefail
 : "${NANO_BIN:?}" "${GLIMMER_BIN:?}" "${HOT:?}" "${GLIMMER_IDS:?P1_code.json}" "${NANO_IDS:?one CSV prompt file}"
-: "${NANO_MODEL:=/mnt/ssd/models/mistral-5-nano/mxfp4}"
-: "${MUSE:=/mnt/ssd/models/muse-glimmer-1.5}"
-: "${LOCK:=/mnt/nvme/projects/hy41-strata-opt/hy41_gpu_lock.py}"
+: "${NANO_MODEL:?Nano model directory}" "${MUSE:?Glimmer model directory}" "${LOCK:?Path to hy41_gpu_lock.py}"
 [[ ${WAVE2_RELEASED:-} == yes ]] || { echo "Set WAVE2_RELEASED=yes after authorization"; exit 2; }
 probe_path() {
   local dir

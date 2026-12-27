@@ -1,9 +1,9 @@
 # Muse Glimmer 1.5 on Ampere
 
-The optional runner targets SM 8.6 and uses the CUDA compiler selected by the parent engine build. It requires Linux, a C++20 host compiler, OpenMP, OpenSSL and the NVIDIA CUDA toolkit. Configure from the repository root:
+The Ampere runner uses the CUDA architectures selected by the parent build. The filename stays the same for SM 8.0, SM 8.6 and dual-architecture builds. It requires Linux, a C++20 host compiler, OpenMP, OpenSSL and the NVIDIA CUDA toolkit. Configure from the repository root:
 
 ```sh
-cmake -S engine --preset ampere-first -B build/ampere -DSTRATA_GLIMMER_SM86=ON
+cmake -S engine --preset ampere-80 -B build/ampere
 cmake --build build/ampere --target strata-glimmer-sm86
 ```
 

@@ -1,4 +1,5 @@
-"""Run from repo root with Block A CPU python, fixture dir and output dir."""
+"""Set MUSE to the model directory. Run from repo root with Block A CPU python, fixture dir and output dir."""
+import os
 import sys
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from safetensors.torch import load_file, save_file
 sys.path.insert(0, "tests/reference")
 from oracle import Source, a8, linear, t, F, rope
 
-src = Source("/mnt/ssd/models/muse-glimmer-1.5/packed-int4")
+src = Source(str(Path(os.environ["MUSE"]) / "packed-int4"))
 t.set_num_threads(4)
 for i in (0, 3):
     d = load_file(Path(sys.argv[1]) / f"layer{i}_bf16_qad.safetensors")

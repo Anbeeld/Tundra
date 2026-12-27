@@ -18,7 +18,8 @@ def setting(name):
 def engine():
     if os.getenv("ENGINE"):
         return Path(os.environ["ENGINE"]).expanduser().resolve(strict=True)
-    roots = (ROOT, ROOT / "engine/build/ampere-first", ROOT / "build")
+    roots = (ROOT, ROOT / "engine/build/ampere-first", ROOT / "engine/build/ampere-86",
+             ROOT / "engine/build/ampere-80", ROOT / "engine/build/ampere-pair", ROOT / "build")
     for name in ("tundra", "strata"):
         for directory in roots:
             exe = directory / (name + ".exe" if os.name == "nt" else name)

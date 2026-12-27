@@ -75,6 +75,7 @@ class AutoAndTheBackends(unittest.TestCase):
         self.assertEqual(drafting.card_class(["sm_120"]), "blackwell")
         self.assertEqual(drafting.card_class(["gfx1151"]), "strix_halo")
         self.assertEqual(drafting.card_class(["gfx1201"]), "rdna4")
+        self.assertEqual(drafting.card_class(["sm_80"]), "ampere")
         self.assertEqual(drafting.card_class(["sm_86"]), "ampere")
         self.assertEqual(drafting.card_class([]), "other")
         self.assertEqual(drafting.card_class("SM_120"), "blackwell")

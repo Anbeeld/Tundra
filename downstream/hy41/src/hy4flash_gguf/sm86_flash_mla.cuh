@@ -25,7 +25,7 @@ inline bool supported() {
         sm = major * 10 + minor;
         last = d;
     }
-    return sm == 86;
+    return sm == 80 || sm == 86;
 }
 
 struct Frag { unsigned x, y, z, w; };

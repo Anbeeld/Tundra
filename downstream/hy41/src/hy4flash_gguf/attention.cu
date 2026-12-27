@@ -729,7 +729,12 @@ __global__ __launch_bounds__(kBlock) void mla_scores_k(const float* __restrict__
 
 /// Fuse scoring, online softmax and latent reduction without storing the probability matrix.
 template <class KvT, int kTile, bool Selected = false>
-__global__ __launch_bounds__(kBlock) void mla_attend_k(
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
+__global__ __launch_bounds__(kBlock, 1)
+#else
+__global__ __launch_bounds__(kBlock)
+#endif
+void mla_attend_k(
     const float* __restrict__ q_absorbed, const float* __restrict__ q_pe,
     const KvT* __restrict__ kv_cmpr, const kv_pe_t<KvT>* __restrict__ k_pe, const float* __restrict__ sinks,
     int kv_lora, int n_rot, int n_head, int n_tok, int n_kv_max, const int32_t* __restrict__ d_n_kv,

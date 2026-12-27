@@ -11,7 +11,13 @@ struct SlabTile {
     float mx[16][16],old[16][16],sum[16][16];
 };
 template<bool Global,bool Wide=false>
-__global__ __launch_bounds__(512) void parallel_slab(Cache c,const B* q,Partial* p){
+// SlabTile already limits residency to one CTA. Let GA100 keep the V tile in registers.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
+__global__ __launch_bounds__(512, 1)
+#else
+__global__ __launch_bounds__(512)
+#endif
+void parallel_slab(Cache c,const B* q,Partial* p){
     extern __shared__ __align__(16) char slab_buffer[];
     SlabTile& s=*(SlabTile*)slab_buffer;
     int warp=threadIdx.x/32,l=threadIdx.x%32,r=l/4,t=l%4,h=blockIdx.y;

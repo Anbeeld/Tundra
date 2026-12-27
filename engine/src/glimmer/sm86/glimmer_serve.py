@@ -307,6 +307,10 @@ def default_runner():
         for root in roots:
             if (root / name).is_file():
                 return root / name
+    build = Path(__file__).resolve().parent / "../../../build"
+    runners = list(build.glob("ampere-*/glimmer/sm86/tundra-glimmer-sm86"))
+    if len(runners) == 1:
+        return runners[0].resolve()
     return roots[1] / "tundra-glimmer-sm86"
 
 

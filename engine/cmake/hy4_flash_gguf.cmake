@@ -69,6 +69,11 @@ if(NOT STRATA_ENABLE_HIP AND NOT STRATA_HIP_GFX906)
   target_link_libraries(strata_hy4_flash PRIVATE CUDA::cublas)
   target_compile_definitions(strata_hy4_flash PRIVATE STRATA_HY4_FLASH_VISION=1)
   target_sources(strata_hy4_flash PRIVATE src/hy4flash_gguf/gpu_sampler.cu)
+  # Avoid a register spill in CUB's FP32 radix downsweep on GA100.
+  if("80-real" IN_LIST CMAKE_CUDA_ARCHITECTURES AND CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA")
+    set_property(SOURCE src/hy4flash_gguf/gpu_sampler.cu APPEND PROPERTY
+                 COMPILE_OPTIONS "-Xptxas=--register-usage-level=4")
+  endif()
   target_compile_definitions(strata_hy4_flash PUBLIC STRATA_HY4_FLASH_GPU_SAMPLER=1)
   # Standalone GGUF-native Hy4.1-Flash CUDA engine executable (`strata-hy4`).
   # If legacy STRATA_BUILD_HY4 is also enabled in the same build, emit `strata-hy4-gguf` to avoid target collision.

@@ -43,7 +43,7 @@ The highest glibc symbol version required by the 11 ELF files is
 `GLIBC_2.34`, which is also the packaging ceiling. Newer compatible
 glibc versions work. The C++ runtime must also provide `GLIBCXX_3.4.30`
 and `CXXABI_1.3.13`. The optional Glimmer frontend has additional
-[Python and model dependencies](BUILDING.md#additional-sm86-engines).
+[Python and model dependencies](BUILDING.md#fast-ampere-engines).
 
 ## Memory and placement
 

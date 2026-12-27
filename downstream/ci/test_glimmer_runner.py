@@ -21,3 +21,34 @@ def test_runner_in_archive_and_checkout(tmp_path, monkeypatch):
     preferred = archive / "tundra-glimmer-sm86"
     preferred.touch()
     assert choose() == preferred
+
+
+def test_prepare_from_source_build(tmp_path, monkeypatch):
+    import os
+    import pytest
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "configs"))
+    import prepare
+
+    monkeypatch.setattr(prepare, "ROOT", tmp_path)
+    root = tmp_path / "models/glimmer/gsq-rco-gguf"
+    root.mkdir(parents=True)
+    for name in ("Muse-IQ3_XXS.gguf", "dflash-Q4_K.gguf", "mmproj-Q8_0.gguf"):
+        (root / name).touch()
+    suffix = ".exe" if os.name == "nt" else ""
+    for preset in ("ampere-80", "ampere-86"):
+        build = tmp_path / "engine/build" / preset
+        fast = build / "glimmer/sm86" / ("tundra-glimmer-sm86" + suffix)
+        fast.parent.mkdir(parents=True)
+        (build / ("tundra" + suffix)).touch()
+        (build / ("tundra-glimmer" + suffix)).touch()
+        assert "--model" in prepare.prepare("glimmer", build)["args"]
+        fast.touch()
+        cfg = prepare.prepare("glimmer", build)
+        assert cfg["exe"] == str(fast)
+        assert cfg["args"][:6] == ["--model-dir", str(root.parent), "--gguf", str(root / "Muse-IQ3_XXS.gguf"),
+                                   "--draft-gguf", str(root / "dflash-Q4_K.gguf")]
+        if preset == "ampere-80":
+            assert prepare.prepare("glimmer") == cfg
+    with pytest.raises(ValueError, match="Multiple Ampere"):
+        prepare.prepare("glimmer")

@@ -20,6 +20,7 @@ GUIDES = ("README.md", "downstream/docs/README.tundra.md")
 PROFILES = {
     "hy41.json": "hy41",
     "qwen4.json": "qwen4",
+    "flash.json": "qwen4",
     "glimmer.json": "glimmer",
     "nano.json": "nano",
     "inkling.json": "inkling",
@@ -85,6 +86,7 @@ def test_guide_commands_are_real():
             family = PROFILES[rest[rest.index("--config") + 1]]
             assert modular_flags.family_errors(family, config) == [], line
             assert set(rest[::2]) <= {"--config", "--port"}, line
-        cards = re.findall(r"^python3 configs/launch\.py ([124]) ", read(name), re.MULTILINE)
-        assert cards == ["1", "2", "4"], name
+        cards = re.findall(r"^python3? configs/launch\.py ([124]) ", read(name), re.MULTILINE)
+        multi = re.findall(r"^python3? configs/launch\.py ([24]) ", read("downstream/docs/BUILDING.md"), re.MULTILINE)
+        assert cards + multi == ["1", "2", "4"], name
         assert (ROOT / "configs/launch.py").is_file()

@@ -2,7 +2,7 @@
 // Fast path inside the router warp. Float keys are monotone unsigned
 // integers, with signed zero canonicalized. Reduce the ID independently
 // so even an exact tie in different groups selects the lowest expert.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 860
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800 || __CUDA_ARCH__ == 860)
 if (!ta.on && !ta.cnt && !ta.cold_only && !ta.mode_fb) {
     constexpr unsigned mask = 0xffffffffu;
     unsigned key[4];

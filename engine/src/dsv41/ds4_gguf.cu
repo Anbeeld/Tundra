@@ -774,7 +774,12 @@ __device__ __forceinline__ void mx_tile(const uint8_t* w, size_t rb, int c0, int
 }
 
 template <bool GATE_UP>
-__global__ void __launch_bounds__(kThreads) mx_set_kernel(const SetK a) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
+__global__ void __launch_bounds__(kThreads, 1)
+#else
+__global__ void __launch_bounds__(kThreads)
+#endif
+mx_set_kernel(const SetK a) {
     __shared__ float lut[16];
     __shared__ float wg[32][BN + 1];
     __shared__ float wu[GATE_UP ? 32 : 1][BN + 1];

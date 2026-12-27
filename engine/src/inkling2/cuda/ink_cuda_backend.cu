@@ -885,8 +885,8 @@ public:
             }
         }
         strata::ink::ink_alloc_throws() = false;
-        if (dspark_ && dspark_->ready) runner_->tc_rule_block = dev_cc_ != 86 || !model_.moe_info[0].has_gguf;
-        lookup_ = dev_cc_ == 86 && max_slots_ == 1 && dspark_ && dspark_->ready && !dspark_->df2 && strata::ink::lookup::configure(spec_cfg_, opts, gguf_detail::ampere_planar);
+        if (dspark_ && dspark_->ready) runner_->tc_rule_block = (dev_cc_ != 80 && dev_cc_ != 86) || !model_.moe_info[0].has_gguf;
+        lookup_ = (dev_cc_ == 80 || dev_cc_ == 86) && max_slots_ == 1 && dspark_ && dspark_->ready && !dspark_->df2 && strata::ink::lookup::configure(spec_cfg_, opts, gguf_detail::ampere_planar);
         // #6770: the K/V of one slot grows through virtual memory (no copy), so with --kv-offload off it can use every free byte; what it can still hold after the drafter took its share
         // is what the context may be. The plan at the start (before the drafter's fused weights, the DFlash 2 codebooks and rings) cannot know that: the context the server announces is
         // set here, to what the card really reaches (never above what was asked), instead of a number that fails at run time with a gigabyte free.
@@ -1621,7 +1621,7 @@ public:
             if (hp) INK_CK(cudaStreamSynchronize(runner_->st));
             auto hq1 = hnow();
             if (cand_out && topk_.ensure(nw)) {
-                if (!hs_chk && nw == 1 && cand_out->rows == 1 && cand_out->allow_top1 && dev_cc_ == 86) {
+                if (!hs_chk && nw == 1 && cand_out->rows == 1 && cand_out->allow_top1 && (dev_cc_ == 80 || dev_cc_ == 86)) {
                     strata::ink::greedy_row(topk_, runner_->d_logits, V, runner_->st, *cand_out);
                     return;
                 }

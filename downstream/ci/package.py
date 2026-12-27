@@ -47,6 +47,16 @@ def programs(build):
     return paths
 
 
+def build_archs(build, arch=None):
+    if arch is None:
+        cache = (build / "CMakeCache.txt").read_text(encoding="utf-8")
+        profile = re.search(r"^AMPERE_PROFILE:\w+=(\w+)$", cache, re.MULTILINE)
+        if not profile or profile[1] not in ("AMPERE_FIRST", "AMPERE_80", "AMPERE_PAIR"):
+            raise ValueError("Expected an Ampere CUDA build")
+        arch = {"AMPERE_FIRST": "86", "AMPERE_80": "80", "AMPERE_PAIR": "pair"}[profile[1]]
+    return ["sm_86", "sm_80"] if arch == "pair" else ["sm_" + arch]
+
+
 def check_images(build, expected):
     for exe in programs(build):
         output = subprocess.check_output(["cuobjdump", "--list-elf", exe], text=True)
@@ -362,7 +372,7 @@ if __name__ == "__main__":
     p.add_argument("build", type=Path, help="the build folder; with --scan a finished .tar.gz")
     p.add_argument("--out", type=Path, default=Path("dist"))
     p.add_argument("--version", default=PRODUCT_VERSION)
-    p.add_argument("--arch", choices=["pair", "86"], default=None)
+    p.add_argument("--arch", choices=["pair", "86", "80"], default=None)
     p.add_argument("--forbid-path", action="append", default=[], metavar="PATH",
                    help="one more build-machine path the package must not name")
     p.add_argument("--scan", action="store_true",
@@ -376,13 +386,4 @@ if __name__ == "__main__":
         sys.exit(0)
     if not a.version:
         p.error("--version is required")
-    if a.arch is None:
-        a.arch = "pair"
-        if WIN:
-            cache = (a.build / "CMakeCache.txt").read_text(encoding="utf-8")
-            if not re.search(r"^AMPERE_PROFILE:\w+=AMPERE_PAIR$", cache, re.MULTILINE):
-                a.arch = "86"
-    package(
-        a.build, a.out, a.version, ["sm_86", "sm_80"] if a.arch == "pair" else ["sm_86"],
-        a.forbid_path,
-    )
+    package(a.build, a.out, a.version, build_archs(a.build, a.arch), a.forbid_path)

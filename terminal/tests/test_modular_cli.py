@@ -582,6 +582,35 @@ class CliTests(unittest.TestCase):
             self.assertEqual(start.call_args.args[0][1:], cmd)
             self.assertNotIn("TUNDRA_CVEC", start.call_args.kwargs["env"])
 
+    @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
+    def test_glimmer_packed_profile_selects_only_its_own_build(self):
+        cfg = json.loads(self.config.read_text())
+        for preset in ("ampere-80", "ampere-86", "ampere-first", "ampere-pair"):
+            build = self.root / preset
+            runner = build / "glimmer/sm86/tundra-glimmer-sm86"
+            runner.parent.mkdir(parents=True)
+            fallback = build / "tundra-glimmer"
+            fallback.touch()
+            words = ["serve", "--config", str(self.config), "--specdec", "dflash2",
+                     "--cvec", str(self.root / "steer.gguf"), "--plan", "--output", "json"]
+            for quant in ("IQ3_XXS", "Q8_0"):
+                target = str(self.root / (quant + ".gguf"))
+                cfg.update(exe=str(fallback), arch="muse-glimmer",
+                           args=["--model-dir", str(self.root), "--gguf", target, "--draft-gguf", "dflash.gguf"])
+                self.config.write_text(json.dumps(cfg))
+                if not runner.exists():
+                    self.assertEqual(self.run_cli(*words)[0], 2)
+                    runner.touch()
+                code, out, err = self.run_cli(*words)
+                self.assertEqual(code, 0, err)
+                plan = json.loads(out)["plan"]
+                self.assertEqual(plan["engine_exe"], str(runner))
+                cmd = plan["server_argv"]
+                self.assertEqual(Path(cmd[0]).name, "glimmer_serve.py")
+                for flag, value in (("--runner", str(runner)), ("--gguf", target),
+                                    ("--draft-gguf", "dflash.gguf"), ("--cvec", str(self.root / "steer.gguf"))):
+                    self.assertEqual(cmd[cmd.index(flag) + 1], value)
+
     def test_serve_help_lists_the_flags(self):
         code, out, _ = self.run_cli("serve", "--help")
         self.assertEqual(code, 0)

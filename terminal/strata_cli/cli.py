@@ -960,11 +960,26 @@ def _move_saved_q4lite(path: Path, cfg: dict, notes) -> dict:
     return qwen4_kind.move_before_start(path, cfg, say=say)
 
 
+def _glimmer_runner(cfg: dict) -> dict:
+    """Resolve the packed Glimmer protocol within the selected build or archive."""
+    exe = Path(cfg["exe"])
+    if exe.name != "tundra-glimmer" or "--model-dir" not in cfg["args"]:
+        return cfg
+    root = (Path(cfg.get("cwd") or ".") / exe).absolute().parent
+    for directory in (root, root / "glimmer/sm86"):
+        runner = directory / "tundra-glimmer-sm86"
+        if runner.is_file():
+            return {**cfg, "exe": str(runner)}
+    raise ProfileError("Glimmer --model-dir needs tundra-glimmer-sm86 in this build", 2)
+
+
 def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict, list[str]]:
     path, saved, revision, cfg = _source(ref)
     moved_notes = io.StringIO()
     if _move_saved_q4lite(path, cfg, moved_notes) is not cfg:
         path, saved, revision, cfg = _source(ref)                # the moved config, as written (its own validation again)
+    if cli is not None and getattr(cli, "engine", "strata") == "strata":
+        cfg = _glimmer_runner(cfg)
     values, origins = _effective(cfg, saved, cli)
     host = values["host"]
     from serve.server import api_key_of, explicit_no_key, key_list
