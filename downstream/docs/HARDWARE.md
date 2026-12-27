@@ -26,7 +26,7 @@ Use Ubuntu 22.04+ on x86_64, Python 3.10+ with `venv`, a compatible NVIDIA
 driver, the CUDA 12.8 runtime and cuBLAS. Install `libssl3` and `libgomp1`
 on Ubuntu 22.04 for `libcrypto.so.3` and `libgomp.so.1` respectively.
 Check these library names on newer distributions. Keep CUDA libraries
-on the loader path. Start with the [install steps](../../README.md#quickstart-2-commands-to-run).
+on the loader path. Start with the [install steps](../../README.md#install).
 
 The highest glibc symbol version required by the 11 ELF files is
 `GLIBC_2.34`, which is also the packaging ceiling. Newer compatible

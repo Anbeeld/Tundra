@@ -6,6 +6,6 @@
   "update_feed_url": "",
   "api_owned_by": "tundra",
   "version": "0.1.0",
-  "tagline": "Modular local LLM engine for NVIDIA Ampere GPUs.",
+  "tagline": "Ampere-first LLM inference engine.",
   "palette": {"background": "#F8FAFC", "foreground": "#0F172A", "accent": "#0369A1"}
 }

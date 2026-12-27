@@ -1,8 +1,8 @@
-# Single RTX 3090 benchmarks
+# RTX 3090 benchmarks
 
 [Overview](../../README.md) · [Building](BUILDING.md) · [Hardware](HARDWARE.md)
 
-These measurements predate Tundra v0.1.0. All runs used one RTX 3090. PP measures prompt processing and TG measures
+These measurements predate Tundra v0.1.0. Runs used one RTX 3090 unless specified. PP measures prompt processing and TG measures
 token generation, both in tokens per second. Rates exclude model loading
 and HTTP overhead. The host was shared with other jobs. Power figures are
 board limits, not measured energy consumption.
@@ -90,6 +90,20 @@ output IDs, excluding the first token. No KL or stock run was recorded.
 MTP-3 decoded more slowly at both lengths in this single-card run.
 Base is the default. The HTTP check below used automatic placement,
 separate from the fixed-cache benchmark.
+
+## Inkling 2 Mini on one RTX 3090
+
+With the Q8_0 DSpark drafter, a 51-token prose prompt and 160 generated
+tokens, GSQ-RCO IQ3_XXS reached **151.41 tok/s** and IQ2_S reached
+**157.89 tok/s**. These are separate quantizations. Decode counts 159
+tokens after the first token, over 1.0501 and 1.0070 seconds respectively.
+
+## Hy4.1-Flash on four RTX 3090s
+
+The Maya-S pack with native four-way tensor parallelism, NVMe Engram and
+a 300 W limit per card reached **188.43 tok/s** on the short coding test
+and **146.95 tok/s** at 256K context. The same build (`e0a4b2e64`) processed
+8K, 32K and 256K prompts at 1367, 2151 and 1785 tok/s respectively.
 
 ## Serving checks
 

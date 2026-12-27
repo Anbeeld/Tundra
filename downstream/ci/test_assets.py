@@ -22,7 +22,7 @@ def test_preview_tagline():
         assert " ".join(lines) == tagline
     svg = (validate.ASSETS / "tundra-social-preview.svg").read_text()
     assert f"<title>Tundra. {tagline}</title>" in svg
-    stale = svg.replace('aria-label="Modular', 'aria-label="Old')
+    stale = svg.replace(f'aria-label="{tagline}"', 'aria-label="Old"')
     with pytest.raises(ValueError, match="preview labels"):
         validate.artwork(stale, "social-preview")
 
