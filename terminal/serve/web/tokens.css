@@ -45,7 +45,7 @@
   --st-ice:#38BDF8;
   --st-frost:#DBEAFE;
   --st-focus:#0284C7;
-  /* the ice-crystal mark: three facets of the crown, two of the stem */
+  /* five fill roles shared by the mark and wordmark */
   --tn-ice:#0284C7; --tn-glacier:#0369A1; --tn-deep:#075985; --tn-shade:#334155; --tn-basalt:#0F172A;
 
   --st-info:#2563EB;     --st-info-tint:#DBEAFE;    --st-info-text:#1D4ED8;

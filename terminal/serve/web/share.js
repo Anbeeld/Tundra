@@ -51,10 +51,14 @@
     c.fillStyle = dark ? "#0B1220" : "#F8FAFC";
     c.fillRect(0, 0, 600, 400);
     c.lineCap = c.lineJoin = "round";
-    // the ice-crystal T: the mark's five facets (256 units) drawn 30 px high
-    const facets = [["M24 40H88L100 96H52Z", dark ? "#7DD3FC" : "#0284C7"], ["M88 40H168L156 96H100Z", dark ? "#38BDF8" : "#0369A1"],
-                    ["M168 40H232L204 96H156Z", dark ? "#0EA5E9" : "#075985"], ["M100 96H128V232L100 176Z", dark ? "#CBD5E1" : "#334155"],
-                    ["M128 96H156V176L128 232Z", ink]];
+    // Tundra mark, drawn at 30 px from the same 256-unit outlines.
+    const facets = [
+      ["M20 20L88 68H168L236 20L220 124L184 136L200 108L148 128L156 144L128 188L100 144L108 128L56 108L72 136L36 124Z", dark ? "#7DD3FC" : "#0284C7"],
+      ["M88 68H168L128 188Z", dark ? "#38BDF8" : "#0369A1"],
+      ["M20 20L88 68L36 124ZM236 20L168 68L220 124Z", dark ? "#0EA5E9" : "#075985"],
+      ["M36 124L80 164L92 208L14 156ZM220 124L176 164L164 208L242 156Z", dark ? "#CBD5E1" : "#334155"],
+      ["M100 200H156L146 220L128 232L110 220Z", ink],
+    ];
     if (typeof Path2D === "function") {
       c.save(); c.translate(28, 24); c.scale(30 / 256, 30 / 256);
       for (const [d, color] of facets) { c.fillStyle = color; c.fill(new Path2D(d)); }

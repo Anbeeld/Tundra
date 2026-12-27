@@ -2,7 +2,7 @@
 <title>Tundra</title>
 <rect x="0" y="0" width="16" height="16" rx="3.5" fill="#0369A1"/>
 <g aria-label="T">
-<path fill="#FFFFFF" d="M2 3H14L12 6.5H4Z"/>
-<path fill="#FFFFFF" d="M6 6.5H10V10.5L8 14L6 10.5Z"/>
+<path fill="#FFFFFF" d="M1 2L6 5H10L15 2L14 6L10 8L8 11L6 8L2 6Z"/>
+<path fill="#FFFFFF" d="M2 9L6 11V14L1 11ZM14 9L10 11V14L15 11ZM7 12H9V14L8 15L7 14Z"/>
 </g>
 </svg>

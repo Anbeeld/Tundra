@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1184" height="256" viewBox="0 0 1184 256" role="img">
 <title>Tundra</title>
 <g aria-label="T">
-<path fill="#7DD3FC" d="M24 40H88L100 96H52Z"/>
-<path fill="#38BDF8" d="M88 40H168L156 96H100Z"/>
-<path fill="#0EA5E9" d="M168 40H232L204 96H156Z"/>
-<path fill="#CBD5E1" d="M100 96H128V232L100 176Z"/>
-<path fill="#F1F5F9" d="M128 96H156V176L128 232Z"/>
+<path fill="#7DD3FC" d="M20 20L88 68H168L236 20L220 124L184 136L200 108L148 128L156 144L128 188L100 144L108 128L56 108L72 136L36 124Z"/>
+<path fill="#38BDF8" d="M88 68H168L128 188Z"/>
+<path fill="#0EA5E9" d="M20 20L88 68L36 124ZM236 20L168 68L220 124Z"/>
+<path fill="#CBD5E1" d="M36 124L80 164L92 208L14 156ZM220 124L176 164L164 208L242 156Z"/>
+<path fill="#F1F5F9" d="M100 200H156L146 220L128 232L110 220Z"/>
 </g>
 <g aria-label="Tundra" fill="#F1F5F9">
 <path d="M316 62h112v28h-42v104h-28v-104h-42z"/>

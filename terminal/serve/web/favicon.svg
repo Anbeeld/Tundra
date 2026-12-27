@@ -1,7 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <!-- The tab icon: Tundra's ice-crystal T on a glacier tile, drawn on the pixel grid so it stays crisp at 16 px. -->
-  <rect width="32" height="32" rx="7" fill="#0369A1"/>
-  <path d="M4 6H28L24 13H8Z" fill="#FFFFFF"/>
-  <path d="M12 13H20V21L16 28L12 21Z" fill="#FFFFFF"/>
-  <path d="M16 13H20V21L16 28Z" fill="#BAE6FD"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img">
+<title>Tundra</title>
+<rect x="0" y="0" width="16" height="16" rx="3.5" fill="#0369A1"/>
+<g aria-label="T">
+<path fill="#FFFFFF" d="M1 2L6 5H10L15 2L14 6L10 8L8 11L6 8L2 6Z"/>
+<path fill="#FFFFFF" d="M2 9L6 11V14L1 11ZM14 9L10 11V14L15 11ZM7 12H9V14L8 15L7 14Z"/>
+</g>
 </svg>
