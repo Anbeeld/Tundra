@@ -47,13 +47,10 @@ def is_hy4(cfg: dict | None) -> bool:
     called `shuntmod-hy4` (is_direct_gguf): judged by the name alone it lost its pictures (HTTP 400 "does not read images yet")."""
     if not isinstance(cfg, dict):
         return False
-    args = cfg.get("args")
-    if isinstance(args, (list, tuple)) and DIRECT_FLAG in [str(a) for a in args]:
+    if is_direct_gguf(cfg.get("args")):
         return False
     if cfg.get("arch") == ARCH:
         return True
-    if is_direct_gguf(args):
-        return False
     exe = str(cfg.get("exe") or "")
     return exe == REFERENCE or _base(exe).startswith(EXE_PREFIX)
 

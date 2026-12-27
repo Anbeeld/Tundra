@@ -821,6 +821,10 @@
           20,
           40
         ],
+        "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 2, 0, 4, false>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
+          8,
+          4
+        ],
         "void strata::kernels::(anonymous namespace)::native_mmvq_il_pf_kernel<strata::kernels::(anonymous namespace)::IlQ4K, 3, 2, 0, 5, true>(strata::kernels::(anonymous namespace)::IlQ4K::F::Block const*, int const*, float const*, float*, int, int)": [
           72,
           68

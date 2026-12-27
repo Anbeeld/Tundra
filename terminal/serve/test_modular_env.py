@@ -392,10 +392,16 @@ class Hy41Kind(unittest.TestCase):
         self.assertFalse(hy4_kind.is_direct_gguf(None))
         self.assertFalse(hy4_kind.is_direct_gguf(["--native"]))
 
+    def test_direct_gguf_overrides_legacy_arch_without_direct_flag(self):
+        for flag in ("--native", "--model"):
+            cfg = {"exe": "strata-hy4", "arch": "hy4flash", "args": [flag, "foo.gguf"]}
+            self.assertTrue(hy4_kind.is_direct_gguf(cfg["args"]), flag)
+            self.assertFalse(hy4_kind.is_hy4(cfg), flag)
+
     def test_the_strata_program_is_still_itself(self):
         legacy = ["--native", "/m/hy4-flash-sq-64.strata", "--engram", "/m/e.strata", "--max-context", "131072"]
         for cfg in ({"arch": "hy4flash"}, {"exe": "component:strata-hy4"}, {"exe": r"C:\\x\\strata-hy4.exe"},
-                    {"exe": "/opt/shuntmod/shuntmod-hy4", "args": legacy}, {"exe": "strata-hy4", "arch": "hy4flash", "args": ["--model", "m.gguf"]}):
+                    {"exe": "/opt/shuntmod/shuntmod-hy4", "args": legacy}, {"exe": "strata-hy4", "arch": "hy4flash", "args": ["--model", "m.strata"]}):
             self.assertTrue(hy4_kind.is_hy4(cfg), cfg)
         self.assertTrue(hy4_kind.is_hy4_exe("/opt/shuntmod/shuntmod-hy4"))
         self.assertTrue(hy4_kind.is_hy4_exe("/opt/shuntmod/shuntmod-hy4", legacy))

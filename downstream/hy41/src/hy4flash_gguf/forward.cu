@@ -5650,6 +5650,18 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         }
         wk.tree_scratch_generation = sc_pool.generation;
     }
+    // Growing kPos after a short prefill would invalidate d_pos and query_pos.
+    if (persistent_prepare && !wk.persistent_prewarmed) {
+        constexpr int width = DenseResidency::Work::kPersistentMaxM;
+        const auto plan = prefill_workspace_plan(gg, g, width, opt.cache->max_tokens, base_pos,
+                                                 width, 0, true, width, opt.cache);
+        for (int i = 0; i < Scratch::kCount; ++i) {
+            if (plan[i] && !sc_pool.get(i, plan[i]).p) {
+                err = "persistent graph: workspace allocation failed"; return false;
+            }
+        }
+        wk.persistent_prewarmed = true;
+    }
     std::vector<int32_t> pos((std::size_t) nt);
     if (opt.ragged) {
         if (!opt.isolated_slot || !opt.cache || int(opt.ragged->size()) != nt || nt > 16 ||
@@ -5731,15 +5743,6 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
                 err = "forward_prefill: fixed token buffer allocation failed";
                 return false;
             }
-        }
-        if (!wk.persistent_prewarmed) {
-            const auto plan = prefill_workspace_plan(gg, g, DenseResidency::Work::kPersistentMaxM, kv_stride,
-                                                     base_pos, DenseResidency::Work::kPersistentMaxM, 0, true,
-                                                     DenseResidency::Work::kPersistentMaxM, opt.cache);
-            for (int i = 0; i < Scratch::kCount; ++i) {
-                if (plan[i] > 0) sc_pool.get(i, plan[i]);
-            }
-            wk.persistent_prewarmed = true;
         }
     }
     if (own::fused_router_enabled() && !wk.router_fused_sc.p && g.n_experts > 0) {

@@ -37,16 +37,12 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../terminal/tools/vision" vision)
 function(ampere_finish)
   if(_cuda)
     verify_cuda_root()
-    # CUDA 12.8.93 can spill IlQ4K<3,2,0,4,false> when checkout or temporary
-    # names change. Give cudafe a stable module path and use object-relative
-    # intermediates. Keep line info local to ptxas to avoid embedding paths.
+    # Keep line info local to ptxas to avoid embedding build paths.
     if(AMPERE_PROFILE STREQUAL "AMPERE_FIRST" AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
        AND CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA" AND CMAKE_CUDA_COMPILER_VERSION VERSION_EQUAL "12.8.93"
        AND STRATA_GEOMETRY STREQUAL "flash_next" AND NOT STRATA_GEOMETRY_FILE AND _strata_window_max_t EQUAL 8)
       set_property(SOURCE src/kernels/cuda/native_mmvq.cu APPEND PROPERTY COMPILE_OPTIONS
-        "$<$<CONFIG:Release>:-Xptxas=--generate-line-info,--suppress-debug-info>"
-        "$<$<CONFIG:Release>:--objdir-as-tempdir>"
-        "$<$<CONFIG:Release>:-Xcudafe=--orig_src_path_name,shuntmod/engine/src/kernels/cuda/native_mmvq.cu>")
+        "$<$<CONFIG:Release>:-Xptxas=--generate-line-info,--suppress-debug-info>")
     endif()
     if(UNIX AND NOT APPLE)
       set_target_properties(strata-vision PROPERTIES BUILD_WITH_INSTALL_RPATH OFF
