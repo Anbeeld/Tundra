@@ -14,7 +14,7 @@ inline bool configure(Spec& spec, const Options& opts, bool fast) {
         if (opts.spec_cost <= 0 && !std::getenv("STRATA_INK_SPEC_COST")) spec.cost = 18.f;
         if (opts.spec_plain < 0 && !std::getenv("STRATA_INK_SPEC_PLAIN")) spec.plain = 1.f;
     }
-    const char* env = std::getenv("SHUNTMOD_INK_LOOKUP");
+    const char* env = std::getenv("TUNDRA_INK_LOOKUP");
     return env ? env[0] == '1' && !env[1] : fast;
 }
 

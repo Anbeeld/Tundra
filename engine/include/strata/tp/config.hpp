@@ -13,12 +13,12 @@ inline int parse_size(std::string_view value) {
     if (value == "1") return 1;
     if (value == "2") return 2;
     if (value == "4") return 4;
-    throw std::invalid_argument("--tp / STRATA_TP / SHUNTMOD_TP must be 1, 2 or 4");
+    throw std::invalid_argument("--tp / STRATA_TP / TUNDRA_TP must be 1, 2 or 4");
 }
 
 inline int environment_size(int fallback = 1) {
     if (const char* v = std::getenv("STRATA_TP")) return parse_size(v);
-    if (const char* v = std::getenv("SHUNTMOD_TP")) return parse_size(v);
+    if (const char* v = std::getenv("TUNDRA_TP")) return parse_size(v);
     return fallback;
 }
 }  // namespace detail
@@ -41,4 +41,4 @@ inline int world_size() {
 inline bool enabled() { return world_size() > 1; }
 }  // namespace strata::tp
 
-namespace shuntmod { namespace tp = ::strata::tp; }
+namespace tundra { namespace tp = ::strata::tp; }

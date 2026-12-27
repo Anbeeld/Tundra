@@ -5,8 +5,8 @@
 // composition, the factory registry and PluginHost. Nothing here runs in the
 // per-layer loop.
 
-#include "shuntmod/plugins/hook_chain.hpp"
-#include "shuntmod/plugins/plugin_api.hpp"
+#include "tundra/plugins/hook_chain.hpp"
+#include "tundra/plugins/plugin_api.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -17,7 +17,7 @@
 #include <system_error>
 #include <utility>
 
-namespace shuntmod::plugins {
+namespace tundra::plugins {
 
 namespace {
 
@@ -781,4 +781,4 @@ void PluginHost::reset(std::size_t keep_prefix) {
     for (const std::unique_ptr<IPlugin>& plugin : plugins_) plugin->on_reset(keep_prefix);
 }
 
-}  // namespace shuntmod::plugins
+}  // namespace tundra::plugins

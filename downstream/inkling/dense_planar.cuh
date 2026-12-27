@@ -17,7 +17,7 @@ inline constexpr int kFmtQ8_0P = 106;
 
 inline bool ink_q8p_scalar() {
     static const bool scalar = [] {
-        const char* e = std::getenv("SHUNTMOD_INK_PLANAR_SCALAR");
+        const char* e = std::getenv("TUNDRA_INK_PLANAR_SCALAR");
         return e && e[0] == '1';
     }();
     return scalar;

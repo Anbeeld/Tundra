@@ -2,7 +2,7 @@
 include_guard(DIRECTORY)
 
 # Preserve target names for dependencies and CTest, change on-disk tools only.
-function(shuntmod_outputs dir)
+function(tundra_outputs dir)
   get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
   foreach(target IN LISTS targets)
     # NVCC embeds absolute source paths in the device line table. Retain
@@ -33,19 +33,19 @@ function(shuntmod_outputs dir)
   endforeach()
   get_property(children DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
   foreach(child IN LISTS children)
-    shuntmod_outputs("${child}")
+    tundra_outputs("${child}")
   endforeach()
 endfunction()
-cmake_language(DEFER CALL shuntmod_outputs "${CMAKE_CURRENT_SOURCE_DIR}")
+cmake_language(DEFER CALL tundra_outputs "${CMAKE_CURRENT_SOURCE_DIR}")
 option(BRAND_LEGACY_ALIAS "Link cli/strata to the branded wrapper" OFF)
 
 if(AMPERE_PROFILE)
   # Strip checkout paths from release diagnostics. Keep debug source paths intact.
   include(CheckCXXCompilerFlag)
   get_filename_component(_checkout "${CMAKE_SOURCE_DIR}" DIRECTORY)
-  set(_map "-ffile-prefix-map=${_checkout}=shuntmod")
-  check_cxx_compiler_flag("${_map}" SHUNTMOD_HOST_PREFIX_MAP)
-  if(SHUNTMOD_HOST_PREFIX_MAP)
+  set(_map "-ffile-prefix-map=${_checkout}=tundra")
+  check_cxx_compiler_flag("${_map}" TUNDRA_HOST_PREFIX_MAP)
+  if(TUNDRA_HOST_PREFIX_MAP)
     add_compile_options(
       "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:${_map}>"
       "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>>:-Xcompiler=${_map}>")

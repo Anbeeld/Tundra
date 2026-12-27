@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "dsv41_adapter.hpp"
 #include "native_session.hpp"
-#include "shuntmod/core/adapter_registry.hpp"
+#include "tundra/core/adapter_registry.hpp"
 #include <filesystem>
-#ifdef SHUNTMOD_DSV41_CUDA
+#ifdef TUNDRA_DSV41_CUDA
 #include "ds4_model.hpp"
 #endif
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 using namespace core;
 namespace fs = std::filesystem;
 
@@ -25,7 +25,7 @@ bool DeepSeekV41Adapter::probe_gguf(std::string_view arch, std::string_view path
     return !path.empty() && fs::is_regular_file(fs::path(path) / "ds4.txt", ec);
 }
 
-#ifdef SHUNTMOD_DSV41_CUDA
+#ifdef TUNDRA_DSV41_CUDA
 namespace {
 class DeepSeekSession final : public detail::NativeSession {
     strata::ds4::Model model_;
@@ -94,12 +94,12 @@ public:
 
 std::unique_ptr<IModelSession> DeepSeekV41Adapter::create_session(const RuntimeContext& ctx) {
     auto c = detail::prepare(ctx, capabilities());
-#ifdef SHUNTMOD_DSV41_CUDA
+#ifdef TUNDRA_DSV41_CUDA
     return std::make_unique<DeepSeekSession>(ctx, std::move(c), capabilities());
 #else
     throw std::runtime_error("build the DeepSeek V4.1 CUDA backend to open this session");
 #endif
 }
-} // namespace shuntmod::adapters
-SHUNTMOD_REGISTER_ADAPTER(dsv41, shuntmod::adapters::DeepSeekV41Adapter)
-SHUNTMOD_ADAPTER_ANCHOR(dsv41)
+} // namespace tundra::adapters
+TUNDRA_REGISTER_ADAPTER(dsv41, tundra::adapters::DeepSeekV41Adapter)
+TUNDRA_ADAPTER_ANCHOR(dsv41)

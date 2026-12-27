@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 #include "qwen4_adapter.hpp"
-#ifdef SHUNTMOD_QWEN4_HOOKS
+#ifdef TUNDRA_QWEN4_HOOKS
 #include "qwen4_runtime.hpp"
 #endif
-#ifdef SHUNTMOD_QWEN4_GPU_RUNTIME
+#ifdef TUNDRA_QWEN4_GPU_RUNTIME
 #include "strata/artifact/gguf_reader.hpp"
 #include <cstring>
 #endif
@@ -12,8 +12,8 @@
 #include <iostream>
 #include <stdexcept>
 
-using namespace shuntmod;
-using namespace shuntmod::adapters;
+using namespace tundra;
+using namespace tundra::adapters;
 using Kind = core::SpecDecKind;
 
 namespace {
@@ -24,7 +24,7 @@ template<class F> void rejects(F f) {
     try { f(); } catch (const std::logic_error&) { return; }
     throw std::runtime_error("invalid input accepted");
 }
-#ifdef SHUNTMOD_QWEN4_HOOKS
+#ifdef TUNDRA_QWEN4_HOOKS
 void hook_test() {
     struct Control final : plugins::IControlVectorPlugin {
         std::string_view name() const noexcept override { return "test"; }
@@ -61,7 +61,7 @@ void hook_test() {
     chain.clear();
 }
 #endif
-#ifdef SHUNTMOD_QWEN4_GPU_RUNTIME
+#ifdef TUNDRA_QWEN4_GPU_RUNTIME
 void gpu_test(int ngpu, const char* ple, const char* vector_path) {
     check(ngpu == 1 || ngpu == 2 || ngpu == 4, "GPU count");
     core::ExecutionConfig c;
@@ -128,7 +128,7 @@ void gpu_test(int ngpu, const char* ple, const char* vector_path) {
                 std::cout << "SwiGLU CPU misses=" << misses << " ISA=" << store.cpu_isa() << '\n';
             }
         }
-#ifdef SHUNTMOD_QWEN4_GPU_PLUGINS
+#ifdef TUNDRA_QWEN4_GPU_PLUGINS
         if (vector_path) {
             plan.config.control_vectors = {{vector_path, 1.f, 1, 39}};
             Qwen4SessionHooks chain(plan, nullptr);
@@ -274,10 +274,10 @@ void host() {
 
 int main(int argc, char** argv) try {
     host();
-#ifdef SHUNTMOD_QWEN4_HOOKS
+#ifdef TUNDRA_QWEN4_HOOKS
     hook_test();
 #endif
-#ifdef SHUNTMOD_QWEN4_GPU_RUNTIME
+#ifdef TUNDRA_QWEN4_GPU_RUNTIME
     if (argc >= 3 && std::string_view(argv[1]) == "--gpu-test") {
         gpu_test(std::stoi(argv[2]), argc > 3 ? argv[3] : nullptr, argc > 4 ? argv[4] : nullptr);
         std::cout << "adapter_qwen4_test: GPU OK\n";

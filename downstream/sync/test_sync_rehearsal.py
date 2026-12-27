@@ -39,11 +39,11 @@ import sys, json, pathlib
 p = pathlib.Path({str(states)!r})
 d = json.loads(p.read_text())
 args = sys.argv[1:]
-if args == ["api","repos/alesha-pro/shuntmod/actions/workflows?per_page=100"]:
+if args == ["api","repos/alesha-pro/Tundra/actions/workflows?per_page=100"]:
     print(json.dumps(dict(total_count=len(d), workflows=[
         dict(path=".github/workflows/"+name, state=state) for name,state in d.items()])))
 else:
-    assert args[:2] == ["workflow","disable"] and args[3:] == ["--repo","alesha-pro/shuntmod"]
+    assert args[:2] == ["workflow","disable"] and args[3:] == ["--repo","alesha-pro/Tundra"]
     assert d[args[2]] == "active"
     d[args[2]] = "disabled_manually"
     p.write_text(json.dumps(d))
@@ -95,7 +95,7 @@ else:
     script = Path("downstream/sync/sync.sh")
     assert FORK in script.read_text()
     script.write_text(script.read_text().replace(FORK, git("rev-parse", "v0.2.42")))
-    Path("README.md").write_text("shuntmod")
+    Path("README.md").write_text("tundra")
     Path("engine").mkdir()
     Path("engine/CMakePresets.json").write_text(
         json.dumps(
@@ -111,7 +111,7 @@ add_custom_target(SpillGate COMMAND ${CMAKE_COMMAND} -E touch ran-gate)
 """)
     Path("tools/ampere_gate").mkdir(parents=True)
     Path("tools/ampere_gate/test_smoke.py").write_text(
-        'from pathlib import Path\ndef test_name(): assert Path("README.md").read_text()=="shuntmod"'
+        'from pathlib import Path\ndef test_name(): assert Path("README.md").read_text()=="tundra"'
     )
     profiles = Path("configs/ampere-profiles")
     profiles.mkdir(parents=True)
@@ -120,7 +120,7 @@ add_custom_target(SpillGate COMMAND ${CMAKE_COMMAND} -E touch ran-gate)
     Path("downstream/gate/check_licenses.py").write_text("print('fixture licenses')")
     Path(".gitignore").write_text("engine/build/\n.pytest_cache/\n__pycache__/\n")
     git("add", ".")
-    git("commit", "-m", "shuntmod")
+    git("commit", "-m", "tundra")
     return run, git, states
 
 
@@ -144,9 +144,9 @@ def test_workflow_target(repo):
     assert states.read_bytes() == original
     assert "Dry run" in run(*DISABLE, "--dry-run")
     assert "Still enabled" in run(*DISABLE, "--check", ok=False)
-    run(*DISABLE, "--repo", "alesha-pro/shuntmod", "--apply")
-    run(*DISABLE, "--repo", "alesha-pro/shuntmod", "--apply")
-    run(*DISABLE, "--repo", "alesha-pro/shuntmod", "--check")
+    run(*DISABLE, "--repo", "alesha-pro/Tundra", "--apply")
+    run(*DISABLE, "--repo", "alesha-pro/Tundra", "--apply")
+    run(*DISABLE, "--repo", "alesha-pro/Tundra", "--check")
     assert json.loads(states.read_text()) == dict.fromkeys(DISABLED, "disabled_manually")
 
 
@@ -247,16 +247,16 @@ def test_retired_gates_cannot_return(repo):
         back = write("downstream/sync/" + name, "x\n")
         assert f"{name}: retired file is back" in run(*CHECK, ok=False)
         back.unlink()
-    template = Path("downstream/ci/shuntmod-ci.yml")
+    template = Path("downstream/ci/tundra-ci.yml")
     for step in ('python3 downstream/sync/diff_budget.py "$base"', "base=$(cat downstream/sync/upstream.rev)",
                  'git merge-base --is-ancestor "$base" HEAD',
                  'git diff --exit-code "$base" -- terminal/data/settings-register.json'):
         write(template, f"jobs:\n  linux:\n    steps:\n      - run: {step}\n")
-        assert "shuntmod-ci.yml:4: retired upstream gate" in run(*CHECK, "--decommissioned", ok=False)
+        assert "tundra-ci.yml:4: retired upstream gate" in run(*CHECK, "--decommissioned", ok=False)
     write(template, "jobs: {}\n")
     run(*CHECK)
-    installed = write(".github/workflows/shuntmod-ci.yml", "jobs: {stale: {}}\n")
-    assert "differs from downstream/ci/shuntmod-ci.yml" in run(*CHECK, ok=False)
+    installed = write(".github/workflows/tundra-ci.yml", "jobs: {stale: {}}\n")
+    assert "differs from downstream/ci/tundra-ci.yml" in run(*CHECK, ok=False)
     installed.write_text("jobs: {}\n")
     run(*CHECK)
     script = Path("downstream/sync/sync.sh")
@@ -284,10 +284,10 @@ def test_cleanroom_covers_the_modular_tree(repo):
     key = write("engine/src/modular/adapters/qwen4/vocab.cpp", 'auto key = "tokenizer.ggml.tokens";\n')
     run(*CHECK)
     for name, body in (("engine/src/modular/experts/rows.cu", "void ggml_vec_dot_f32();\n"),
-                       ("engine/include/shuntmod/experts/rows.hpp", "#pragma once\n#include <ggml.h>\n"),
+                       ("engine/include/tundra/experts/rows.hpp", "#pragma once\n#include <ggml.h>\n"),
                        ("engine/src/tp/comm.cu", "// same layout as mul_mat_q4_K\n"),
                        ("engine/tests/modular/gpu_plugins_test.cu", "int mmq_tiles;\n"),
-                       ("engine/src/modular/core/CMakeLists.txt", "target_link_libraries(shuntmod_core PRIVATE GGML::ggml)\n"),
+                       ("engine/src/modular/core/CMakeLists.txt", "target_link_libraries(tundra_core PRIVATE GGML::ggml)\n"),
                        ("engine/src/modular/plugins/sampler.cpp", "struct llama_sampler;\n")):
         bad = write(name, body)
         assert f"FAIL cleanroom: {name}:" in run(*CHECK, ok=False)
@@ -316,16 +316,16 @@ def modular_tree():
     """A tree that follows the subsystem graph."""
     for layer, uses in (("core", ()), ("plugins", ("core",)), ("parallel", ("core",)), ("experts", ("core",)),
                         ("gpu_plugins", ("core", "plugins", "experts", "parallel"))):
-        includes = "".join(f'#include "shuntmod/{other}/api.hpp"\n' for other in uses)
-        write(f"engine/include/shuntmod/{layer}/api.hpp", "#pragma once\n#include <vector>\n" + includes)
+        includes = "".join(f'#include "tundra/{other}/api.hpp"\n' for other in uses)
+        write(f"engine/include/tundra/{layer}/api.hpp", "#pragma once\n#include <vector>\n" + includes)
         write(f"engine/src/modular/{layer}/detail.hpp", "#pragma once\n")
         write(f"engine/src/modular/{layer}/impl.cpp",
-              f'#include "shuntmod/{layer}/api.hpp"\n#include "detail.hpp"\n#include "strata/platform/brand_env.hpp"\n')
+              f'#include "tundra/{layer}/api.hpp"\n#include "detail.hpp"\n#include "strata/platform/brand_env.hpp"\n')
     write("engine/include/strata/platform/brand_env.hpp", "#pragma once\n")
-    write("engine/include/shuntmod/shuntmod.hpp", '#pragma once\n#include "shuntmod/gpu_plugins/api.hpp"\n')
+    write("engine/include/tundra/tundra.hpp", '#pragma once\n#include "tundra/gpu_plugins/api.hpp"\n')
     for family in ("hy41", "qwen4", "glimmer_nano", "inkling_dsv41"):
         write(f"engine/src/modular/adapters/{family}/adapter.cpp",
-              '#include "shuntmod/gpu_plugins/api.hpp"\n#include "shuntmod/core/api.hpp"\n#include "detail.hpp"\n')
+              '#include "tundra/gpu_plugins/api.hpp"\n#include "tundra/core/api.hpp"\n#include "detail.hpp"\n')
         write(f"engine/src/modular/adapters/{family}/detail.hpp", "#ifndef DETAIL_HPP\n#define DETAIL_HPP\n#endif\n")
 
 
@@ -334,17 +334,17 @@ def test_layering_follows_the_subsystem_graph(repo):
     modular_tree()
     run(*CHECK)
     cases = (
-        ("engine/include/shuntmod/core/api.hpp", '#pragma once\n#include "shuntmod/plugins/api.hpp"\n',
+        ("engine/include/tundra/core/api.hpp", '#pragma once\n#include "tundra/plugins/api.hpp"\n',
          "api.hpp:2: core must not include plugins"),
-        ("engine/src/modular/parallel/impl.cpp", "#include <shuntmod/experts/api.hpp>\n",
+        ("engine/src/modular/parallel/impl.cpp", "#include <tundra/experts/api.hpp>\n",
          "impl.cpp:1: parallel must not include experts"),
-        ("engine/src/modular/experts/impl.cpp", '#include "../../../include/shuntmod/gpu_plugins/api.hpp"\n',
+        ("engine/src/modular/experts/impl.cpp", '#include "../../../include/tundra/gpu_plugins/api.hpp"\n',
          "impl.cpp:1: experts must not include gpu_plugins"),
-        ("engine/src/modular/plugins/impl.cpp", '#include "shuntmod/router/api.hpp"\n',
+        ("engine/src/modular/plugins/impl.cpp", '#include "tundra/router/api.hpp"\n',
          "impl.cpp:1: unknown subsystem 'router'"),
-        ("engine/include/shuntmod/plugins/api.hpp", "#include <vector>\n",
+        ("engine/include/tundra/plugins/api.hpp", "#include <vector>\n",
          "api.hpp: public header has no include guard"),
-        ("engine/include/shuntmod/experts/api.hpp", '#pragma once\n#include "../../../src/modular/experts/detail.hpp"\n',
+        ("engine/include/tundra/experts/api.hpp", '#pragma once\n#include "../../../src/modular/experts/detail.hpp"\n',
          "api.hpp:2: public header reaches into engine/src/modular/experts"),
         ("engine/src/modular/gpu_plugins/impl.cpp", '#include "../parallel/detail.hpp"\n',
          "impl.cpp:1: private file of parallel, use its public header"),

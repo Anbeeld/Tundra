@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "shuntmod/core/execution_config.hpp"
+#include "tundra/core/execution_config.hpp"
 #include "strata/hy41/presets.hpp"
 #include "strata/hy41/companions.hpp"
 #include <algorithm>
@@ -27,9 +27,9 @@ struct SessionPlan {
         if (auto* s = launch_env("MAX_CONTEXT")) return parse_context(s);
         return 16384;
     }
-    explicit SessionPlan(const shuntmod::core::ExecutionConfig& config, int ranks, int requested_context = 0)
+    explicit SessionPlan(const tundra::core::ExecutionConfig& config, int ranks, int requested_context = 0)
         : context(requested_context ? parse_context(std::to_string(requested_context)) : context_of(config)) {
-        using namespace shuntmod::core;
+        using namespace tundra::core;
         if (config.model_path.empty()) throw std::invalid_argument("Hy4.1 needs a GGUF file");
         if (ranks != 1 && ranks != 2 && ranks != 4) throw std::invalid_argument("Hy4.1 needs 1, 2 or 4 ranks");
         if (config.parallel_mode == ParallelMode::Hybrid || (config.tp_degree > 1 && config.ep_degree > 1))

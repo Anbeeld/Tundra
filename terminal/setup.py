@@ -1310,7 +1310,7 @@ def run(cmd, cwd=None, env=None, check=True, quiet=False):
     acquisition.require("an install or build step (" + Path(str(cmd[0])).name + ")")
     if CONTROL:                                        # the app: only this Python running a bundled tool (or strata-hy4/strata-inkling/strata-ling32/strata-glimmer --export-tokenizer)
         argv = [str(c) for c in cmd]
-        hy4_tok = len(argv) >= 2 and Path(argv[0]).name.lower().replace("shuntmod-", "strata-", 1) in ("strata-hy4", "strata-hy4.exe", "strata-inkling", "strata-inkling.exe", "strata-ling32", "strata-ling32.exe", "strata-glimmer", "strata-glimmer.exe") and argv[1] == "--export-tokenizer"
+        hy4_tok = len(argv) >= 2 and Path(argv[0]).name.lower().replace("tundra-", "strata-", 1) in ("strata-hy4", "strata-hy4.exe", "strata-inkling", "strata-inkling.exe", "strata-ling32", "strata-ling32.exe", "strata-glimmer", "strata-glimmer.exe") and argv[1] == "--export-tokenizer"
         if not hy4_tok and (len(argv) < 2 or os.path.normcase(argv[0]) != os.path.normcase(sys.executable) or argv[1] == "-m" or
                 Path(argv[1]).resolve().parent not in ((ROOT / "tools").resolve(), (engine_src() / "metal" / "tools").resolve())):
             raise acquisition.AcquisitionRefused("the desktop app's installer only runs its bundled preparation tools; "

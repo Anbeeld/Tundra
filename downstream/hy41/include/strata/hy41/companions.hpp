@@ -7,7 +7,7 @@
 
 namespace strata::hy41_flash {
 inline const char* launch_env(const char* suffix) {
-    for (const char* prefix : {"SHUNTMOD_", "STRATA_"})
+    for (const char* prefix : {"TUNDRA_", "STRATA_"})
         if (const auto* s = std::getenv((std::string(prefix) + suffix).c_str()); s && *s) return s;
     return nullptr;
 }

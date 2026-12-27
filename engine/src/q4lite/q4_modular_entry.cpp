@@ -2,8 +2,8 @@
 // Host launch only. The native process retains its CUDA graph, sampling,
 // image protocol, checkpoint journal and prompt-cache ownership.
 #include "qwen4_adapter.hpp"
-#include "shuntmod/core/cli_parser.hpp"
-#include "shuntmod/core/adapter_registry.hpp"
+#include "tundra/core/cli_parser.hpp"
+#include "tundra/core/adapter_registry.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -11,10 +11,10 @@
 #include <exception>
 #include <stdexcept>
 
-int shuntmod_qwen4_native_main(int, char**);
+int tundra_qwen4_native_main(int, char**);
 
 int main(int argc, char** argv) {
-    using namespace shuntmod;
+    using namespace tundra;
     std::vector<std::string> words;
     for (int i = 1; i < argc; ++i) {
         const std::string_view word(argv[i]);
@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
         std::vector<char*> translated{argv[0]};
         for (auto& arg : args) translated.push_back(arg.data());
         translated.push_back(nullptr);
-        return shuntmod_qwen4_native_main(static_cast<int>(args.size()+1), translated.data());
+        return tundra_qwen4_native_main(static_cast<int>(args.size()+1), translated.data());
     };
     auto value = [&](std::string_view key) -> std::string_view {
         auto it = std::find(words.begin(), words.end(), key);
@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
     };
     auto requested = [&](std::string_view flag, const char* suffix) {
         if (has(flag)) return true;
-        for (auto prefix : {"SHUNTMOD_", "STRATA_"})
+        for (auto prefix : {"TUNDRA_", "STRATA_"})
             if (const char* v = std::getenv((std::string(prefix) + suffix).c_str()); v && *v) return true;
         return false;
     };

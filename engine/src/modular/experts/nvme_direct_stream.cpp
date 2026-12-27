@@ -8,16 +8,16 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
-#include "shuntmod/experts/nvme_direct_stream.hpp"
-#include "shuntmod/experts/vram_hot_cache.cuh"
+#include "tundra/experts/nvme_direct_stream.hpp"
+#include "tundra/experts/vram_hot_cache.cuh"
 #include <atomic>
 #include <cerrno>
-#include "shuntmod/experts/device_guard.hpp"
+#include "tundra/experts/device_guard.hpp"
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
 
-namespace shuntmod::experts {
+namespace tundra::experts {
 namespace {
 constexpr std::size_t page = 4096;
 constexpr std::size_t mask = page - 1;
@@ -215,4 +215,4 @@ void NvmeDirectStream::rows_async(uint64_t base, uint64_t rows, std::size_t widt
         upload_async(base + ids[i] * width, width, static_cast<uint8_t*>(dst) + i * width, stream);
 }
 
-} // namespace shuntmod::experts
+} // namespace tundra::experts

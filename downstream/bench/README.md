@@ -1,4 +1,4 @@
-# shuntmod comparison on Ampere
+# Tundra comparison on Ampere
 
 Run from the checkout root on Linux. Use the Python environment with the
 Terminal dependencies. NumPy is needed for optional teacher traces and tests.
@@ -17,7 +17,7 @@ reservations before submission.
 ## Inputs
 
 Basalt-Ampere 3c7a824a8 uses BASALTMF in src/core/model_file.cpp. The strict
-run measures stock and shuntmod with the very same GGUF and reports the
+run measures stock and Tundra with the very same GGUF and reports the
 third row as format-blocked. It exits nonzero. A .basalt conversion can
 change the quantization, drafter, embeddings, chat template or vision tower.
 Never publish that run as a same-file ranking.

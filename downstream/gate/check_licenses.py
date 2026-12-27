@@ -124,7 +124,7 @@ def check_render():
         original = git("show", BASE + ":LICENSE").decode()
         if (stage/"LICENSE").read_text() != original.replace(credits.splitlines()[0], credits):
             raise ValueError("invalid MIT grant or credits")
-        if "alesha-pro/shuntmod" not in (stage/"NOTICE").read_text():
+        if "alesha-pro/Tundra" not in (stage/"NOTICE").read_text():
             raise ValueError("wrong repository")
         for name in ("LICENSE", "NOTICE.md"):
             if (stage/MAYA/name).read_bytes() != (ROOT/MAYA/name).read_bytes():

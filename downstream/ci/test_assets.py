@@ -12,16 +12,16 @@ def test_valid():
 def test_preview_tagline():
     root = validate.HERE.parents[1]
     tagline = json.loads((root / "brand/brand.json").read_text())["tagline"]
-    for path in ("README.md", "downstream/docs/README.shuntmod.md"):
+    for path in ("README.md", "downstream/docs/README.tundra.md"):
         page = (root / path).read_text(encoding="utf-8")
         lines = [
             line.split(">", 1)[1].split("<", 1)[0]
             for line in page.splitlines()
-            if line.startswith(('<h3 align="center">', '<p align="center">A software'))
+            if line.startswith('<h3 align="center">')
         ]
         assert " ".join(lines) == tagline
-    svg = (validate.ASSETS / "shuntmod-social-preview.svg").read_text()
-    assert f"<title>shuntmod. {tagline}</title>" in svg
+    svg = (validate.ASSETS / "tundra-social-preview.svg").read_text()
+    assert f"<title>Tundra. {tagline}</title>" in svg
     stale = svg.replace('aria-label="Ampere-first', 'aria-label="Old')
     with pytest.raises(ValueError, match="preview labels"):
         validate.artwork(stale, "social-preview")
@@ -31,9 +31,9 @@ def test_wordmark_geometry_and_transparency():
     shapes = []
     for theme in ("light", "dark"):
         key = f"wordmark-{theme}"
-        svg = (validate.ASSETS / f"shuntmod-{key}.svg").read_text()
+        svg = (validate.ASSETS / f"tundra-{key}.svg").read_text()
         root = ET.fromstring(svg)
-        assert len(root.findall(".//{*}path")) == 10
+        assert len(root.findall(".//{*}path")) == 8
         shapes.append(
             [
                 (
@@ -55,10 +55,10 @@ def test_wordmark_geometry_and_transparency():
 
 @pytest.mark.parametrize(
     "needle",
-    ["<script/>", '<image href="https://example.invalid"/>', "<text>R005</text>"],
+    ["<script/>", '<image href="https://example.invalid"/>', "<text>Tundra</text>"],
 )
 def test_no_external(needle):
-    text = (validate.ASSETS / "shuntmod-mark-dark.svg").read_text()
+    text = (validate.ASSETS / "tundra-mark-dark.svg").read_text()
     with pytest.raises(ValueError):
         validate.artwork(text.replace("</svg>", needle + "</svg>"), "mark-dark")
 
@@ -72,6 +72,6 @@ def test_no_external(needle):
     ],
 )
 def test_required_checks(old, new):
-    text = (validate.HERE / "shuntmod-ci.yml").read_text()
+    text = (validate.HERE / "tundra-ci.yml").read_text()
     with pytest.raises(ValueError):
         validate.workflow(text.replace(old, new), False)

@@ -990,7 +990,7 @@ class StrataEngine:
     (`temperature=F top_p=F top_k=N seed=N`, the engine's own spelling).  An absent temperature keeps the
     engine's default, which is greedy; `temperature=0` means the same thing, so it is not forwarded.
     """
-    #: --no-prompt-cache / SHUNTMOD_DISABLE=prompt-cache for an engine whose switch is a key of every request (Glimmer: cache_prompt=0); main sets it
+    #: --no-prompt-cache / TUNDRA_DISABLE=prompt-cache for an engine whose switch is a key of every request (Glimmer: cache_prompt=0); main sets it
     prefix_cache_off = False
     silence_s = ENGINE_SILENCE_S         # #481: main() sets the config's engine_silence_s (survives restart())
     silent_note = None                   # #481: why the server ended a silent engine (death_note says it)
@@ -1042,7 +1042,7 @@ class StrataEngine:
         # the MTP takes MORE memory from a card that is already short, so that direction is never taken then
         self.spawn = (exe, list(args), cwd, log, env, False, cpus)   # to start it again after it died (issue #27)
         # the all-cards split engine (sFNX, strata-split-N[-arch]): its GEN parser accepts fewer keys than Strata's engine (tests/split/test_split_gen_keys.py pins them)
-        self.split_engine = os.path.basename(str(exe)).startswith(("shuntmod-split", "strata-split"))
+        self.split_engine = os.path.basename(str(exe)).startswith(("tundra-split", "strata-split"))
         self.hy4_engine = hy4_kind.is_hy4_exe(exe, args)     # the Hy4-Flash engine (serve/hy4_kind.py): one request at a time, no logprobs, no logit bias; not the direct Hy4.1 GGUF engine under the same name
         self.inkling_engine = inkling or inkling_kind.is_inkling_exe(exe)   # #6984: the config's arch (the model) says it too, not the exe name alone
         self._shape_inkling = inkling   # restart() and the retries below build again from this instance
@@ -1774,7 +1774,7 @@ class StrataEngine:
                 keys += f" seed={seed}"
             for p in sampling.get("strata_hy4_images") or []:
                 keys += " image=" + muse_kind.encode_path(p)
-            if StrataEngine.prefix_cache_off:      # --no-prompt-cache / SHUNTMOD_DISABLE=prompt-cache: this engine's switch is a key of the request (glimmer_protocol.hpp)
+            if StrataEngine.prefix_cache_off:      # --no-prompt-cache / TUNDRA_DISABLE=prompt-cache: this engine's switch is a key of the request (glimmer_protocol.hpp)
                 keys += " cache_prompt=0"
             return keys
         if nemochonk:
@@ -5216,7 +5216,7 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
     """The engine's environment: the CUDA libraries setup installed (pip's nvidia packages, or the toolkit that
     compiled it) first on the library search path."""
     env = arena_env(quiet_crash_env(dict(os.environ)))   # no debugger on a user's machine (ggml's abort path forks gdb); glibc arenas capped (strata_control/childenv.py)
-    modular_env.scrub(env)                           # SHUNTMOD_TP, SHUNTMOD_CVEC, ...: main wrote them into the engine's arguments (serve/modular_env.py); an engine that read them too would apply them twice
+    modular_env.scrub(env)                           # TUNDRA_TP, TUNDRA_CVEC, ...: main wrote them into the engine's arguments (serve/modular_env.py); an engine that read them too would apply them twice
     if gpu_all_off(cfg):                             # every card Off: the engine sees none (a CPU engine runs; the others say so at start)
         env["CUDA_VISIBLE_DEVICES"] = ""
         env["HIP_VISIBLE_DEVICES"] = ""
@@ -6688,7 +6688,7 @@ class Service:
         "reasoning_effort" (#1641).  Every API reads it here (the Responses API did not: 0.1.44.1).  Inkling-2-Mini
         too (#7035; it used to return None here, from the time it could not think): a request that names a level and
         finds none here gets inkling_dialect.DEFAULT_EFFORT (low, or STRATA_INKLING_EFFORT)."""
-        if getattr(self, "thinking_off", False):         # --no-thinking / SHUNTMOD_DISABLE=thinking: off for a request that names no level, whatever the Chat settings saved
+        if getattr(self, "thinking_off", False):         # --no-thinking / TUNDRA_DISABLE=thinking: off for a request that names no level, whatever the Chat settings saved
             return "none"
         return self.shared.get("reasoning_effort") or self.config_effort
 
@@ -6696,7 +6696,7 @@ class Service:
         """The request with the shared thinking level and max tokens filled in where it has none of its own (the Chat
         settings first, then the config's "max_tokens")."""
         check_service_tier(req)                                  # a service_tier this server has no word for is a 400; the ones it knows change nothing (one tier, reported as standard)
-        if getattr(self, "tools_off", False):                    # --no-tools / SHUNTMOD_DISABLE=tools: the model is not shown the request's tools (serve/modular_env.py)
+        if getattr(self, "tools_off", False):                    # --no-tools / TUNDRA_DISABLE=tools: the model is not shown the request's tools (serve/modular_env.py)
             req = modular_env.without_tools(req)
         s = self.shared
         effort = self.effort_default()
@@ -11671,10 +11671,10 @@ def _autocorrect_shape_config(cfg: dict) -> None:
     exe = str(cfg.get("exe") or "")
     exe_base = exe.replace("\\", "/").rsplit("/", 1)[-1].lower()
     if hy4_kind.DIRECT_FLAG in [str(tok) for tok in args] or (not cfg.get("arch") and hy4_kind.is_hy4_exe(exe) and hy4_kind.is_direct_gguf(args)):
-        # the direct Hy4.1 GGUF engine, whatever its program is called (`shuntmod-hy4 --hy41-direct`): not the `.strata` program below, and it reads images itself
+        # the direct Hy4.1 GGUF engine, whatever its program is called (`tundra-hy4 --hy41-direct`): not the `.strata` program below, and it reads images itself
         cfg["arch"] = "hy4-flash"
         return
-    generic_exe = (not exe) or exe == "component:strata-engine" or exe_base in ("shuntmod", "shuntmod.exe", "strata", "strata.exe")
+    generic_exe = (not exe) or exe == "component:strata-engine" or exe_base in ("tundra", "tundra.exe", "strata", "strata.exe")
     if dsv41_kind.is_dsv41(cfg) or dsv41_kind.is_dsv41_model_path(model_val):
         if cfg.get("arch") != dsv41_kind.ARCH:
             cfg["arch"] = dsv41_kind.ARCH

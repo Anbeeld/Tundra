@@ -5,7 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 
-REPO = "alesha-pro/shuntmod"
+REPO = "alesha-pro/Tundra"
 BLOCK = (
     "docker-images.yml",
     "intake.yml",
@@ -23,8 +23,8 @@ REVIEWED = {
     "snapshot.yml",
     "terminal-minimal-server.yml",
     "terminal-portable-monitor.yml",
-    "shuntmod-ci.yml",
-    "shuntmod-release.yml",
+    "tundra-ci.yml",
+    "tundra-release.yml",
 }
 ROOT = Path(".github/workflows")
 

@@ -54,7 +54,7 @@ the trusted build and hashes, unpack into a separate directory per target,
 run the real device and model checks, then follow `tools/packaging/UPDATES.md`.
 Use `tools/packaging/feed_tool.py sign-package` with the offline project key
 on each reviewed folder. Repack the signed folders with `pack-engine`,
-using a shuntmod prefix and the correct archive format for each OS.
+using a tundra prefix and the correct archive format for each OS.
 Regenerate the feed from these new entry files with `build-feed`, a higher
 sequence and an expiry. Check `verify-feed` with the trusted public key.
 Regenerate checksums after signing and repacking. Never distribute the

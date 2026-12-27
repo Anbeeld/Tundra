@@ -1,4 +1,4 @@
-// Names, checks and the capability rule of shuntmod::core::ExecutionConfig.
+// Names, checks and the capability rule of tundra::core::ExecutionConfig.
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -6,11 +6,11 @@
 #include <system_error>
 #include <utility>
 
-#include "shuntmod/core/capabilities.hpp"
-#include "shuntmod/core/cli_parser.hpp"
+#include "tundra/core/capabilities.hpp"
+#include "tundra/core/cli_parser.hpp"
 #include "text.hpp"
 
-namespace shuntmod::core {
+namespace tundra::core {
 namespace fs = std::filesystem;
 using detail::iends_with;
 using detail::iequals;
@@ -299,4 +299,4 @@ std::string discover_vision_companion(std::string_view model_path) {
     return found.empty() ? std::string() : std::move(found.front());
 }
 
-} // namespace shuntmod::core
+} // namespace tundra::core

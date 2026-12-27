@@ -1,4 +1,4 @@
-// Host test of shuntmod::core: the frozen contract, the unified command line and
+// Host test of tundra::core: the frozen contract, the unified command line and
 // environment, the default capabilities rule, the adapter registry and the session
 // router. No GPU, no model: the files it needs are written to a temporary folder.
 #include <algorithm>
@@ -20,13 +20,13 @@
 #include <type_traits>
 #include <vector>
 
-#include "shuntmod/core/adapter_registry.hpp"
-#include "shuntmod/core/capabilities.hpp"
-#include "shuntmod/core/cli_parser.hpp"
-#include "shuntmod/core/execution_config.hpp"
-#include "shuntmod/core/model_adapter.hpp"
+#include "tundra/core/adapter_registry.hpp"
+#include "tundra/core/capabilities.hpp"
+#include "tundra/core/cli_parser.hpp"
+#include "tundra/core/execution_config.hpp"
+#include "tundra/core/model_adapter.hpp"
 
-using namespace shuntmod::core;
+using namespace tundra::core;
 namespace fs = std::filesystem;
 
 // ---- the frozen contract: a change here breaks every other module ----------
@@ -71,9 +71,9 @@ static_assert(std::is_same_v<decltype(ExecutionConfig::model_path), std::string>
 static_assert(std::is_same_v<decltype(ModelCapabilities::family_id), std::string_view> &&
               std::is_same_v<decltype(ModelCapabilities::native_specdec), SpecDecKind>);
 static_assert(std::is_same_v<decltype(RuntimeContext::config), const ExecutionConfig*> &&
-              std::is_same_v<decltype(RuntimeContext::parallel), shuntmod::parallel::ParallelismEngine*> &&
-              std::is_same_v<decltype(RuntimeContext::expert_store), shuntmod::experts::TieredExpertStore*> &&
-              std::is_same_v<decltype(RuntimeContext::hooks), shuntmod::plugins::HookChain*>);
+              std::is_same_v<decltype(RuntimeContext::parallel), tundra::parallel::ParallelismEngine*> &&
+              std::is_same_v<decltype(RuntimeContext::expert_store), tundra::experts::TieredExpertStore*> &&
+              std::is_same_v<decltype(RuntimeContext::hooks), tundra::plugins::HookChain*>);
 static_assert(std::is_abstract_v<IModelSession> && std::has_virtual_destructor_v<IModelSession>);
 static_assert(std::is_abstract_v<IModelAdapter> && std::has_virtual_destructor_v<IModelAdapter>);
 static_assert(std::is_same_v<decltype(&IModelSession::prefill), bool (IModelSession::*)(const int32_t*, std::size_t)>);
@@ -133,7 +133,7 @@ struct TempDir {
     fs::path path;
     TempDir() {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = fs::temp_directory_path() / ("shuntmod-core-test-" + std::to_string(stamp));
+        path = fs::temp_directory_path() / ("tundra-core-test-" + std::to_string(stamp));
         fs::create_directories(path);
     }
     ~TempDir() {
@@ -198,12 +198,12 @@ struct MacroAdapterWrong final : FakeAdapter {
 
 } // namespace
 
-SHUNTMOD_REGISTER_ADAPTER(MacroAdapterA)
-SHUNTMOD_REGISTER_ADAPTER(macro_b, MacroAdapterB)
-SHUNTMOD_REGISTER_ADAPTER("macro_c", MacroAdapterC)
-SHUNTMOD_REGISTER_ADAPTER(macro_claimed, MacroAdapterWrong)
-SHUNTMOD_ADAPTER_ANCHOR(core_cli_test)
-SHUNTMOD_USE_ADAPTER(core_cli_test)
+TUNDRA_REGISTER_ADAPTER(MacroAdapterA)
+TUNDRA_REGISTER_ADAPTER(macro_b, MacroAdapterB)
+TUNDRA_REGISTER_ADAPTER("macro_c", MacroAdapterC)
+TUNDRA_REGISTER_ADAPTER(macro_claimed, MacroAdapterWrong)
+TUNDRA_ADAPTER_ANCHOR(core_cli_test)
+TUNDRA_USE_ADAPTER(core_cli_test)
 
 namespace {
 
@@ -283,8 +283,8 @@ void test_parallel_modes() {
     // One rank is one GPU: --parallel tp --tp 1 and --parallel ep --ep 1 are the single mode, not an error.
     for (const auto& one : {parse({"--parallel", "tp", "--tp", "1"}), parse({"--parallel", "tp"}),
                             parse({"--parallel", "ep", "--ep", "1"}), parse({"--parallel", "ep"}),
-                            parse({"--parallel=tp", "--tp=1"}), parse({"--tp", "1"}, {{"SHUNTMOD_PARALLEL", "tp"}}),
-                            parse({}, {{"SHUNTMOD_PARALLEL", "ep"}, {"SHUNTMOD_EP", "1"}})}) {
+                            parse({"--parallel=tp", "--tp=1"}), parse({"--tp", "1"}, {{"TUNDRA_PARALLEL", "tp"}}),
+                            parse({}, {{"TUNDRA_PARALLEL", "ep"}, {"TUNDRA_EP", "1"}})}) {
         CHECK(one.ok() && one.parallel_mode_explicit && one.config.parallel_mode == ParallelMode::Single &&
               one.config.tp_degree == 1 && one.config.ep_degree == 1);
         CHECK(to_argv(one.config).empty() && to_environment(one.config).empty());
@@ -468,7 +468,7 @@ void test_files(const TempDir& tmp) {
     CHECK(has_error(parse({"--expert-profile", gone}, {}, true), "--expert-profile: file not found"));
     CHECK(has_error(parse({"--expert-predictor", tmp.path.string()}, {}, true), "a .gguf file is expected"));
     CHECK(parse({"--expert-predictor", gone}, {}, false).ok());     // a dry run does not look at the disk
-    CHECK(has_error(parse({}, {{"SHUNTMOD_EXPERT_PREDICTOR", gone}}, true), "file not found"));
+    CHECK(has_error(parse({}, {{"TUNDRA_EXPERT_PREDICTOR", gone}}, true), "file not found"));
 
     // The expert profile is an input: it stays in the family's arguments, and
     // nothing may be told to write over it.
@@ -492,10 +492,10 @@ void test_files(const TempDir& tmp) {
 }
 
 void test_environment() {
-    const Env all{{"SHUNTMOD_PARALLEL", "hybrid"}, {"SHUNTMOD_TP", "2"}, {"SHUNTMOD_EP", "4"},
-                  {"SHUNTMOD_OFFLOAD", "ram"}, {"SHUNTMOD_EXPERT_PREDICTOR", "net.gguf"},
-                  {"SHUNTMOD_CVEC", "a.gguf:0.5; b.gguf ;C:\\v\\c.gguf:2"}, {"SHUNTMOD_SPECDEC", "mtp"},
-                  {"SHUNTMOD_ROUTER_PLUGIN", "topk:8"}, {"SHUNTMOD_LOOPED_ADAPTER", "loop.gguf"}};
+    const Env all{{"TUNDRA_PARALLEL", "hybrid"}, {"TUNDRA_TP", "2"}, {"TUNDRA_EP", "4"},
+                  {"TUNDRA_OFFLOAD", "ram"}, {"TUNDRA_EXPERT_PREDICTOR", "net.gguf"},
+                  {"TUNDRA_CVEC", "a.gguf:0.5; b.gguf ;C:\\v\\c.gguf:2"}, {"TUNDRA_SPECDEC", "mtp"},
+                  {"TUNDRA_ROUTER_PLUGIN", "topk:8"}, {"TUNDRA_LOOPED_ADAPTER", "loop.gguf"}};
     const ParseResult r = parse({"--serve"}, all);
     CHECK(r.ok() && r.parallel_mode_explicit && r.config.parallel_mode == ParallelMode::Hybrid);
     CHECK(r.config.tp_degree == 2 && r.config.ep_degree == 4 && r.config.offload_tier == OffloadTier::RAM);
@@ -505,34 +505,34 @@ void test_environment() {
           r.config.control_vectors[2].path == "C:\\v\\c.gguf" && r.config.control_vectors[2].scale == 2.0f);
     CHECK((r.passthrough == std::vector<std::string>{"--serve"}));
 
-    // The older STRATA_ names still work; SHUNTMOD_ wins over them; the command line wins over both.
+    // The older STRATA_ names still work; TUNDRA_ wins over them; the command line wins over both.
     CHECK(parse({}, {{"STRATA_TP", "4"}}).config.tp_degree == 4);
     CHECK(parse({}, {{"STRATA_EP", "2"}}).config.parallel_mode == ParallelMode::EP);
-    CHECK(parse({}, {{"STRATA_TP", "4"}, {"SHUNTMOD_TP", "2"}}).config.tp_degree == 2);
-    CHECK(parse({"--tp", "1"}, {{"STRATA_TP", "4"}, {"SHUNTMOD_TP", "2"}}).config.tp_degree == 1);
+    CHECK(parse({}, {{"STRATA_TP", "4"}, {"TUNDRA_TP", "2"}}).config.tp_degree == 2);
+    CHECK(parse({"--tp", "1"}, {{"STRATA_TP", "4"}, {"TUNDRA_TP", "2"}}).config.tp_degree == 1);
     CHECK(parse({}, {{"STRATA_OFFLOAD", "nvme"}}).config.offload_tier == OffloadTier::NVMe);
-    CHECK(parse({"--offload", "ram"}, {{"SHUNTMOD_OFFLOAD", "nvme"}}).config.offload_tier == OffloadTier::RAM);
-    CHECK(parse({"--specdec", "off"}, {{"SHUNTMOD_SPECDEC", "mtp"}}).config.specdec_kind == SpecDecKind::Off);
-    const ParseResult cli_cvec = parse({"--cvec", "cli.gguf"}, {{"SHUNTMOD_CVEC", "env.gguf"}});
+    CHECK(parse({"--offload", "ram"}, {{"TUNDRA_OFFLOAD", "nvme"}}).config.offload_tier == OffloadTier::RAM);
+    CHECK(parse({"--specdec", "off"}, {{"TUNDRA_SPECDEC", "mtp"}}).config.specdec_kind == SpecDecKind::Off);
+    const ParseResult cli_cvec = parse({"--cvec", "cli.gguf"}, {{"TUNDRA_CVEC", "env.gguf"}});
     CHECK(cli_cvec.config.control_vectors.size() == 1 && cli_cvec.config.control_vectors[0].path == "cli.gguf");
-    CHECK(parse({"--parallel", "tp", "--tp", "2"}, {{"SHUNTMOD_PARALLEL", "ep"}}).config.parallel_mode ==
+    CHECK(parse({"--parallel", "tp", "--tp", "2"}, {{"TUNDRA_PARALLEL", "ep"}}).config.parallel_mode ==
           ParallelMode::TP);
-    CHECK(parse({}, {{"SHUNTMOD_TP", ""}, {"STRATA_TP", "2"}}).config.tp_degree == 2);   // empty is not set
+    CHECK(parse({}, {{"TUNDRA_TP", ""}, {"STRATA_TP", "2"}}).config.tp_degree == 2);   // empty is not set
 
     // A wrong value names the variable it came from.
-    CHECK(has_error(parse({}, {{"SHUNTMOD_TP", "3"}}), "SHUNTMOD_TP: 1, 2 or 4 is expected"));
+    CHECK(has_error(parse({}, {{"TUNDRA_TP", "3"}}), "TUNDRA_TP: 1, 2 or 4 is expected"));
     CHECK(has_error(parse({}, {{"STRATA_EP", "8"}}), "STRATA_EP: 1, 2 or 4 is expected"));
-    CHECK(has_error(parse({}, {{"SHUNTMOD_PARALLEL", "4"}}), "SHUNTMOD_PARALLEL: tp, ep or hybrid is expected"));
-    CHECK(has_error(parse({}, {{"SHUNTMOD_OFFLOAD", "disk"}}), "SHUNTMOD_OFFLOAD"));
-    CHECK(has_error(parse({}, {{"SHUNTMOD_SPECDEC", "fast"}}), "SHUNTMOD_SPECDEC"));
-    const ParseResult env_minus = parse({}, {{"SHUNTMOD_CVEC", "a.gguf:-2;b.gguf:0.5"}});
+    CHECK(has_error(parse({}, {{"TUNDRA_PARALLEL", "4"}}), "TUNDRA_PARALLEL: tp, ep or hybrid is expected"));
+    CHECK(has_error(parse({}, {{"TUNDRA_OFFLOAD", "disk"}}), "TUNDRA_OFFLOAD"));
+    CHECK(has_error(parse({}, {{"TUNDRA_SPECDEC", "fast"}}), "TUNDRA_SPECDEC"));
+    const ParseResult env_minus = parse({}, {{"TUNDRA_CVEC", "a.gguf:-2;b.gguf:0.5"}});
     CHECK(env_minus.ok() && env_minus.config.control_vectors.size() == 2 &&
           env_minus.config.control_vectors[0].scale == -2.0f && env_minus.config.control_vectors[1].scale == 0.5f);
-    CHECK(has_error(parse({}, {{"SHUNTMOD_CVEC", "a.gguf:nan"}}), "SHUNTMOD_CVEC: the scale after ':' must be a number"));
+    CHECK(has_error(parse({}, {{"TUNDRA_CVEC", "a.gguf:nan"}}), "TUNDRA_CVEC: the scale after ':' must be a number"));
 
-    // SHUNTMOD_CVEC_LAYERS: one FIRST:LAST for each entry of SHUNTMOD_CVEC, in order. An empty entry is every layer.
-    const ParseResult ranged = parse({}, {{"SHUNTMOD_CVEC", "a.gguf:-0.5;b.gguf;c.gguf:2"},
-                                          {"SHUNTMOD_CVEC_LAYERS", "3:12;;8:-1"}});
+    // TUNDRA_CVEC_LAYERS: one FIRST:LAST for each entry of TUNDRA_CVEC, in order. An empty entry is every layer.
+    const ParseResult ranged = parse({}, {{"TUNDRA_CVEC", "a.gguf:-0.5;b.gguf;c.gguf:2"},
+                                          {"TUNDRA_CVEC_LAYERS", "3:12;;8:-1"}});
     CHECK(ranged.ok() && ranged.config.control_vectors.size() == 3);
     CHECK(ranged.config.control_vectors[0].layer_begin == 3 && ranged.config.control_vectors[0].layer_end == 12 &&
           ranged.config.control_vectors[1].layer_begin == 0 && ranged.config.control_vectors[1].layer_end == -1 &&
@@ -540,18 +540,18 @@ void test_environment() {
     const ParseResult legacy_ranged = parse({}, {{"STRATA_CVEC", "a.gguf"}, {"STRATA_CVEC_LAYERS", "1:41"}});
     CHECK(legacy_ranged.ok() && legacy_ranged.config.control_vectors[0].layer_begin == 1 &&
           legacy_ranged.config.control_vectors[0].layer_end == 41);
-    CHECK(has_error(parse({}, {{"SHUNTMOD_CVEC", "a.gguf"}, {"SHUNTMOD_CVEC_LAYERS", "1:4;2:5"}}),
-                    "SHUNTMOD_CVEC_LAYERS: more layer ranges than control vectors"));
-    CHECK(has_error(parse({}, {{"SHUNTMOD_CVEC", "a.gguf"}, {"SHUNTMOD_CVEC_LAYERS", "9:3"}}),
-                    "SHUNTMOD_CVEC_LAYERS: FIRST:LAST with 0 <= FIRST <= LAST is expected, got '9:3'"));
-    CHECK(has_error(parse({}, {{"SHUNTMOD_CVEC_LAYERS", "1:4"}}), "SHUNTMOD_CVEC_LAYERS: it names layers of SHUNTMOD_CVEC"));
+    CHECK(has_error(parse({}, {{"TUNDRA_CVEC", "a.gguf"}, {"TUNDRA_CVEC_LAYERS", "1:4;2:5"}}),
+                    "TUNDRA_CVEC_LAYERS: more layer ranges than control vectors"));
+    CHECK(has_error(parse({}, {{"TUNDRA_CVEC", "a.gguf"}, {"TUNDRA_CVEC_LAYERS", "9:3"}}),
+                    "TUNDRA_CVEC_LAYERS: FIRST:LAST with 0 <= FIRST <= LAST is expected, got '9:3'"));
+    CHECK(has_error(parse({}, {{"TUNDRA_CVEC_LAYERS", "1:4"}}), "TUNDRA_CVEC_LAYERS: it names layers of TUNDRA_CVEC"));
     // --cvec on the command line replaces both variables.
-    const ParseResult cli_over = parse({"--cvec", "cli.gguf"}, {{"SHUNTMOD_CVEC", "env.gguf"},
-                                                               {"SHUNTMOD_CVEC_LAYERS", "3:12"}});
+    const ParseResult cli_over = parse({"--cvec", "cli.gguf"}, {{"TUNDRA_CVEC", "env.gguf"},
+                                                               {"TUNDRA_CVEC_LAYERS", "3:12"}});
     CHECK(cli_over.ok() && cli_over.config.control_vectors.size() == 1 &&
           cli_over.config.control_vectors[0].layer_begin == 0 && cli_over.config.control_vectors[0].layer_end == -1);
-    CHECK(has_error(parse({}, {{"SHUNTMOD_DISABLE", "vision,audio"}}),
-                    "SHUNTMOD_DISABLE: vision, prompt-cache, tools or thinking is expected, got 'audio'"));
+    CHECK(has_error(parse({}, {{"TUNDRA_DISABLE", "vision,audio"}}),
+                    "TUNDRA_DISABLE: vision, prompt-cache, tools or thinking is expected, got 'audio'"));
 
     // read_environment off: the command line only.
     std::vector<std::string_view> none;
@@ -570,13 +570,13 @@ void test_capability_switches() {
     CHECK(one.config.defaults.vision && one.config.defaults.prompt_cache && !one.config.defaults.tools &&
           one.config.defaults.thinking);
 
-    const ParseResult env = parse({}, {{"SHUNTMOD_DISABLE", "vision, Prompt-Cache,tools ,thinking,"}});
+    const ParseResult env = parse({}, {{"TUNDRA_DISABLE", "vision, Prompt-Cache,tools ,thinking,"}});
     CHECK(env.ok() && !env.config.defaults.vision && !env.config.defaults.prompt_cache &&
           !env.config.defaults.tools && !env.config.defaults.thinking);
     const ParseResult legacy_env = parse({}, {{"STRATA_DISABLE", "prompt_cache"}});
     CHECK(legacy_env.ok() && legacy_env.config.defaults.vision && !legacy_env.config.defaults.prompt_cache);
     // A flag and the variable add up: each switches off what it names.
-    const ParseResult sum = parse({"--no-vision"}, {{"SHUNTMOD_DISABLE", "tools"}});
+    const ParseResult sum = parse({"--no-vision"}, {{"TUNDRA_DISABLE", "tools"}});
     CHECK(!sum.config.defaults.vision && !sum.config.defaults.tools && sum.config.defaults.thinking);
     // A name that meant something else before is not ours: it changes nothing.
     CHECK(parse({}, {{"STRATA_TOOLS", "/opt/tools"}, {"STRATA_VISION", "0"}}).config.defaults.tools);
@@ -615,7 +615,7 @@ void test_round_trip() {
 
     Env env;
     for (const auto& [name, value] : to_environment(r.config)) {
-        CHECK(name.rfind("SHUNTMOD_", 0) == 0);
+        CHECK(name.rfind("TUNDRA_", 0) == 0);
         env[name] = value;
     }
     const ParseResult from_env = parse({}, env);
@@ -624,8 +624,8 @@ void test_round_trip() {
           from_env.config.specdec_kind == SpecDecKind::DSpark && from_env.config.control_vectors.size() == 2 &&
           from_env.config.control_vectors[0].scale == 0.8f && !from_env.config.defaults.vision &&
           !from_env.config.defaults.thinking && from_env.config.defaults.prompt_cache);
-    // The layer range of a control vector survives the environment (SHUNTMOD_CVEC_LAYERS).
-    CHECK(env.count("SHUNTMOD_CVEC_LAYERS") == 1 && env["SHUNTMOD_CVEC_LAYERS"] == "4:30;");
+    // The layer range of a control vector survives the environment (TUNDRA_CVEC_LAYERS).
+    CHECK(env.count("TUNDRA_CVEC_LAYERS") == 1 && env["TUNDRA_CVEC_LAYERS"] == "4:30;");
     CHECK(from_env.config.control_vectors[0].layer_begin == 4 && from_env.config.control_vectors[0].layer_end == 30 &&
           from_env.config.control_vectors[1].layer_begin == 0 && from_env.config.control_vectors[1].layer_end == -1);
     CHECK(to_argv(from_env.config) == argv);
@@ -636,9 +636,9 @@ void test_round_trip() {
     CHECK(steer.ok() && steer.config.parallel_mode == ParallelMode::Single);
     Env steer_env;
     for (const auto& [name, value] : to_environment(steer.config)) steer_env[name] = value;
-    CHECK(steer_env.count("SHUNTMOD_PARALLEL") == 0 && steer_env.count("SHUNTMOD_TP") == 0);
-    CHECK(steer_env["SHUNTMOD_CVEC"] == "a.gguf:-0.5;b.gguf:-2" && steer_env["SHUNTMOD_CVEC_LAYERS"] == ";7:19");
-    CHECK(steer_env["SHUNTMOD_DISABLE"] == "prompt-cache,tools");
+    CHECK(steer_env.count("TUNDRA_PARALLEL") == 0 && steer_env.count("TUNDRA_TP") == 0);
+    CHECK(steer_env["TUNDRA_CVEC"] == "a.gguf:-0.5;b.gguf:-2" && steer_env["TUNDRA_CVEC_LAYERS"] == ";7:19");
+    CHECK(steer_env["TUNDRA_DISABLE"] == "prompt-cache,tools");
     const ParseResult steer_back = parse({}, steer_env);
     CHECK(steer_back.ok() && steer_back.config.control_vectors.size() == 2 &&
           steer_back.config.control_vectors[0].scale == -0.5f && steer_back.config.control_vectors[1].scale == -2.0f &&
@@ -676,16 +676,16 @@ void test_max_context() {
     CHECK(has_error(parse({"--max-context"}), "--max-context: a value is expected"));
     CHECK(has_error(parse({"--context", "--serve"}), "--context: a value is expected"));
 
-    // The environment: SHUNTMOD_ first, then STRATA_. A flag wins, also when it says 0.
-    CHECK(parse({}, {{"SHUNTMOD_MAX_CONTEXT", "32768"}}).config.max_context == 32768);
+    // The environment: TUNDRA_ first, then STRATA_. A flag wins, also when it says 0.
+    CHECK(parse({}, {{"TUNDRA_MAX_CONTEXT", "32768"}}).config.max_context == 32768);
     CHECK(parse({}, {{"STRATA_MAX_CONTEXT", "8192"}}).config.max_context == 8192);
-    CHECK(parse({}, {{"SHUNTMOD_MAX_CONTEXT", "32768"}, {"STRATA_MAX_CONTEXT", "8192"}}).config.max_context == 32768);
-    CHECK(parse({"--max-context", "4096"}, {{"SHUNTMOD_MAX_CONTEXT", "32768"}}).config.max_context == 4096);
-    CHECK(parse({"--context", "0"}, {{"SHUNTMOD_MAX_CONTEXT", "32768"}}).config.max_context == 0);
-    CHECK(has_error(parse({}, {{"SHUNTMOD_MAX_CONTEXT", "many"}}), "SHUNTMOD_MAX_CONTEXT: a number of tokens"));
+    CHECK(parse({}, {{"TUNDRA_MAX_CONTEXT", "32768"}, {"STRATA_MAX_CONTEXT", "8192"}}).config.max_context == 32768);
+    CHECK(parse({"--max-context", "4096"}, {{"TUNDRA_MAX_CONTEXT", "32768"}}).config.max_context == 4096);
+    CHECK(parse({"--context", "0"}, {{"TUNDRA_MAX_CONTEXT", "32768"}}).config.max_context == 0);
+    CHECK(has_error(parse({}, {{"TUNDRA_MAX_CONTEXT", "many"}}), "TUNDRA_MAX_CONTEXT: a number of tokens"));
     CHECK(has_error(parse({}, {{"STRATA_MAX_CONTEXT", "-8"}}), "STRATA_MAX_CONTEXT: a number of tokens"));
     // A variable adds no word to the family's arguments: the family reads config.max_context.
-    CHECK((parse({"--serve"}, {{"SHUNTMOD_MAX_CONTEXT", "32768"}}).passthrough == std::vector<std::string>{"--serve"}));
+    CHECK((parse({"--serve"}, {{"TUNDRA_MAX_CONTEXT", "32768"}}).passthrough == std::vector<std::string>{"--serve"}));
 
     // Flags -> variables -> flags.
     const ParseResult r = parse({"--tp", "2", "--max-context", "131072"});
@@ -694,7 +694,7 @@ void test_max_context() {
     CHECK((argv == std::vector<std::string>{"--parallel", "tp", "--tp", "2", "--max-context", "131072"}));
     Env env;
     for (const auto& [name, value] : to_environment(r.config)) env[name] = value;
-    CHECK(env.count("SHUNTMOD_MAX_CONTEXT") == 1 && env["SHUNTMOD_MAX_CONTEXT"] == "131072");
+    CHECK(env.count("TUNDRA_MAX_CONTEXT") == 1 && env["TUNDRA_MAX_CONTEXT"] == "131072");
     const ParseResult back = parse({}, env);
     CHECK(back.ok() && back.config.max_context == 131072 && to_argv(back.config) == argv);
     const ParseResult again = parse(argv);
@@ -707,11 +707,11 @@ void test_max_context() {
     config.max_context = 262144;
     CHECK(validate(config, false).empty());
     CHECK(unified_flags_help().find("--max-context N") != std::string_view::npos);
-    CHECK(unified_flags_help().find("SHUNTMOD_MAX_CONTEXT") != std::string_view::npos);
+    CHECK(unified_flags_help().find("TUNDRA_MAX_CONTEXT") != std::string_view::npos);
 }
 
 void test_argv_entry() {
-    const char* argv[] = {"shuntmod-hy4", "--native", "model.gguf", "--tp", "2", "--serve", nullptr};
+    const char* argv[] = {"tundra-hy4", "--native", "model.gguf", "--tp", "2", "--serve", nullptr};
     ParseOptions options;
     options.check_files = false;
     options.read_environment = false;
@@ -719,7 +719,7 @@ void test_argv_entry() {
     CHECK(r.ok() && r.config.tp_degree == 2 && r.config.parallel_mode == ParallelMode::TP);
     CHECK((r.passthrough == std::vector<std::string>{"--native", "model.gguf", "--serve"}));   // argv[0] is skipped
     CHECK(static_cast<bool>(process_environment()));
-    CHECK(!process_environment()("SHUNTMOD_CORE_TEST_SURELY_NOT_SET"));
+    CHECK(!process_environment()("TUNDRA_CORE_TEST_SURELY_NOT_SET"));
 }
 
 void test_vision_discovery(const TempDir& tmp) {

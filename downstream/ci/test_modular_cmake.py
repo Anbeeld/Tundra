@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-MODULE = ROOT / "engine/cmake/ModularShuntmod.cmake"
+MODULE = ROOT / "engine/cmake/ModularTundra.cmake"
 NAMES = ("core", "plugins", "parallel", "experts", "gpu_plugins",
          "adapter_hy41", "adapter_qwen4", "adapter_glimmer_nano", "adapter_inkling_dsv41")
 
@@ -51,28 +51,28 @@ if(FAKE_AMPERE)
   cmake_language(DEFER CALL fake_finish)
 endif()
 add_executable(consumer consumer.cpp)
-include(cmake/ModularShuntmod.cmake OPTIONAL)
-target_link_libraries(consumer PRIVATE shuntmod_adapters)
+include(cmake/ModularTundra.cmake OPTIONAL)
+target_link_libraries(consumer PRIVATE tundra_adapters)
 """
 HEADER = """#pragma once
 #include <span>
-namespace shuntmod::core { struct ExecutionConfig { int tp_degree = 1; }; int degree(const ExecutionConfig&); }
-namespace shuntmod::plugins { int hooks(); }
+namespace tundra::core { struct ExecutionConfig { int tp_degree = 1; }; int degree(const ExecutionConfig&); }
+namespace tundra::plugins { int hooks(); }
 """
-CONSUMER = """#include "shuntmod/core/execution_config.hpp"
-int main() { return shuntmod::core::ExecutionConfig{.tp_degree = 1}.tp_degree - 1; }
+CONSUMER = """#include "tundra/core/execution_config.hpp"
+int main() { return tundra::core::ExecutionConfig{.tp_degree = 1}.tp_degree - 1; }
 """
 # The subsystem sets no include directory and no standard of its own.
-CORE = """add_library(shuntmod_core STATIC core.cpp)
-if(SHUNTMOD_MODULAR_TESTS)
+CORE = """add_library(tundra_core STATIC core.cpp)
+if(TUNDRA_MODULAR_TESTS)
   add_executable(core_cli_test ../../../tests/modular/core_cli_test.cpp)
-  target_link_libraries(core_cli_test PRIVATE shuntmod_core)
+  target_link_libraries(core_cli_test PRIVATE tundra_core)
   add_test(NAME core_cli_test COMMAND core_cli_test)
 endif()
 """
 # A subsystem that did not use the canonical target name.
 PLUGINS = """add_library(plugin_registry STATIC registry.cpp)
-target_link_libraries(plugin_registry PUBLIC shuntmod_core)
+target_link_libraries(plugin_registry PUBLIC tundra_core)
 """
 NEEDS_CUDA = 'message(FATAL_ERROR "this subsystem cannot be configured without CUDA")\n'
 
@@ -86,23 +86,23 @@ def project(tmp_path, subsystems=()):
     engine = tmp_path / "engine"
     write(engine / "CMakeLists.txt", TOP)
     write(engine / "consumer.cpp", CONSUMER)
-    write(engine / "include/shuntmod/core/execution_config.hpp", HEADER)
+    write(engine / "include/tundra/core/execution_config.hpp", HEADER)
     (engine / "cmake").mkdir()
     shutil.copy2(MODULE, engine / "cmake" / MODULE.name)
     modular, tests = engine / "src/modular", engine / "tests/modular"
     if "core" in subsystems:
         write(modular / "core/CMakeLists.txt", CORE)
-        write(modular / "core/core.cpp", '#include "shuntmod/core/execution_config.hpp"\n'
-              "int shuntmod::core::degree(const ExecutionConfig& c) { return c.tp_degree; }\n")
-        write(tests / "core_cli_test.cpp", '#include "shuntmod/core/execution_config.hpp"\n'
-              "int main() { return shuntmod::core::degree({}) - 1; }\n")
+        write(modular / "core/core.cpp", '#include "tundra/core/execution_config.hpp"\n'
+              "int tundra::core::degree(const ExecutionConfig& c) { return c.tp_degree; }\n")
+        write(tests / "core_cli_test.cpp", '#include "tundra/core/execution_config.hpp"\n'
+              "int main() { return tundra::core::degree({}) - 1; }\n")
     if "plugins" in subsystems:
         write(modular / "plugins/CMakeLists.txt", PLUGINS)
-        write(modular / "plugins/registry.cpp", '#include "shuntmod/core/execution_config.hpp"\n'
-              "int shuntmod::plugins::hooks() { return shuntmod::core::degree({}); }\n")
+        write(modular / "plugins/registry.cpp", '#include "tundra/core/execution_config.hpp"\n'
+              "int tundra::plugins::hooks() { return tundra::core::degree({}); }\n")
         # No target compiles this test. The graph registers it.
-        write(tests / "plugin_registry_test.cpp", '#include "shuntmod/core/execution_config.hpp"\n'
-              "int main() { return shuntmod::plugins::hooks() - 1; }\n")
+        write(tests / "plugin_registry_test.cpp", '#include "tundra/core/execution_config.hpp"\n'
+              "int main() { return tundra::plugins::hooks() - 1; }\n")
     for name in ("parallel", "experts", "gpu_plugins", "adapters/hy41"):
         if name in subsystems:
             write(modular / name / "CMakeLists.txt", NEEDS_CUDA)
@@ -124,7 +124,7 @@ def configure(engine, *options, ok=True):
 
 
 def summary(output):
-    line = re.search(r"shuntmod modular: (.*), (\d+) targets, (\d+) with CUDA sources", output)
+    line = re.search(r"tundra modular: (.*), (\d+) targets, (\d+) with CUDA sources", output)
     assert line, output
     return dict(item.split("=") for item in line[1].split(" ")), int(line[2]), int(line[3])
 
@@ -134,7 +134,7 @@ def test_graph_without_any_subsystem(tmp_path):
     states, targets, cuda = summary(configure(engine))
     assert states == dict.fromkeys(NAMES, "placeholder") and (targets, cuda) == (0, 0)
     # Placeholders carry the include directory and C++20 to a consumer.
-    run("cmake", "--build", str(engine / "build"), "--target", "consumer", "shuntmod_modular")
+    run("cmake", "--build", str(engine / "build"), "--target", "consumer", "tundra_modular")
     run(str(engine / "build/consumer"))
     assert "Total Tests: 0" in run("ctest", "--test-dir", str(engine / "build"), "-N")
     run("ctest", "--test-dir", str(engine / "build"), "-L", "modular", "--no-tests=ignore")
@@ -143,7 +143,7 @@ def test_graph_without_any_subsystem(tmp_path):
 def test_hook_is_optional(tmp_path):
     engine = project(tmp_path)
     (engine / "cmake" / MODULE.name).unlink()
-    assert "shuntmod modular" not in configure(engine)
+    assert "tundra modular" not in configure(engine)
 
 
 def test_host_subsystems_build_and_cuda_ones_wait(tmp_path):
@@ -156,10 +156,10 @@ def test_host_subsystems_build_and_cuda_ones_wait(tmp_path):
         "adapter_glimmer_nano": "placeholder", "adapter_inkling_dsv41": "placeholder",
     }
     assert (targets, cuda) == (4, 0)
-    assert "plugin_registry_test registered against shuntmod_plugins" in output
+    assert "plugin_registry_test registered against tundra_plugins" in output
     assert "parallel_engine_test is not built" in output and "adapter_hy41_test is not built" in output
     build = str(engine / "build")
-    run("cmake", "--build", build, "--target", "shuntmod_modular", "consumer")
+    run("cmake", "--build", build, "--target", "tundra_modular", "consumer")
     listed = run("ctest", "--test-dir", build, "-N")
     assert listed.count("core_cli_test") == 1 and listed.count("plugin_registry_test") == 1
     assert "Total Tests: 2" in listed
@@ -169,11 +169,11 @@ def test_host_subsystems_build_and_cuda_ones_wait(tmp_path):
 
 def test_subsystem_selection(tmp_path):
     engine = project(tmp_path, ("core", "plugins", "experts"))
-    assert summary(configure(engine, "-DSHUNTMOD_MODULAR=OFF", "-DSTRATA_BUILD_TESTS=OFF"))[0] == {
+    assert summary(configure(engine, "-DTUNDRA_MODULAR=OFF", "-DSTRATA_BUILD_TESTS=OFF"))[0] == {
         **dict.fromkeys(NAMES, "placeholder"), "core": "off", "plugins": "off", "experts": "off"}
     run("cmake", "--build", str(engine / "build"), "--target", "consumer")
     # A subsystem named as host-capable is configured without CUDA too.
-    output = configure(engine, "-DSHUNTMOD_MODULAR=ON", "-DSHUNTMOD_MODULAR_HOST_SUBSYSTEMS=core;plugins;experts", ok=False)
+    output = configure(engine, "-DTUNDRA_MODULAR=ON", "-DTUNDRA_MODULAR_HOST_SUBSYSTEMS=core;plugins;experts", ok=False)
     assert "this subsystem cannot be configured without CUDA" in output
 
 
@@ -188,18 +188,18 @@ def test_ampere_closure_and_gate_wiring(tmp_path):
             if "modular_spills.py" in line]
     assert len(gate) == 1
     for part in ("--cuobjdump /cuda/bin/cuobjdump", "--arch 86-real", f"--source {engine}",
-                 "shuntmod_core", "plugin_registry", "core_cli_test", "plugin_registry_test"):
+                 "tundra_core", "plugin_registry", "core_cli_test", "plugin_registry_test"):
         assert part in gate[0], part
     assert "--report-stack-frames" not in gate[0]
-    configure(engine, "-DFAKE_AMPERE=ON", "-DSHUNTMOD_MODULAR_STACK_FRAMES=report")
+    configure(engine, "-DFAKE_AMPERE=ON", "-DTUNDRA_MODULAR_STACK_FRAMES=report")
     assert "--report-stack-frames" in run("ninja", "-C", build, "-t", "commands", "ModularSpillGate")
-    assert "must be reject or report" in configure(engine, "-DFAKE_AMPERE=ON", "-DSHUNTMOD_MODULAR_STACK_FRAMES=off", ok=False)
+    assert "must be reject or report" in configure(engine, "-DFAKE_AMPERE=ON", "-DTUNDRA_MODULAR_STACK_FRAMES=off", ok=False)
 
 
 @pytest.mark.parametrize("override,message", [
     ("", None),
-    ("set_target_properties(shuntmod_core PROPERTIES CUDA_ARCHITECTURES 80-real)", "sets CUDA_ARCHITECTURES='80-real'"),
-    ('set_target_properties(shuntmod_core PROPERTIES CUDA_COMPILER_LAUNCHER "")', "drops the ptxas receipt launcher"),
+    ("set_target_properties(tundra_core PROPERTIES CUDA_ARCHITECTURES 80-real)", "sets CUDA_ARCHITECTURES='80-real'"),
+    ('set_target_properties(tundra_core PROPERTIES CUDA_COMPILER_LAUNCHER "")', "drops the ptxas receipt launcher"),
 ])
 def test_cuda_target_must_inherit_the_profile(tmp_path, override, message):
     engine = project(tmp_path, ("core",))

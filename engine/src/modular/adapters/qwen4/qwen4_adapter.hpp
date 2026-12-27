@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "shuntmod/core/model_adapter.hpp"
+#include "tundra/core/model_adapter.hpp"
 #include "../../../q4lite/q4_modular_hooks.hpp"
 
 #include <memory>
@@ -9,8 +9,8 @@
 #include <string_view>
 #include <vector>
 
-namespace shuntmod::plugins { class ISpecDrafterPlugin; }
-namespace shuntmod::adapters {
+namespace tundra::plugins { class ISpecDrafterPlugin; }
+namespace tundra::adapters {
 class Qwen4GpuRank;
 
 enum class Qwen4Shape { Lite, FlashNext };
@@ -75,4 +75,4 @@ private:
     std::vector<std::string> args_;
 };
 
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters

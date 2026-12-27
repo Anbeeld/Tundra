@@ -29,7 +29,7 @@ __global__ void __launch_bounds__(256) k_q8p_digits(
 
 inline int q8p_digits_mode() {
     static const int on = [] {
-        const char* e = std::getenv("SHUNTMOD_INK_PLANAR_DIGITS");
+        const char* e = std::getenv("TUNDRA_INK_PLANAR_DIGITS");
         return e ? std::atoi(e) : 1;
     }();
     return on;

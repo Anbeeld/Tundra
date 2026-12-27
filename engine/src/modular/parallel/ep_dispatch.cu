@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "shuntmod/parallel/ep_dispatch.cuh"
-#include "shuntmod/parallel/tp_collectives.cuh"
+#include "tundra/parallel/ep_dispatch.cuh"
+#include "tundra/parallel/tp_collectives.cuh"
 #include "strata/tp/comm.cuh"
 #include "../../comm/uniep_kernels.cuh"
 #include <algorithm>
@@ -11,7 +11,7 @@
 #include <climits>
 #include <stdexcept>
 
-namespace shuntmod::parallel {
+namespace tundra::parallel {
 using strata::tp::check;
 using strata::tp::Restore;
 namespace uniep = strata::comm::uniep::gpu;
@@ -276,4 +276,4 @@ void ExpertDispatcher::run(const float* x, const int32_t* ids, const float* w, i
     impl_->run(x,ids,w,n,y);
 }
 const unsigned* ExpertDispatcher::device_error() const noexcept { return impl_->error.ptr; }
-} // namespace shuntmod::parallel
+} // namespace tundra::parallel

@@ -4452,7 +4452,7 @@ int main(int argc, char** argv) {
                                  "prompt speed and other cards and packs not measured yet\n", share_note.c_str());
         }
     }
-#ifdef SHUNTMOD_HAVE_HY41
+#ifdef TUNDRA_HAVE_HY41
     bool hy_pack = false;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--hy41-direct")) return strata::hy41_flash::run(argc, argv);
@@ -4469,7 +4469,7 @@ int main(int argc, char** argv) {
             const strata::GgufFile meta(strata::gguf_split_paths(argv[i + 1]).front());
             family = strata::model_family(meta);
         } catch (const std::exception&) {
-#ifdef SHUNTMOD_HAVE_HY41
+#ifdef TUNDRA_HAVE_HY41
             // Maya-S has a shared Engram sidecar instead of a sibling shard.
             // The first shard still identifies the native runner.
             if (!hy_pack) {
@@ -4482,7 +4482,7 @@ int main(int argc, char** argv) {
             }
 #endif
         }
-#ifdef SHUNTMOD_HAVE_HY41
+#ifdef TUNDRA_HAVE_HY41
         if (!hy_pack && family == strata::ModelFamily::Hy4Flash) return strata::hy41_flash::run(argc, argv);
 #endif
 #if defined(STRATA_HAVE_QWEN35)

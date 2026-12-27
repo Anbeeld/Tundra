@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <stdexcept>
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 
 bool Qwen4ShardPlan::full_attention(int layer) const {
     if (layer < 0 || layer >= layers) throw std::out_of_range("Qwen4 layer");
@@ -58,4 +58,4 @@ Qwen4ShardPlan qwen4_tp_shard_plan(Qwen4Shape shape, int tp, int ep, int t, int 
     return p;
 }
 
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters

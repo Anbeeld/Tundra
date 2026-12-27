@@ -47,12 +47,12 @@ or use a smaller quant before moving to more cards.
   and image processor must match the model.
 - **Nano.** Plan for host RAM and CPU threads alongside expert slots in
   VRAM. Automatic placement used CPU Pixtral BF16 on the tested card.
-- **DeepSeek-V4.1-Flash.** Use the native `shuntmod-dsv41` binary. Keep
+- **DeepSeek-V4.1-Flash.** Use the native `tundra-dsv41` binary. Keep
   hot experts in VRAM and budget for the remaining weights in system RAM.
   Profile the actual request mix before tuning `--vram-experts`.
 - **Hy4.1-Flash.** The direct GGUF engine runs it on one, two or four
-  cards. `configs/launch.py` writes the profile, and both `shuntmod` and
-  `shuntmod-hy4` take its `--hy41-direct` arguments. Add `--tp 2` or
+  cards. `configs/launch.py` writes the profile, and both `tundra` and
+  `tundra-hy4` take its `--hy41-direct` arguments. Add `--tp 2` or
   `--tp 4` for more cards. `--offload ram` or `--offload nvme` places
   the Engram table. No speeds are published yet.
 

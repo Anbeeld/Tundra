@@ -12,7 +12,7 @@ probe_path() {
   dir=$(dirname "$1")
   if [[ -x "$dir/$2" ]]; then echo "$dir/$2"; else echo "$dir/$3"; fi
 }
-for f in "$NANO_BIN" "$GLIMMER_BIN" "$(probe_path "$NANO_BIN" shuntmod-nano-tp-probe nc_tp_probe)" "$(probe_path "$GLIMMER_BIN" shuntmod-glimmer-tp-probe tp_probe)"; do
+for f in "$NANO_BIN" "$GLIMMER_BIN" "$(probe_path "$NANO_BIN" tundra-nano-tp-probe nc_tp_probe)" "$(probe_path "$GLIMMER_BIN" tundra-glimmer-tp-probe tp_probe)"; do
   [[ -x "$f" ]] || { echo "Missing $f"; exit 2; }
 done
 ids=$(head -n1 "$NANO_IDS")

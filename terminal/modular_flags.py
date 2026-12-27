@@ -1,28 +1,28 @@
 """The unified modular flags of `serve`, the same for every model family.
 
-    --parallel tp|ep|hybrid          SHUNTMOD_PARALLEL
-    --tp 1|2|4                       SHUNTMOD_TP            (STRATA_TP)
-    --ep 1|2|4                       SHUNTMOD_EP            (STRATA_EP)
-    --offload vram|ram|nvme          SHUNTMOD_OFFLOAD
-    --expert-predictor FILE.gguf     SHUNTMOD_EXPERT_PREDICTOR
-    --cvec FILE.gguf[:SCALE]         SHUNTMOD_CVEC          (repeatable; ';' between entries)
+    --parallel tp|ep|hybrid          TUNDRA_PARALLEL
+    --tp 1|2|4                       TUNDRA_TP            (STRATA_TP)
+    --ep 1|2|4                       TUNDRA_EP            (STRATA_EP)
+    --offload vram|ram|nvme          TUNDRA_OFFLOAD
+    --expert-predictor FILE.gguf     TUNDRA_EXPERT_PREDICTOR
+    --cvec FILE.gguf[:SCALE]         TUNDRA_CVEC          (repeatable; ';' between entries)
     --cvec-scale SCALE               the scale of the --cvec before it (any finite number)
-    --cvec-layers FIRST:LAST         SHUNTMOD_CVEC_LAYERS   (the layers of the --cvec before it)
-    --specdec auto|dflash2|dfly|dspark|mtp|off   SHUNTMOD_SPECDEC
-    --router-plugin NAME[:ARG]       SHUNTMOD_ROUTER_PLUGIN
-    --looped-adapter FILE.gguf       SHUNTMOD_LOOPED_ADAPTER
-    --max-context N                  SHUNTMOD_MAX_CONTEXT   (--context N is the same; 0 keeps the profile's)
+    --cvec-layers FIRST:LAST         TUNDRA_CVEC_LAYERS   (the layers of the --cvec before it)
+    --specdec auto|dflash2|dfly|dspark|mtp|off   TUNDRA_SPECDEC
+    --router-plugin NAME[:ARG]       TUNDRA_ROUTER_PLUGIN
+    --looped-adapter FILE.gguf       TUNDRA_LOOPED_ADAPTER
+    --max-context N                  TUNDRA_MAX_CONTEXT   (--context N is the same; 0 keeps the profile's)
     --no-vision --no-prompt-cache --no-tools --no-thinking
-                                     SHUNTMOD_DISABLE=vision,prompt-cache,tools,thinking
+                                     TUNDRA_DISABLE=vision,prompt-cache,tools,thinking
 
 The Terminal checks them before anything starts and writes what was settled to the
-environment, under both the SHUNTMOD_ and the STRATA_ name. `serve` reads them back
+environment, under both the TUNDRA_ and the STRATA_ name. `serve` reads them back
 (terminal/serve/modular_env.py), checks them against the model family of the profile
 and puts them into the arguments of the engine it starts. A flag the family's engine
 cannot take stops the start with exit code 2: nothing is dropped in silence
 (FAMILY_SUPPORT below). The engine's own parser reads the same grammar
-(engine/include/shuntmod/core/cli_parser.hpp), so a flag means the same in `serve`
-and in a direct run of an engine program. A flag wins over SHUNTMOD_<NAME>, which
+(engine/include/tundra/core/cli_parser.hpp), so a flag means the same in `serve`
+and in a direct run of an engine program. A flag wins over TUNDRA_<NAME>, which
 wins over STRATA_<NAME>.
 
 `--parallel N` with a number keeps its meaning: the requests served at once.
@@ -47,7 +47,7 @@ OFFLOAD_TIERS = ("vram", "ram", "nvme")
 SPECDEC_KINDS = ("auto", "dflash2", "dfly", "dspark", "mtp", "off")
 CAPABILITIES = ("vision", "prompt_cache", "tools", "thinking")
 
-ENV_PREFIX = "SHUNTMOD_"
+ENV_PREFIX = "TUNDRA_"
 LEGACY_ENV_PREFIX = "STRATA_"
 #: The commands that take the flags. Everything else is left to its own parser.
 COMMANDS = ("serve",)
@@ -72,26 +72,26 @@ _SWITCHES = {"--no-vision": "vision", "--no-prompt-cache": "prompt_cache", "--no
 
 HELP = """\
 modular engine options (every model family):
-  --parallel tp|ep|hybrid      how several GPUs share the model (SHUNTMOD_PARALLEL);
+  --parallel tp|ep|hybrid      how several GPUs share the model (TUNDRA_PARALLEL);
                                by default it follows --tp and --ep. A number keeps
                                its meaning: the requests served at once
-  --tp 1|2|4                   tensor parallel degree (SHUNTMOD_TP, default 1)
-  --ep 1|2|4                   expert parallel degree (SHUNTMOD_EP, default 1)
-  --offload vram|ram|nvme      where experts live beyond VRAM (SHUNTMOD_OFFLOAD, default vram)
-  --expert-predictor FILE.gguf a trained predictor that prefetches experts (SHUNTMOD_EXPERT_PREDICTOR)
-  --cvec FILE.gguf[:SCALE]     a control vector, repeatable (SHUNTMOD_CVEC, ';' between entries);
+  --tp 1|2|4                   tensor parallel degree (TUNDRA_TP, default 1)
+  --ep 1|2|4                   expert parallel degree (TUNDRA_EP, default 1)
+  --offload vram|ram|nvme      where experts live beyond VRAM (TUNDRA_OFFLOAD, default vram)
+  --expert-predictor FILE.gguf a trained predictor that prefetches experts (TUNDRA_EXPERT_PREDICTOR)
+  --cvec FILE.gguf[:SCALE]     a control vector, repeatable (TUNDRA_CVEC, ';' between entries);
                                a negative scale steers away from the direction
   --cvec-scale SCALE           the scale of the --cvec before it
-  --cvec-layers FIRST:LAST     the layers of the --cvec before it (SHUNTMOD_CVEC_LAYERS)
+  --cvec-layers FIRST:LAST     the layers of the --cvec before it (TUNDRA_CVEC_LAYERS)
   --specdec auto|dflash2|dfly|dspark|mtp|off
-                               speculative decoding (SHUNTMOD_SPECDEC, default auto)
-  --router-plugin NAME[:ARG]   a custom expert router hook (SHUNTMOD_ROUTER_PLUGIN)
-  --looped-adapter FILE.gguf   a recurrent depth-looping adapter (SHUNTMOD_LOOPED_ADAPTER)
-  --max-context N              the context in tokens (SHUNTMOD_MAX_CONTEXT); --context N is
+                               speculative decoding (TUNDRA_SPECDEC, default auto)
+  --router-plugin NAME[:ARG]   a custom expert router hook (TUNDRA_ROUTER_PLUGIN)
+  --looped-adapter FILE.gguf   a recurrent depth-looping adapter (TUNDRA_LOOPED_ADAPTER)
+  --max-context N              the context in tokens (TUNDRA_MAX_CONTEXT); --context N is
                                the same. 0 or not given: the context the profile sets
   --no-vision --no-prompt-cache --no-tools --no-thinking
                                switch off what is on by default when the model supports it
-                               (SHUNTMOD_DISABLE=vision,prompt-cache,tools,thinking)
+                               (TUNDRA_DISABLE=vision,prompt-cache,tools,thinking)
 
 A flag the model family of the profile cannot take stops the start with exit code 2.
 """
@@ -130,10 +130,10 @@ class ModularConfig:
     """What the flags and the environment ask for. The defaults are the engine's."""
 
     parallel: str = "single"            # single, tp, ep or hybrid
-    parallel_explicit: bool = False     # --parallel or SHUNTMOD_PARALLEL named the mode
+    parallel_explicit: bool = False     # --parallel or TUNDRA_PARALLEL named the mode
     tp: int = 1
     ep: int = 1
-    tp_named: bool = False              # --tp or SHUNTMOD_TP was given: `--tp 1` then replaces a profile's own degree
+    tp_named: bool = False              # --tp or TUNDRA_TP was given: `--tp 1` then replaces a profile's own degree
     ep_named: bool = False
     offload: str = "vram"
     expert_predictor: str = ""
@@ -164,7 +164,7 @@ class ModularConfig:
         return [word for word in self.to_argv() if word not in _SWITCHES]
 
     def to_env(self, legacy: bool = True) -> dict:
-        """The settings that differ from the defaults, as SHUNTMOD_ variables (and their
+        """The settings that differ from the defaults, as TUNDRA_ variables (and their
         STRATA_ twins with `legacy`): what the engine's own parser reads back."""
         values = {}
         if self.parallel_explicit:
@@ -391,7 +391,7 @@ def parse_layers(text: str):
 
 
 def _env(environ, suffix: str):
-    """(name, value) of SHUNTMOD_<suffix>, else STRATA_<suffix>; an empty value is not set."""
+    """(name, value) of TUNDRA_<suffix>, else STRATA_<suffix>; an empty value is not set."""
     for prefix in (ENV_PREFIX, LEGACY_ENV_PREFIX):
         value = (environ.get(prefix + suffix) or "").strip()
         if value:
@@ -515,7 +515,7 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
         if value is None or not value.strip():
             read.fail(flag, "a value is expected")
             if flag == "--cvec" and vectors is None:
-                vectors = []            # the command line still replaces SHUNTMOD_CVEC
+                vectors = []            # the command line still replaces TUNDRA_CVEC
             continue
         value = value.strip()
         if flag == "--cvec":
@@ -577,7 +577,7 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
     origin, text = setting("--max-context", "MAX_CONTEXT")
     if text is not None:
         config.max_context = read.tokens(origin, text) or 0
-    if vectors is not None:             # the command line replaces SHUNTMOD_CVEC and SHUNTMOD_CVEC_LAYERS
+    if vectors is not None:             # the command line replaces TUNDRA_CVEC and TUNDRA_CVEC_LAYERS
         for text, scale, layers in vectors:
             vec = read.cvec("--cvec", text, check_files)
             if vec:

@@ -5,26 +5,26 @@
 #include <cstdio>
 #include <map>
 #ifdef SM_GN_PARALLEL
-#include "shuntmod/parallel/parallel_engine.hpp"
+#include "tundra/parallel/parallel_engine.hpp"
 #endif
 #ifdef SM_GN_EXPERTS
-#include "shuntmod/experts/tiered_expert_store.hpp"
+#include "tundra/experts/tiered_expert_store.hpp"
 #include "nano_planes.hpp"
 #endif
 #ifdef SM_GN_GPU_PLUGINS
-#include "shuntmod/gpu_plugins/expert_predictor_gpu.hpp"
+#include "tundra/gpu_plugins/expert_predictor_gpu.hpp"
 #endif
 #ifdef SM_GN_CORE
-#include "shuntmod/core/adapter_registry.hpp"
-SHUNTMOD_REGISTER_ADAPTER(nano, shuntmod::adapters::NanoAdapter)
-SHUNTMOD_ADAPTER_ANCHOR(nano)
+#include "tundra/core/adapter_registry.hpp"
+TUNDRA_REGISTER_ADAPTER(nano, tundra::adapters::NanoAdapter)
+TUNDRA_ADAPTER_ANCHOR(nano)
 #endif
 #ifdef SM_GN_NANO
 #include "nc_engine.hpp"
 #include "src/nemochonk/nc_tekken.hpp"
 #endif
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 namespace fs = std::filesystem;
 using Kind = core::SpecDecKind;
 
@@ -203,7 +203,7 @@ public:
                 throw std::invalid_argument("mapped Nano experts require a static MXFP4 split");
             opts.hooks.map_plane = plane;
 #else
-            throw std::runtime_error("NVMe needs shuntmod_experts");
+            throw std::runtime_error("NVMe needs tundra_experts");
 #endif
         }
 #ifdef SM_GN_PLUGINS
@@ -217,7 +217,7 @@ public:
                 gpu_plugins::PredictorShape{28,3072,512,10}, *store_);
             opts.hooks.lookahead = predict;
 #else
-            throw std::runtime_error("trained predictor needs shuntmod_gpu_plugins and shuntmod_experts");
+            throw std::runtime_error("trained predictor needs tundra_gpu_plugins and tundra_experts");
 #endif
         }
         if (opts.hooks.lookahead && !opts.split_fast)
@@ -242,7 +242,7 @@ public:
 #endif
         }
 #else
-        if (store_) throw std::runtime_error("build with shuntmod_experts");
+        if (store_) throw std::runtime_error("build with tundra_experts");
 #endif
         if (!engine_.load(opts, error_)) throw std::runtime_error(error_);
         if (depth_ && !engine_.placement().mtp_loaded) throw std::runtime_error("missing embedded MTP");
@@ -287,4 +287,4 @@ std::unique_ptr<core::IModelSession> NanoAdapter::create_session(const core::Run
     throw std::runtime_error("enable STRATA_BUILD_NEMOCHONK and STRATA_NANO_SM86");
 #endif
 }
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters

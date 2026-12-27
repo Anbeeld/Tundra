@@ -2,10 +2,10 @@
 #include "nc_config.hpp"
 #include "nc_engine.hpp"
 #include "nc_gguf.hpp"
-#if defined(SHUNTMOD_NATIVE_ENTRY) && defined(SM_GN_EXPERTS)
+#if defined(TUNDRA_NATIVE_ENTRY) && defined(SM_GN_EXPERTS)
 #include "nano_planes.hpp"
 #endif
-#if defined(SHUNTMOD_NATIVE_ENTRY) && defined(SM_GN_GPU_PLUGINS)
+#if defined(TUNDRA_NATIVE_ENTRY) && defined(SM_GN_GPU_PLUGINS)
 #include "../../modular/adapters/glimmer_nano/session.hpp"
 #endif
 #define NC_SM86_HTTP
@@ -182,13 +182,13 @@ int run_info(const std::string& model_dir) {
 
 int main(int argc, char** argv) {
     NcEngineOpts opts;
-#ifdef SHUNTMOD_NATIVE_ENTRY
+#ifdef TUNDRA_NATIVE_ENTRY
     struct Hooks {
-#if defined(SHUNTMOD_NATIVE_ENTRY) && defined(SM_GN_EXPERTS)
-        shuntmod::adapters::detail::NanoPlanes planes;
+#if defined(TUNDRA_NATIVE_ENTRY) && defined(SM_GN_EXPERTS)
+        tundra::adapters::detail::NanoPlanes planes;
 #endif
 #ifdef SM_GN_GPU_PLUGINS
-        std::unique_ptr<shuntmod::adapters::detail::Residual> steering;
+        std::unique_ptr<tundra::adapters::detail::Residual> steering;
 #endif
     } hooks;
 #endif
@@ -242,7 +242,7 @@ int main(int argc, char** argv) {
         else if (a == "--split-profile") opts.split_profile = true;
         else if (a == "--stable") opts.stable = true;
         else if (a == "--placement") opts.placement = nx();
-#if defined(SHUNTMOD_NATIVE_ENTRY) && defined(SM_GN_EXPERTS)
+#if defined(TUNDRA_NATIVE_ENTRY) && defined(SM_GN_EXPERTS)
         else if (a == "--nvme-planes") {
             opts.stage_min = opts.cache_budget = opts.cache_warm = opts.promote_thresh = 0;
             opts.freeze_cache = true;
@@ -341,14 +341,14 @@ int main(int argc, char** argv) {
         opts.gpu_ids.clear();
         for (int g = 0; g < num_gpus_flag; ++g) opts.gpu_ids.push_back(g);
     }
-#if defined(SHUNTMOD_NATIVE_ENTRY) && defined(SM_GN_GPU_PLUGINS)
+#if defined(TUNDRA_NATIVE_ENTRY) && defined(SM_GN_GPU_PLUGINS)
     // NCV1 is native. GGUF projections share the adapter's per-rank bank;
     // both callbacks must outlive the engine, including captured graphs.
     if (opts.cvec_file.ends_with(".gguf")) {
-        shuntmod::core::ExecutionConfig c;
+        tundra::core::ExecutionConfig c;
         c.device_ids = opts.gpu_ids;
         c.control_vectors.push_back({opts.cvec_file, opts.cvec_scale, opts.cvec_first, opts.cvec_last});
-        hooks.steering = std::make_unique<shuntmod::adapters::detail::Residual>(nullptr, c, 40, 3072);
+        hooks.steering = std::make_unique<tundra::adapters::detail::Residual>(nullptr, c, 40, 3072);
         opts.cvec_file.clear();
         opts.hooks.user = &hooks;
         opts.hooks.residual = [](void* u, int layer, void* hidden, int rows, void* stream) {

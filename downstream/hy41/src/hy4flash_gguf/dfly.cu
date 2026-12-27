@@ -833,7 +833,7 @@ bool DflyDrafter::bind(const DenseResidency& res, KvCache& cache, std::string& e
     };
 #ifdef STRATA_HY41_SM86_MOE
     const char* gather=std::getenv("STRATA_HY41_DFLY_LOCAL_KV");
-    if (!gather) gather=std::getenv("SHUNTMOD_HY41_DFLY_LOCAL_KV");
+    if (!gather) gather=std::getenv("TUNDRA_HY41_DFLY_LOCAL_KV");
     if ((!gather || std::atoi(gather)) && m.pq_ok && cache.q8 && !cache.dsa_recent_slots &&
         m.kv_lora==512 && m.n_rot==64 &&
         std::any_of(cache.peer_owner.begin(),cache.peer_owner.end(),[](auto g) { return g!=0; })) {

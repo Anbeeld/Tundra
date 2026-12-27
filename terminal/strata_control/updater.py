@@ -1148,7 +1148,7 @@ def _config_component_id(source) -> str:
         if comp and comp != ec.COMPONENT_ID:
             return comp
     exe_base = exe.replace("\\", "/").rsplit("/", 1)[-1].lower()
-    exe_base = exe_base.replace("shuntmod-", "strata-", 1)
+    exe_base = exe_base.replace("tundra-", "strata-", 1)
     if exe_base.startswith("strata-hy4"):
         return "strata-hy4"
     if exe_base.startswith("strata-inkling"):

@@ -26,7 +26,7 @@ bool probe(const std::vector<int>& ids,int timeout_ms){
     std::error_code ec;
     auto exe=std::filesystem::read_symlink("/proc/self/exe",ec);
     if(ec)return false;
-    auto helper = exe.parent_path() / "shuntmod-glimmer-tp-probe";
+    auto helper = exe.parent_path() / "tundra-glimmer-tp-probe";
     if (!std::filesystem::exists(helper, ec)) helper = exe.parent_path() / "tp_probe";
     std::string a[5]={helper.string()};
     char* argv[6]={a[0].data()};

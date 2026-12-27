@@ -25,7 +25,7 @@
 namespace strata::ds4 {
 
 struct Options {
-    shuntmod::adapters::LayerHooks* layer_hooks = nullptr;
+    tundra::adapters::LayerHooks* layer_hooks = nullptr;
     bool external_verify = false;    // allocate rollback state without an embedded MTP
     bool engram_direct = false;      // opt in to aligned Linux NVMe row reads
     std::string pack;                 // <model>/maya-ds4 (optional when --model is used)

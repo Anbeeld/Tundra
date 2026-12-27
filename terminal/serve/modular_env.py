@@ -1,6 +1,6 @@
 """The unified modular flags, as `serve` hands them to the engine it starts.
 
-`bin/shuntmod serve` checks the flags (terminal/modular_flags.py) and writes what was settled to SHUNTMOD_<NAME> and
+`bin/tundra serve` checks the flags (terminal/modular_flags.py) and writes what was settled to TUNDRA_<NAME> and
 STRATA_<NAME>.  This module reads those variables back, checks them against the model family of the run config and
 writes them into the run config the server starts from, in the words of that family's engine program.  A setting the
 family's engine cannot take stops the start with a ModularFlagError (exit code 2): nothing is dropped in silence.
@@ -74,7 +74,14 @@ def family_of(cfg: dict) -> str:
     """The model family of a run config, a key of modular_flags.FAMILY_SUPPORT.  The order is the order serve picks the engine's arguments in."""
     from serve import dsv41_kind, hy4_kind, inkling_kind, ling32_kind, muse_kind, nemochonk_kind
     words = [str(a) for a in cfg.get("args") or []]
-    if hy4_kind.DIRECT_FLAG in words or cfg.get("arch") == "hy4-flash":
+    if hy4_kind.DIRECT_FLAG in words:
+        return "hy41"
+    if cfg.get("arch") in ("hy4-flash", "hy4flash"):
+        model = hy4_kind.model_path(cfg)
+        return "hy4" if model and model.suffix.lower() == ".strata" else "hy41"
+    # Other families also take GGUFs. Without an arch, check the program too.
+    exe = cfg.get("exe")
+    if hy4_kind.is_direct_gguf(words) and (exe == hy4_kind.REFERENCE or hy4_kind.is_hy4_exe(exe)):
         return "hy41"
     if hy4_kind.is_hy4(cfg):
         return "hy4"

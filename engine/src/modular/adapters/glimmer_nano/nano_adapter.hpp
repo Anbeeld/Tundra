@@ -2,7 +2,7 @@
 #pragma once
 #include "glimmer_adapter.hpp"
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 
 class NanoAdapter final : public core::IModelAdapter {
 public:
@@ -12,4 +12,4 @@ public:
     std::unique_ptr<core::IModelSession> create_session(const core::RuntimeContext&) override;
 };
 
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters

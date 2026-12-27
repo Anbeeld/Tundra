@@ -366,7 +366,7 @@ static bool distribute_dsa(KvCache& c, int ranks, std::string& err) {
     // Keep three local at the same memory cost, or all five when the
     // expert split leaves space for two additional full-length layers.
     const char* option=std::getenv("STRATA_HY41_DFLY_LOCAL_KV");
-    if (!option) option=std::getenv("SHUNTMOD_HY41_DFLY_LOCAL_KV");
+    if (!option) option=std::getenv("TUNDRA_HY41_DFLY_LOCAL_KV");
     const int mode=option ? std::atoi(option) : 1;
     const auto& targets=DflyDrafter::target_kv_layers;
     const int preferred=ranks==4 && c.n_blocks>targets.back() &&

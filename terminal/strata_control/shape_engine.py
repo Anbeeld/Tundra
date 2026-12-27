@@ -301,7 +301,7 @@ def _test_start(exe: Path, timeout: float = 120.0, shape: str | None = None) -> 
     except (OSError, subprocess.SubprocessError) as exc:
         return False, f"it could not be started ({exc})"
     first = ((done.stdout or "").strip().splitlines() or [""])[0]
-    first = first.replace("shuntmod", "strata", 1)
+    first = first.replace("tundra", "strata", 1)
     if done.returncode != 0 or not first.startswith("strata"):
         tail = ((done.stderr or "").strip().splitlines() or [first or f"exit {done.returncode}"])[-1]
         return False, tail[:160]

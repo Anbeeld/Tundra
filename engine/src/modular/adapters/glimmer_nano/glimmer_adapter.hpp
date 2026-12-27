@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "shuntmod/core/model_adapter.hpp"
+#include "tundra/core/model_adapter.hpp"
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 
 // Native Glimmer has a dense 19,968-wide SwiGLU, not a routed expert table.
 // Nano has 28 MoE blocks and one replicated MQA KV head.
@@ -26,4 +26,4 @@ public:
     std::unique_ptr<core::IModelSession> create_session(const core::RuntimeContext&) override;
 };
 
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters

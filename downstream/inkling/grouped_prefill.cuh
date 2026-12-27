@@ -6,7 +6,7 @@ template<class Runner>
 inline bool ink_q8p_prefill(Runner& r, int cc, int fmt, const InkKvVisitDesc& kv,
                             int slot, int M, int pos) {
     static const int mode = [] {
-        const char* e = std::getenv("SHUNTMOD_INK_PLANAR_FLASH");
+        const char* e = std::getenv("TUNDRA_INK_PLANAR_FLASH");
         return e ? std::atoi(e) : 2;
     }();
     if (!mode || cc != 86 || fmt != kFmtQ8_0P || kv.kv_fmt != 1 || kv.host_cap ||

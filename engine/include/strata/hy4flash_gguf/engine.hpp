@@ -1,7 +1,7 @@
 // Native engine entry point for the hy_v4_flash GGUF architecture.
 #pragma once
 
-#ifdef SHUNTMOD_HAVE_HY41
+#ifdef TUNDRA_HAVE_HY41
 namespace strata::hy41_flash { int run(int argc, char** argv); }
 #endif
 

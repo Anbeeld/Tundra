@@ -78,7 +78,7 @@ def check(path, parent=None):
             )
         )
         plans = []
-        for name in ("strata", "shuntmod"):
+        for name in ("strata", "tundra"):
             args = cli.parser().parse_args(
                 ["serve", "--engine", name, "--config", str(source)]
             )
@@ -97,7 +97,7 @@ def check(path, parent=None):
             child = launch.call_args.kwargs["env"]
         expected = {}
         for env in [cfg.get("env", {}), parent]:
-            for prefix in ("STRATA_", "SHUNTMOD_"):
+            for prefix in ("STRATA_", "TUNDRA_"):
                 expected.update(
                     {
                         k[len(prefix) :]: str(v)
@@ -107,7 +107,7 @@ def check(path, parent=None):
                 )
         for key, value in expected.items():
             if any(
-                child.get(prefix + key) != value for prefix in ("SHUNTMOD_", "STRATA_")
+                child.get(prefix + key) != value for prefix in ("TUNDRA_", "STRATA_")
             ):
                 raise ValueError("environment alias mismatch: " + key)
         return len(requested), len(expected)

@@ -5,8 +5,8 @@ inline void configure(InkLayerMoeInfo& info, uint32_t gu, uint32_t down, bool am
     info.gguf_gu_t = gu;
     info.gguf_dn_t = down;
     const char* verify = std::getenv("STRATA_INK_VERIFY_IQ");
-    const char* m1 = std::getenv("SHUNTMOD_INK_M1_IQ_TC");
-    const char* dense = std::getenv("SHUNTMOD_INK_PLANAR_DENSE");
+    const char* m1 = std::getenv("TUNDRA_INK_M1_IQ_TC");
+    const char* dense = std::getenv("TUNDRA_INK_PLANAR_DENSE");
     const bool automatic = ampere && !(dense && (!std::strcmp(dense,"0") || !std::strcmp(dense,"off")));
     const bool tc = m1 && *m1 ? m1[0] == '1' : automatic;
     info.verify_iq = requested(verify ? verify : (tc ? "1" : nullptr), info.gguf_gu_t, info.gguf_dn_t);

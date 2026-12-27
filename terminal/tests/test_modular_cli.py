@@ -83,9 +83,9 @@ class GrammarTests(unittest.TestCase):
                             (["--tp", "1", "--ep", "1"], "single")):
             config = parse(words)[0]
             self.assertEqual((config.parallel, config.parallel_explicit), (mode, False), words)
-            self.assertNotIn("SHUNTMOD_PARALLEL", config.to_env())     # the engine derives it the same way
+            self.assertNotIn("TUNDRA_PARALLEL", config.to_env())     # the engine derives it the same way
         self.assertEqual(parse(["--parallel", "tp", "--tp", "2"])[0].parallel, "tp")
-        self.assertEqual(parse(["--parallel", "ep", "--ep", "4"])[0].to_env()["SHUNTMOD_PARALLEL"], "ep")
+        self.assertEqual(parse(["--parallel", "ep", "--ep", "4"])[0].to_env()["TUNDRA_PARALLEL"], "ep")
 
     def test_one_rank_is_a_valid_degree_of_a_named_mode(self):
         # one rank is one GPU: `--parallel tp --tp 1` and `--parallel ep --ep 1` start, as the engine's parser has it
@@ -94,14 +94,14 @@ class GrammarTests(unittest.TestCase):
             config = parse(words)[0]
             self.assertEqual((config.parallel, config.parallel_explicit, config.tp, config.ep), (mode, True, 1, 1), words)
             self.assertEqual(config.ranks(), 1)
-            self.assertEqual(config.to_env(legacy=False)["SHUNTMOD_PARALLEL"], mode)
+            self.assertEqual(config.to_env(legacy=False)["TUNDRA_PARALLEL"], mode)
             self.assertEqual(parse(config.to_argv())[0], config)
             self.assertEqual(parse([], config.to_env())[0], config)
-        self.assertEqual(parse([], {"SHUNTMOD_PARALLEL": "tp", "SHUNTMOD_TP": "1"})[0].parallel, "tp")
+        self.assertEqual(parse([], {"TUNDRA_PARALLEL": "tp", "TUNDRA_TP": "1"})[0].parallel, "tp")
         # a degree that was named is kept, so `--tp 1` can replace a profile's own `--tp 4`
         named = parse(["--tp", "1"])[0]
         self.assertTrue(named.tp_named and named.split_named())
-        self.assertEqual(named.to_env(legacy=False), {"SHUNTMOD_TP": "1"})
+        self.assertEqual(named.to_env(legacy=False), {"TUNDRA_TP": "1"})
         self.assertEqual(named.to_argv(), ["--tp", "1"])
         self.assertFalse(parse([])[0].split_named())
         self.assertEqual((parse(["--tp", "4"])[0].ranks(), parse(["--tp", "2", "--ep", "2"])[0].ranks()), (4, 4))
@@ -164,7 +164,7 @@ class GrammarTests(unittest.TestCase):
             self.assertIn(part, str(caught.exception), text)
         negative = parse(["--cvec", "a.gguf:-1", "--cvec", "b.gguf:-0.25"])[0]
         self.assertEqual([vec.scale for vec in negative.cvec], [-1.0, -0.25])
-        self.assertEqual(negative.to_env(legacy=False)["SHUNTMOD_CVEC"], f"{at('a.gguf')}:-1.0;{at('b.gguf')}:-0.25")
+        self.assertEqual(negative.to_env(legacy=False)["TUNDRA_CVEC"], f"{at('a.gguf')}:-1.0;{at('b.gguf')}:-0.25")
         self.assertEqual(parse([], negative.to_env())[0], negative)
         self.assertEqual(parse([], {"STRATA_CVEC": "a.gguf:-2"})[0].cvec[0].scale, -2.0)
         self.assertRefused(["--cvec", "a.gguf:nan"], "--cvec: the scale after ':' must be a number, got 'nan'")
@@ -180,13 +180,13 @@ class GrammarTests(unittest.TestCase):
                          [(-0.5, 4, 20), (2.0, 0, -1), (1.0, 8, -1)])
         self.assertEqual([vec.layers() for vec in config.cvec], ["4:20", "", "8:-1"])
         env = config.to_env(legacy=False)
-        self.assertEqual(env["SHUNTMOD_CVEC"], f"{at('a.gguf')}:-0.5;{at('b.gguf')}:2.0;{at('c.gguf')}:1.0")
-        self.assertEqual(env["SHUNTMOD_CVEC_LAYERS"], "4:20;;8:-1")          # one entry for each vector, an empty one is every layer
+        self.assertEqual(env["TUNDRA_CVEC"], f"{at('a.gguf')}:-0.5;{at('b.gguf')}:2.0;{at('c.gguf')}:1.0")
+        self.assertEqual(env["TUNDRA_CVEC_LAYERS"], "4:20;;8:-1")          # one entry for each vector, an empty one is every layer
         self.assertEqual(parse([], env)[0], config)                          # the ranges survive the environment
         self.assertEqual(parse([], config.to_env())[0], config)
         self.assertEqual(parse(config.to_argv())[0], config)
         self.assertEqual(config.to_env()["STRATA_CVEC_LAYERS"], "4:20;;8:-1")
-        self.assertNotIn("SHUNTMOD_CVEC_LAYERS", parse(["--cvec", "a.gguf"])[0].to_env())
+        self.assertNotIn("TUNDRA_CVEC_LAYERS", parse(["--cvec", "a.gguf"])[0].to_env())
         # the two-word form of the engines: --cvec-layers FIRST LAST
         self.assertEqual(parse(["--cvec", "a.gguf", "--cvec-layers", "3", "12", "--plan"]),
                          (parse(["--cvec", "a.gguf", "--cvec-layers", "3:12"])[0], ["--plan"]))
@@ -194,7 +194,7 @@ class GrammarTests(unittest.TestCase):
         self.assertEqual(mf.parse_layers(" 0:41 "), (0, 41))
         self.assertEqual(mf.parse_scale("-1.5"), -1.5)
         # the command line replaces the vectors of the environment together with their layers
-        replaced = parse(["--cvec", "cli.gguf"], {"SHUNTMOD_CVEC": "env.gguf", "SHUNTMOD_CVEC_LAYERS": "1:2"})[0]
+        replaced = parse(["--cvec", "cli.gguf"], {"TUNDRA_CVEC": "env.gguf", "TUNDRA_CVEC_LAYERS": "1:2"})[0]
         self.assertEqual([(vec.path, vec.layers()) for vec in replaced.cvec], [(at("cli.gguf"), "")])
         for words, part in ((["--cvec-scale", "2"], "--cvec-scale: it follows the --cvec it belongs to"),
                             (["--cvec-layers", "1:2"], "--cvec-layers: it follows the --cvec it belongs to"),
@@ -206,10 +206,10 @@ class GrammarTests(unittest.TestCase):
                             (["--cvec", "a.gguf", "--cvec-layers", "3"], "--cvec-layers: FIRST:LAST"),
                             (["--cvec", "a.gguf", "--cvec-layers", "a:b"], "--cvec-layers: FIRST:LAST")):
             self.assertRefused(words, part)
-        for env, part in (({"SHUNTMOD_CVEC_LAYERS": "1:2"}, "SHUNTMOD_CVEC_LAYERS: it names layers of SHUNTMOD_CVEC, which is not set"),
-                          ({"SHUNTMOD_CVEC": "a.gguf", "SHUNTMOD_CVEC_LAYERS": "1:2;3:4"},
-                           "SHUNTMOD_CVEC_LAYERS: more layer ranges than control vectors"),
-                          ({"SHUNTMOD_CVEC": "a.gguf", "STRATA_CVEC_LAYERS": "5:1"}, "STRATA_CVEC_LAYERS: FIRST:LAST")):
+        for env, part in (({"TUNDRA_CVEC_LAYERS": "1:2"}, "TUNDRA_CVEC_LAYERS: it names layers of TUNDRA_CVEC, which is not set"),
+                          ({"TUNDRA_CVEC": "a.gguf", "TUNDRA_CVEC_LAYERS": "1:2;3:4"},
+                           "TUNDRA_CVEC_LAYERS: more layer ranges than control vectors"),
+                          ({"TUNDRA_CVEC": "a.gguf", "STRATA_CVEC_LAYERS": "5:1"}, "STRATA_CVEC_LAYERS: FIRST:LAST")):
             self.assertRefused([], part, env=env)
 
     def test_illegal_values_are_named(self):
@@ -248,22 +248,22 @@ class GrammarTests(unittest.TestCase):
             self.assertEqual(config.looped_adapter, str(root / "loop.gguf"))
             self.assertEqual(config.cvec, [mf.ControlVec(str(root / "steer.gguf"), 0.5),
                                            mf.ControlVec(str(root / "steer.bin"), 1.0)])
-            self.assertEqual(config.to_env()["SHUNTMOD_CVEC"], f"{root / 'steer.gguf'}:0.5;{root / 'steer.bin'}:1.0")
+            self.assertEqual(config.to_env()["TUNDRA_CVEC"], f"{root / 'steer.gguf'}:0.5;{root / 'steer.bin'}:1.0")
             for words, part in ((["--expert-predictor", "gone.gguf"], "--expert-predictor: file not found"),
                                 (["--looped-adapter", "gone.gguf"], "--looped-adapter: file not found"),
                                 (["--cvec", "gone.gguf:0.5"], "--cvec: file not found"),
                                 (["--expert-predictor", "folder.gguf"], "--expert-predictor: file not found")):
                 self.assertRefused(words, part, check_files=True, cwd=root)
-            self.assertRefused([], "SHUNTMOD_EXPERT_PREDICTOR: file not found",
-                               env={"SHUNTMOD_EXPERT_PREDICTOR": "gone.gguf"}, check_files=True, cwd=root)
+            self.assertRefused([], "TUNDRA_EXPERT_PREDICTOR: file not found",
+                               env={"TUNDRA_EXPERT_PREDICTOR": "gone.gguf"}, check_files=True, cwd=root)
             self.assertEqual(mf.parse(["--cvec", "gone.gguf"], {}, check_files=False, cwd=root)[0].cvec[0].path,
                              str(root / "gone.gguf"))
 
     def test_the_environment_fills_what_the_command_line_does_not_name(self):
-        env = {"SHUNTMOD_PARALLEL": "hybrid", "SHUNTMOD_TP": "2", "SHUNTMOD_EP": "4", "SHUNTMOD_OFFLOAD": "ram",
-               "SHUNTMOD_EXPERT_PREDICTOR": at("net.gguf"),
-               "SHUNTMOD_CVEC": f"{at('a.gguf')}:0.5; b.gguf ;C:\\v\\c.gguf:2",
-               "SHUNTMOD_SPECDEC": "mtp", "SHUNTMOD_ROUTER_PLUGIN": "topk:8", "SHUNTMOD_LOOPED_ADAPTER": at("loop.gguf")}
+        env = {"TUNDRA_PARALLEL": "hybrid", "TUNDRA_TP": "2", "TUNDRA_EP": "4", "TUNDRA_OFFLOAD": "ram",
+               "TUNDRA_EXPERT_PREDICTOR": at("net.gguf"),
+               "TUNDRA_CVEC": f"{at('a.gguf')}:0.5; b.gguf ;C:\\v\\c.gguf:2",
+               "TUNDRA_SPECDEC": "mtp", "TUNDRA_ROUTER_PLUGIN": "topk:8", "TUNDRA_LOOPED_ADAPTER": at("loop.gguf")}
         config, rest = parse(["--plan"], env)
         self.assertEqual(rest, ["--plan"])
         self.assertEqual((config.parallel, config.parallel_explicit, config.tp, config.ep, config.offload),
@@ -273,45 +273,45 @@ class GrammarTests(unittest.TestCase):
         self.assertEqual([vec.scale for vec in config.cvec], [0.5, 1.0, 2.0])
         self.assertEqual([vec.path for vec in config.cvec[:2]], [at("a.gguf"), at("b.gguf")])
 
-    def test_a_flag_wins_over_shuntmod_which_wins_over_strata(self):
+    def test_a_flag_wins_over_tundra_which_wins_over_strata(self):
         self.assertEqual(parse([], {"STRATA_TP": "4"})[0].tp, 4)
         self.assertEqual(parse([], {"STRATA_EP": "2"})[0].parallel, "ep")
-        self.assertEqual(parse([], {"STRATA_TP": "4", "SHUNTMOD_TP": "2"})[0].tp, 2)
-        self.assertEqual(parse(["--tp", "1"], {"STRATA_TP": "4", "SHUNTMOD_TP": "2"})[0].tp, 1)
+        self.assertEqual(parse([], {"STRATA_TP": "4", "TUNDRA_TP": "2"})[0].tp, 2)
+        self.assertEqual(parse(["--tp", "1"], {"STRATA_TP": "4", "TUNDRA_TP": "2"})[0].tp, 1)
         self.assertEqual(parse([], {"STRATA_OFFLOAD": "nvme"})[0].offload, "nvme")
-        self.assertEqual(parse(["--offload", "ram"], {"SHUNTMOD_OFFLOAD": "nvme"})[0].offload, "ram")
-        self.assertEqual(parse(["--specdec", "off"], {"SHUNTMOD_SPECDEC": "mtp"})[0].specdec, "off")
-        self.assertEqual([vec.path for vec in parse(["--cvec", "cli.gguf"], {"SHUNTMOD_CVEC": "env.gguf"})[0].cvec],
+        self.assertEqual(parse(["--offload", "ram"], {"TUNDRA_OFFLOAD": "nvme"})[0].offload, "ram")
+        self.assertEqual(parse(["--specdec", "off"], {"TUNDRA_SPECDEC": "mtp"})[0].specdec, "off")
+        self.assertEqual([vec.path for vec in parse(["--cvec", "cli.gguf"], {"TUNDRA_CVEC": "env.gguf"})[0].cvec],
                          [at("cli.gguf")])
-        self.assertEqual(parse(["--parallel", "tp", "--tp", "2"], {"SHUNTMOD_PARALLEL": "ep"})[0].parallel, "tp")
-        self.assertEqual(parse([], {"SHUNTMOD_TP": "", "STRATA_TP": "2"})[0].tp, 2)      # empty is not set
+        self.assertEqual(parse(["--parallel", "tp", "--tp", "2"], {"TUNDRA_PARALLEL": "ep"})[0].parallel, "tp")
+        self.assertEqual(parse([], {"TUNDRA_TP": "", "STRATA_TP": "2"})[0].tp, 2)      # empty is not set
 
     def test_a_wrong_variable_is_named(self):
-        for env, part in (({"SHUNTMOD_TP": "3"}, "SHUNTMOD_TP: 1, 2 or 4 is expected"),
+        for env, part in (({"TUNDRA_TP": "3"}, "TUNDRA_TP: 1, 2 or 4 is expected"),
                           ({"STRATA_EP": "8"}, "STRATA_EP: 1, 2 or 4 is expected"),
-                          ({"SHUNTMOD_PARALLEL": "4"}, "SHUNTMOD_PARALLEL: tp, ep or hybrid is expected"),
-                          ({"SHUNTMOD_OFFLOAD": "disk"}, "SHUNTMOD_OFFLOAD"),
-                          ({"SHUNTMOD_SPECDEC": "fast"}, "SHUNTMOD_SPECDEC"),
-                          ({"SHUNTMOD_CVEC": "a.gguf:inf"}, "SHUNTMOD_CVEC: the scale after ':' must be a number"),
-                          ({"SHUNTMOD_DISABLE": "vision,audio"},
-                           "SHUNTMOD_DISABLE: vision, prompt-cache, tools or thinking is expected, got 'audio'")):
+                          ({"TUNDRA_PARALLEL": "4"}, "TUNDRA_PARALLEL: tp, ep or hybrid is expected"),
+                          ({"TUNDRA_OFFLOAD": "disk"}, "TUNDRA_OFFLOAD"),
+                          ({"TUNDRA_SPECDEC": "fast"}, "TUNDRA_SPECDEC"),
+                          ({"TUNDRA_CVEC": "a.gguf:inf"}, "TUNDRA_CVEC: the scale after ':' must be a number"),
+                          ({"TUNDRA_DISABLE": "vision,audio"},
+                           "TUNDRA_DISABLE: vision, prompt-cache, tools or thinking is expected, got 'audio'")):
             self.assertRefused([], part, env=env)
 
     def test_the_context_in_tokens(self):
         config, rest = parse(["--config", "run.json", "--max-context", "4096", "--port", "8080"])
         self.assertEqual((config.max_context, rest), (4096, ["--config", "run.json", "--port", "8080"]))
-        self.assertEqual((config.to_argv(), config.to_env(legacy=False)), (["--max-context", "4096"], {"SHUNTMOD_MAX_CONTEXT": "4096"}))
+        self.assertEqual((config.to_argv(), config.to_env(legacy=False)), (["--max-context", "4096"], {"TUNDRA_MAX_CONTEXT": "4096"}))
         for words in (["--context", "4096"], ["--context=4096"], ["--max-context=4096"], ["--max-context", "+4096"],
                       ["--context", "8192", "--max-context", "4096"], ["--max-context", "8192", "--context", "4096"]):   # one flag, two spellings: the last wins
             self.assertEqual(parse(words)[0], config, words)
         self.assertEqual(parse(["--max-context", "0"])[0], mf.ModularConfig())      # 0 keeps what the profile sets
         self.assertEqual(parse(["--max-context", str(2**31 - 1)])[0].max_context, 2**31 - 1)
         # the environment, and a flag over it, also when the flag says 0
-        self.assertEqual(parse([], {"SHUNTMOD_MAX_CONTEXT": "32768"})[0].max_context, 32768)
+        self.assertEqual(parse([], {"TUNDRA_MAX_CONTEXT": "32768"})[0].max_context, 32768)
         self.assertEqual(parse([], {"STRATA_MAX_CONTEXT": "8192"})[0].max_context, 8192)
-        self.assertEqual(parse([], {"SHUNTMOD_MAX_CONTEXT": "32768", "STRATA_MAX_CONTEXT": "8192"})[0].max_context, 32768)
-        self.assertEqual(parse(["--context", "4096"], {"SHUNTMOD_MAX_CONTEXT": "32768"})[0].max_context, 4096)
-        self.assertEqual(parse(["--max-context", "0"], {"SHUNTMOD_MAX_CONTEXT": "32768"})[0].max_context, 0)
+        self.assertEqual(parse([], {"TUNDRA_MAX_CONTEXT": "32768", "STRATA_MAX_CONTEXT": "8192"})[0].max_context, 32768)
+        self.assertEqual(parse(["--context", "4096"], {"TUNDRA_MAX_CONTEXT": "32768"})[0].max_context, 4096)
+        self.assertEqual(parse(["--max-context", "0"], {"TUNDRA_MAX_CONTEXT": "32768"})[0].max_context, 0)
         # a wrong value names what was typed
         self.assertRefused(["--max-context", "-1"], "--max-context: a number of tokens, 0 or more, is expected, got '-1'")
         self.assertRefused(["--context", "32k"], "--context: a number of tokens, 0 or more, is expected, got '32k'")
@@ -319,7 +319,7 @@ class GrammarTests(unittest.TestCase):
         self.assertRefused(["--max-context", str(2**31)], "--max-context: a number of tokens")
         self.assertRefused(["--max-context"], "--max-context: a value is expected")
         self.assertRefused(["--context", "--plan"], "--context: a value is expected")
-        self.assertRefused([], "SHUNTMOD_MAX_CONTEXT: a number of tokens, 0 or more, is expected, got 'many'", env={"SHUNTMOD_MAX_CONTEXT": "many"})
+        self.assertRefused([], "TUNDRA_MAX_CONTEXT: a number of tokens, 0 or more, is expected, got 'many'", env={"TUNDRA_MAX_CONTEXT": "many"})
         # flags -> variables -> flags
         both = parse(["--ep", "2", "--max-context", "131072", "--no-tools"])[0]
         self.assertEqual(parse(both.to_argv())[0], both)
@@ -331,13 +331,13 @@ class GrammarTests(unittest.TestCase):
         config, rest = parse(["--no-vision", "--no-prompt-cache", "--no-tools", "--no-thinking", "--plan"])
         self.assertEqual(rest, ["--plan"])
         self.assertEqual((config.vision, config.prompt_cache, config.tools, config.thinking), (False,) * 4)
-        self.assertEqual(config.to_env(legacy=False), {"SHUNTMOD_DISABLE": "vision,prompt-cache,tools,thinking"})
+        self.assertEqual(config.to_env(legacy=False), {"TUNDRA_DISABLE": "vision,prompt-cache,tools,thinking"})
         one = parse(["--no-tools"])[0]
         self.assertEqual((one.vision, one.prompt_cache, one.tools, one.thinking), (True, True, False, True))
-        env = parse([], {"SHUNTMOD_DISABLE": "vision, Prompt-Cache,tools ,thinking,"})[0]
+        env = parse([], {"TUNDRA_DISABLE": "vision, Prompt-Cache,tools ,thinking,"})[0]
         self.assertEqual((env.vision, env.prompt_cache, env.tools, env.thinking), (False,) * 4)
         self.assertFalse(parse([], {"STRATA_DISABLE": "prompt_cache"})[0].prompt_cache)
-        both = parse(["--no-vision"], {"SHUNTMOD_DISABLE": "tools"})[0]                # they add up
+        both = parse(["--no-vision"], {"TUNDRA_DISABLE": "tools"})[0]                # they add up
         self.assertEqual((both.vision, both.tools, both.thinking), (False, False, True))
         # a name that meant something else before is not ours: it changes nothing and breaks nothing
         untouched = parse([], {"STRATA_TOOLS": "/opt/tools", "STRATA_VISION": "0"})[0]
@@ -359,38 +359,38 @@ class ApplyTests(unittest.TestCase):
     def test_only_serve_takes_the_flags(self):
         for words in (["launch", "--tp", "3"], ["status", "--cvec", "x"], ["runtime", "start", "--profile", "p", "--tp", "2"],
                       ["--version"], [], ["bench", "run", "--parallel", "tp"]):
-            env = {"SHUNTMOD_TP": "9"}                     # not looked at either: the command is not serve
+            env = {"TUNDRA_TP": "9"}                     # not looked at either: the command is not serve
             self.assertEqual(mf.apply(words, env), words)
-            self.assertEqual(env, {"SHUNTMOD_TP": "9"})
+            self.assertEqual(env, {"TUNDRA_TP": "9"})
 
     def test_serve_hands_the_settings_to_the_engine_under_both_names(self):
         env = {"PATH": "/bin"}
         rest = mf.apply(["serve", "--config", "run.json", "--tp", "2", "--parallel", "8", "--offload", "ram",
                          "--cvec", "a.gguf:0.5", "--no-vision", "--port", "8080"], env, check_files=False, cwd=WORK)
         self.assertEqual(rest, ["serve", "--config", "run.json", "--parallel", "8", "--port", "8080"])
-        self.assertEqual(env, {"PATH": "/bin", "SHUNTMOD_TP": "2", "STRATA_TP": "2", "SHUNTMOD_OFFLOAD": "ram",
-                               "STRATA_OFFLOAD": "ram", "SHUNTMOD_CVEC": at("a.gguf") + ":0.5",
-                               "STRATA_CVEC": at("a.gguf") + ":0.5", "SHUNTMOD_DISABLE": "vision",
+        self.assertEqual(env, {"PATH": "/bin", "TUNDRA_TP": "2", "STRATA_TP": "2", "TUNDRA_OFFLOAD": "ram",
+                               "STRATA_OFFLOAD": "ram", "TUNDRA_CVEC": at("a.gguf") + ":0.5",
+                               "STRATA_CVEC": at("a.gguf") + ":0.5", "TUNDRA_DISABLE": "vision",
                                "STRATA_DISABLE": "vision"})
 
     def test_a_flag_at_its_default_beats_a_variable(self):
-        env = {"SHUNTMOD_TP": "4", "STRATA_TP": "4", "STRATA_OFFLOAD": "nvme", "SHUNTMOD_SPECDEC": "mtp", "KEEP": "1"}
+        env = {"TUNDRA_TP": "4", "STRATA_TP": "4", "STRATA_OFFLOAD": "nvme", "TUNDRA_SPECDEC": "mtp", "KEEP": "1"}
         mf.apply(["serve", "--config", "x", "--tp", "1", "--offload", "vram"], env, check_files=False)
         # `--tp 1` was named: it is handed on, so it also replaces a `--tp 4` of the profile
-        self.assertEqual(env, {"KEEP": "1", "SHUNTMOD_TP": "1", "STRATA_TP": "1", "SHUNTMOD_SPECDEC": "mtp", "STRATA_SPECDEC": "mtp"})
+        self.assertEqual(env, {"KEEP": "1", "TUNDRA_TP": "1", "STRATA_TP": "1", "TUNDRA_SPECDEC": "mtp", "STRATA_SPECDEC": "mtp"})
 
     def test_variables_alone_are_checked_and_normalised(self):
-        env = {"STRATA_TP": "2", "SHUNTMOD_CVEC": "rel.gguf"}
+        env = {"STRATA_TP": "2", "TUNDRA_CVEC": "rel.gguf"}
         self.assertEqual(mf.apply(["serve", "--config", "x"], env, check_files=False, cwd=WORK),
                          ["serve", "--config", "x"])
-        self.assertEqual(env, {"SHUNTMOD_TP": "2", "STRATA_TP": "2", "SHUNTMOD_CVEC": at("rel.gguf") + ":1.0",
+        self.assertEqual(env, {"TUNDRA_TP": "2", "STRATA_TP": "2", "TUNDRA_CVEC": at("rel.gguf") + ":1.0",
                                "STRATA_CVEC": at("rel.gguf") + ":1.0"})
 
     def test_a_refused_line_changes_nothing(self):
-        env = {"SHUNTMOD_TP": "4"}
+        env = {"TUNDRA_TP": "4"}
         with self.assertRaises(mf.ModularFlagError):
             mf.apply(["serve", "--config", "x", "--ep", "3"], env, check_files=False)
-        self.assertEqual(env, {"SHUNTMOD_TP": "4"})
+        self.assertEqual(env, {"TUNDRA_TP": "4"})
 
     def test_the_command_word_is_the_first_that_is_not_an_option(self):
         self.assertEqual(mf.command_index(["serve", "--tp", "2"]), 0)
@@ -401,17 +401,17 @@ class ApplyTests(unittest.TestCase):
 def family_configs(root: Path) -> dict:
     """A run config for each of the six families, as serve recognises them (serve/modular_env.py family_of)."""
     from serve import dsv41_kind, glimmer_kind, inkling_kind, modular_env, nemochonk_kind, qwen4_kind
-    shapes = {"hy41": ("hy4-flash", "shuntmod", ["--native", str(root / "hy41.gguf"), "--hy41-direct", "--context", "16384",
+    shapes = {"hy41": ("hy4-flash", "tundra", ["--native", str(root / "hy41.gguf"), "--hy41-direct", "--context", "16384",
                                                   "--engram-mode", "ram", "--draft", "dfly", "--draft-model",
                                                   str(root / "dfly.gguf"), "--draft-max", "7", "--vision-shard",
                                                   str(root / "vision.gguf"), "--tp", "4"]),
-              "qwen4": (qwen4_kind.ARCH, "shuntmod", ["--native", str(root / "qwen4.gguf"), "--pack", str(root / "pack"), "--vision"]),
-              "glimmer": (glimmer_kind.ARCH, "shuntmod-glimmer", ["--model", str(root / "glimmer.gguf"), "--draft",
+              "qwen4": (qwen4_kind.ARCH, "tundra", ["--native", str(root / "qwen4.gguf"), "--pack", str(root / "pack"), "--vision"]),
+              "glimmer": (glimmer_kind.ARCH, "tundra-glimmer", ["--model", str(root / "glimmer.gguf"), "--draft",
                                                                   str(root / "dflash.gguf"), "--mmproj", str(root / "mm.gguf")]),
-              "nano": (nemochonk_kind.ARCH, "shuntmod-nemochonk", ["--model", str(root / "nano.gguf"), "--mmproj", str(root / "mm.gguf")]),
-              "inkling": (inkling_kind.ARCH, "shuntmod-inkling", ["--model", str(root / "inkling.gguf"), "--dspark",
+              "nano": (nemochonk_kind.ARCH, "tundra-nemochonk", ["--model", str(root / "nano.gguf"), "--mmproj", str(root / "mm.gguf")]),
+              "inkling": (inkling_kind.ARCH, "tundra-inkling", ["--model", str(root / "inkling.gguf"), "--dspark",
                                                                   str(root / "dspark.gguf")]),
-              "dsv41": (dsv41_kind.ARCH, "shuntmod-dsv41", ["--model", str(root / "dsv41.gguf"), "--mmproj", str(root / "mm.gguf")])}
+              "dsv41": (dsv41_kind.ARCH, "tundra-dsv41", ["--model", str(root / "dsv41.gguf"), "--mmproj", str(root / "mm.gguf")])}
     configs = {}
     for family, (arch, exe, args) in shapes.items():
         cfg = {"exe": str(root / exe), "arch": arch, "args": args, "cwd": str(root), "model_name": family}
@@ -450,14 +450,14 @@ class FamilyTests(unittest.TestCase):
             self.assertEqual(rest, ["serve", "--config", str(path), "--parallel", "4"], family)
             results[family] = env
         first = results["hy41"]
-        self.assertEqual(first["SHUNTMOD_PARALLEL"], "hybrid")
-        self.assertEqual((first["SHUNTMOD_TP"], first["SHUNTMOD_EP"], first["SHUNTMOD_OFFLOAD"]), ("2", "2", "nvme"))
-        self.assertEqual(first["SHUNTMOD_EXPERT_PREDICTOR"], str(self.root / "net.gguf"))
-        self.assertEqual(first["SHUNTMOD_CVEC"], f"{self.root / 'a.gguf'}:0.5;{self.root / 'b.gguf'}:1.0")
-        self.assertEqual((first["SHUNTMOD_SPECDEC"], first["SHUNTMOD_ROUTER_PLUGIN"]), ("dspark", "topk:8"))
-        self.assertEqual(first["SHUNTMOD_LOOPED_ADAPTER"], str(self.root / "loop.gguf"))
+        self.assertEqual(first["TUNDRA_PARALLEL"], "hybrid")
+        self.assertEqual((first["TUNDRA_TP"], first["TUNDRA_EP"], first["TUNDRA_OFFLOAD"]), ("2", "2", "nvme"))
+        self.assertEqual(first["TUNDRA_EXPERT_PREDICTOR"], str(self.root / "net.gguf"))
+        self.assertEqual(first["TUNDRA_CVEC"], f"{self.root / 'a.gguf'}:0.5;{self.root / 'b.gguf'}:1.0")
+        self.assertEqual((first["TUNDRA_SPECDEC"], first["TUNDRA_ROUTER_PLUGIN"]), ("dspark", "topk:8"))
+        self.assertEqual(first["TUNDRA_LOOPED_ADAPTER"], str(self.root / "loop.gguf"))
         self.assertEqual({key[len("STRATA_"):]: value for key, value in first.items() if key.startswith("STRATA_")},
-                         {key[len("SHUNTMOD_"):]: value for key, value in first.items() if key.startswith("SHUNTMOD_")})
+                         {key[len("TUNDRA_"):]: value for key, value in first.items() if key.startswith("TUNDRA_")})
         for family, env in results.items():
             self.assertEqual(env, first, family)
 
@@ -467,7 +467,7 @@ class FamilyTests(unittest.TestCase):
             mf.apply(["serve", "--config", str(path)], env, cwd=self.root)
             self.assertEqual(env, {}, family)                          # nothing is switched off by default
             mf.apply(["serve", "--config", str(path), "--no-vision", "--no-prompt-cache"], env, cwd=self.root)
-            self.assertEqual(env, {"SHUNTMOD_DISABLE": "vision,prompt-cache", "STRATA_DISABLE": "vision,prompt-cache"},
+            self.assertEqual(env, {"TUNDRA_DISABLE": "vision,prompt-cache", "STRATA_DISABLE": "vision,prompt-cache"},
                              family)
 
     def test_a_wrong_line_is_refused_the_same_way_for_every_family(self):
@@ -517,7 +517,7 @@ class FamilyTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
-    """Through the real command line: `strata_cli.cli.main`, the way bin/shuntmod starts it."""
+    """Through the real command line: `strata_cli.cli.main`, the way bin/tundra starts it."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -578,7 +578,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, out), (2, ""))
         self.assertIn("--tp: 1, 2 or 4 is expected, got '3'", err)
         self.assertIn("--cvec: the scale after ':' must be a number", err)
-        self.assertNotIn("SHUNTMOD_TP", os.environ)
+        self.assertNotIn("TUNDRA_TP", os.environ)
 
     def test_other_commands_do_not_take_the_flags(self):
         code, _, err = self.run_cli("status", "--tp", "2")
@@ -643,7 +643,7 @@ class CliTests(unittest.TestCase):
     def test_the_engine_gets_the_settings_in_its_arguments_and_once(self):
         from serve import modular_env, server
         self.run_cli("serve", "--profile", str(self.config), "--plan", "--cvec", str(self.root / "steer.gguf") + ":2", "--no-vision")
-        self.assertEqual((os.environ["SHUNTMOD_CVEC"], os.environ["STRATA_DISABLE"]), (f"{self.root / 'steer.gguf'}:2.0", "vision"))
+        self.assertEqual((os.environ["TUNDRA_CVEC"], os.environ["STRATA_DISABLE"]), (f"{self.root / 'steer.gguf'}:2.0", "vision"))
         cfg = modular_env.apply(json.loads(self.config.read_text(encoding="utf-8")))
         self.assertIn("--control-vector-scaled", cfg["args"])
         self.assertIs(cfg["ui_vision_enabled"], False)
@@ -660,7 +660,7 @@ class CliTests(unittest.TestCase):
         with mock.patch.object(server.lifeline, "popen", fake_popen):
             with self.assertRaises(OSError):
                 server.popen("the engine", ["engine"], env=env)
-        self.assertNotIn("SHUNTMOD_CVEC", seen)
+        self.assertNotIn("TUNDRA_CVEC", seen)
 
     @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
     def test_a_missing_file_is_refused_by_serve(self):

@@ -39,7 +39,7 @@ class AddBuildError(ValueError):
 
 
 def _entrypoint(folder: Path) -> Path:
-    for name in ("shuntmod.exe", "shuntmod", "strata.exe", "strata") if os.name == "nt" else ("shuntmod", "strata"):
+    for name in ("tundra.exe", "tundra", "strata.exe", "strata") if os.name == "nt" else ("tundra", "strata"):
         if (folder / name).is_file():
             return folder / name
     raise AddBuildError(f"{folder} has no engine program (strata{'.exe' if os.name == 'nt' else ''}): give the folder `./setup --build` wrote it to", 2)
@@ -111,7 +111,7 @@ def _files(folder: Path, exe: Path) -> list[Path]:
     for path in sorted(folder.iterdir()):
         if path == exe or not path.is_file():
             continue
-        if _LIB.search(path.name) or path.name.replace("shuntmod-", "strata-", 1) in _HELPERS or path.name == "BUILD.json":
+        if _LIB.search(path.name) or path.name.replace("tundra-", "strata-", 1) in _HELPERS or path.name == "BUILD.json":
             picked.append(path)
     return picked
 

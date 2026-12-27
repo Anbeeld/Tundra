@@ -74,7 +74,7 @@ def _modular_flags():
 
 
 def _engine_name(value: str) -> str:
-    """`--engine`: the product's names for the configured engine (shuntmod, shuntmod-hy4) are the server's word `strata`."""
+    """`--engine`: the product's names for the configured engine (tundra, tundra-hy4) are the server's word `strata`."""
     try:
         from strata_control import hy41_cvec
         value = hy41_cvec.engine_name(value)

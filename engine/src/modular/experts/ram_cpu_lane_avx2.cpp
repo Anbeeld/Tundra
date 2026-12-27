@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#define SHUNTMOD_EXPERT_KERNELS
-#include "shuntmod/experts/ram_cpu_lane.hpp"
+#define TUNDRA_EXPERT_KERNELS
+#include "tundra/experts/ram_cpu_lane.hpp"
 #include "strata/platform/aux_cpus.hpp"
 #include <algorithm>
 #include <atomic>
@@ -16,7 +16,7 @@
 #include <immintrin.h>
 #endif
 
-namespace shuntmod::experts {
+namespace tundra::experts {
 namespace {
 using namespace detail;
 
@@ -377,4 +377,4 @@ void RamCpuLane::accumulate(const uint8_t* blob, SwiGLU op, const Act32* x, floa
     p.launch(blob,op.down,p.hidden.data(),weight,partial);
 }
 
-} // namespace shuntmod::experts
+} // namespace tundra::experts

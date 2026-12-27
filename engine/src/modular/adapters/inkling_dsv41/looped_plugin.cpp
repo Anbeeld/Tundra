@@ -3,16 +3,16 @@
 #include <algorithm>
 #include <atomic>
 #include <stdexcept>
-#ifdef SHUNTMOD_LOOPED_CUDA
+#ifdef TUNDRA_LOOPED_CUDA
 #include "gguf_checkpoint.hpp"
 #include "identity.hpp"
 #include "strata/kernels/loop_adapter.hpp"
 #include <cuda_runtime_api.h>
 #endif
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 using namespace plugins;
-#ifdef SHUNTMOD_LOOPED_CUDA
+#ifdef TUNDRA_LOOPED_CUDA
 namespace sk = strata::kernels;
 namespace {
 void check(cudaError_t rc) {
@@ -62,7 +62,7 @@ LoopedPlugin::LoopedPlugin(const PluginCreateInfo& info) {
         throw std::invalid_argument("expected a single-device Looped GGUF with 2 to 8 passes");
     max_passes_ = m.loop_max_passes < 0 ? 2 : int(m.loop_max_passes);
     plan_ = {int(m.loop_core_begin), int(m.loop_core_end), 2};
-#ifdef SHUNTMOD_LOOPED_CUDA
+#ifdef TUNDRA_LOOPED_CUDA
     ampere::looped::Checkpoint checkpoint;
     auto file = checkpoint.unpack(std::string(info.path), m, max_passes_);
     runtime_ = std::make_unique<Runtime>();
@@ -89,13 +89,13 @@ LoopPlan LoopedPlugin::plan_loop(int requested) const noexcept {
     return result;
 }
 void LoopedPlugin::on_reset(std::size_t) {
-#ifdef SHUNTMOD_LOOPED_CUDA
+#ifdef TUNDRA_LOOPED_CUDA
     runtime_->rows = 0;
 #endif
 }
 void LoopedPlugin::on_block_residual(const LoopStep& s) {
     if (s.pass_count == 1 || s.block_idx < plan_.core_begin || s.block_idx >= plan_.core_end) return;
-#ifdef SHUNTMOD_LOOPED_CUDA
+#ifdef TUNDRA_LOOPED_CUDA
     auto& r = *runtime_;
     if (s.dtype != kHiddenF32 || s.hidden_dim != r.width || !s.hidden_device_ptr ||
         s.num_tokens < 1 || s.num_tokens > Runtime::max_rows || s.pass_idx < 0 ||
@@ -130,4 +130,4 @@ bool register_looped_plugin(PluginRegistry& registry) {
 namespace {
 const bool registered = register_looped_plugin(PluginRegistry::global());
 }
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters

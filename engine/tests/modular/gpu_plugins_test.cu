@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-#include "shuntmod/experts/tiered_expert_store.hpp"
-#include "shuntmod/gpu_plugins/control_bank_gpu.hpp"
-#include "shuntmod/gpu_plugins/expert_predictor_gpu.hpp"
-#include "shuntmod/gpu_plugins/specdec_engine.hpp"
-#include "shuntmod/gpu_plugins/tree_ancestry_sm86.cuh"
-#include "shuntmod/plugins/hook_chain.hpp"
-#include "shuntmod/plugins/core_bridge.hpp"
+#include "tundra/experts/tiered_expert_store.hpp"
+#include "tundra/gpu_plugins/control_bank_gpu.hpp"
+#include "tundra/gpu_plugins/expert_predictor_gpu.hpp"
+#include "tundra/gpu_plugins/specdec_engine.hpp"
+#include "tundra/gpu_plugins/tree_ancestry_sm86.cuh"
+#include "tundra/plugins/hook_chain.hpp"
+#include "tundra/plugins/core_bridge.hpp"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <algorithm>
@@ -19,8 +19,8 @@
 #include <vector>
 
 namespace {
-using namespace shuntmod;
-using namespace shuntmod::gpu_plugins;
+using namespace tundra;
+using namespace tundra::gpu_plugins;
 #define REQUIRE(test) do { if (!(test)) throw std::runtime_error( \
     std::string("line ") + std::to_string(__LINE__) + ": " #test); } while (false)
 void check(cudaError_t e) {
@@ -65,13 +65,13 @@ struct Fixture {
         auto pad = [&] { while (f && (uint64_t(f.tellp()) % 32)) f.put(0); };
         put(0x46554747u); put(3u); put(uint64_t(tensors.size())); put(uint64_t(arch == "expertnet" ? 6 : 2));
         str("general.architecture"); put(8u); str(arch);
-        if (arch != "expertnet") { str("shuntmod.cvec.mode"); put(8u); str("add"); }
+        if (arch != "expertnet") { str("tundra.cvec.mode"); put(8u); str("add"); }
         if (arch == "expertnet") {
-            str("shuntmod.module_kind"); put(8u); str("expert_predictor");
-            str("shuntmod.base.layer_count"); put(4u); put(3u);
-            str("shuntmod.base.hidden_dim"); put(4u); put(32u);
-            str("shuntmod.base.expert_count"); put(4u); put(4u);
-            str("shuntmod.predictor.top_k"); put(4u); put(2u);
+            str("tundra.module_kind"); put(8u); str("expert_predictor");
+            str("tundra.base.layer_count"); put(4u); put(3u);
+            str("tundra.base.hidden_dim"); put(4u); put(32u);
+            str("tundra.base.expert_count"); put(4u); put(4u);
+            str("tundra.predictor.top_k"); put(4u); put(2u);
         }
         uint64_t offset = 0;
         for (const auto& t : tensors) {

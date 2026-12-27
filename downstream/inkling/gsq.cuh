@@ -8,7 +8,7 @@
 // when explicitly comparing to the original release. Native IQ1_M is the default.
 inline bool ink_native_pair(unsigned gu, unsigned dn) {
     if (gu == 29) {
-        const char* stock = std::getenv("SHUNTMOD_INK_STOCK_IQ1_M");
+        const char* stock = std::getenv("TUNDRA_INK_STOCK_IQ1_M");
         if (stock && std::strcmp(stock, "1") == 0) return false;
     }
     return ink_gguf_has_gpu_kernel(gu) && ink_gguf_has_gpu_kernel(dn);

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // The native runner still owns the protocol, graphs and token loop. Translate
 // only at process start; do not reinterpret a legacy request count as TP.
-#include "shuntmod/core/adapter_registry.hpp"
-#include "shuntmod/core/cli_parser.hpp"
-#include "shuntmod/plugins/plugin_api.hpp"
+#include "tundra/core/adapter_registry.hpp"
+#include "tundra/core/cli_parser.hpp"
+#include "tundra/plugins/plugin_api.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
@@ -11,27 +11,27 @@
 #include <filesystem>
 #include <stdexcept>
 
-using namespace shuntmod::core;
+using namespace tundra::core;
 namespace fs = std::filesystem;
 using Kind = SpecDecKind;
 #if defined(SM_RUN_glimmer)
-SHUNTMOD_USE_ADAPTER(glimmer)
+TUNDRA_USE_ADAPTER(glimmer)
 constexpr auto family = "glimmer";
 #elif defined(SM_RUN_nano)
-SHUNTMOD_USE_ADAPTER(nano)
+TUNDRA_USE_ADAPTER(nano)
 constexpr auto family = "nano";
 #elif defined(SM_RUN_inkling)
-SHUNTMOD_USE_ADAPTER(inkling)
+TUNDRA_USE_ADAPTER(inkling)
 constexpr auto family = "inkling";
 #else
-SHUNTMOD_USE_ADAPTER(dsv41)
+TUNDRA_USE_ADAPTER(dsv41)
 constexpr auto family = "dsv41";
 #endif
 
 #ifdef SM_RUN_inkling
-int shuntmod_native_main(int, char**, const ExecutionConfig&);
+int tundra_native_main(int, char**, const ExecutionConfig&);
 #else
-int shuntmod_native_main(int, char**);
+int tundra_native_main(int, char**);
 #endif
 
 namespace {
@@ -125,8 +125,8 @@ void translate(Options& o, ExecutionConfig& c, bool spec, bool offload, bool tp)
     if (!c.control_vectors.empty())
         require(fs::is_regular_file(c.control_vectors.front().path), "--cvec not found: " + c.control_vectors.front().path);
     if (c.drafter_path.ends_with(".gguf")) {
-        shuntmod::plugins::ModuleManifest manifest;
-        const auto status = shuntmod::plugins::inspect_gguf_file(c.drafter_path, manifest);
+        tundra::plugins::ModuleManifest manifest;
+        const auto status = tundra::plugins::inspect_gguf_file(c.drafter_path, manifest);
         if (!status) throw std::invalid_argument(status.message);
         require(manifest.drafter_kind.empty() || manifest.drafter_kind == to_string(caps.native_specdec),
                 "--drafter kind does not match this runner");
@@ -157,7 +157,7 @@ void translate(Options& o, ExecutionConfig& c, bool spec, bool offload, bool tp)
     if (tp) o.set("--tensor-degree", std::to_string(c.tp_degree));
 #else
     const char* draft = "--draft";
-    require(c.tp_degree == 1, "tensor parallelism requires shuntmod-glimmer-sm86; --gpus on this runner splits layers");
+    require(c.tp_degree == 1, "tensor parallelism requires tundra-glimmer-sm86; --gpus on this runner splits layers");
     if (!c.defaults.prompt_cache) o.args.push_back("--no-prompt-cache");
 #endif
     if (spec) {
@@ -210,8 +210,8 @@ void translate(Options& o, ExecutionConfig& c, bool spec, bool offload, bool tp)
         throw std::invalid_argument("embedded Pixtral cannot be disabled in this native server");
     if (serve && !c.defaults.prompt_cache) throw std::invalid_argument("SM86 Nano server cannot disable prefix reuse");
 #else
-    require(c.tp_degree == 1, "Nano TP4 requires shuntmod-nemochonk-sm86");
-    require(!nvme, "NVMe requires shuntmod-nemochonk-sm86");
+    require(c.tp_degree == 1, "Nano TP4 requires tundra-nemochonk-sm86");
+    require(!nvme, "NVMe requires tundra-nemochonk-sm86");
     if (!c.drafter_path.empty()) o.set("--mtp-dir", c.drafter_path);
     if (ram && !o.has("--vram-reserve-gb")) o.set("--vram-reserve-gb", "0.5");
     if (!c.defaults.prompt_cache) {
@@ -299,9 +299,9 @@ int main(int argc, char** argv) try {
         const char* p = std::getenv(name);
         return p && *p;
     };
-    bool spec = env("SHUNTMOD_SPECDEC") || env("STRATA_SPECDEC");
-    bool offload = env("SHUNTMOD_OFFLOAD") || env("STRATA_OFFLOAD");
-    bool tp = env("SHUNTMOD_TP") || env("STRATA_TP");
+    bool spec = env("TUNDRA_SPECDEC") || env("STRATA_SPECDEC");
+    bool offload = env("TUNDRA_OFFLOAD") || env("STRATA_OFFLOAD");
+    bool tp = env("TUNDRA_TP") || env("STRATA_TP");
     for (int i = 1; i < argc; ++i) {
         const std::string_view token(argv[i]);
         const auto flag = token.substr(0, token.find('='));
@@ -331,9 +331,9 @@ int main(int argc, char** argv) try {
     for (auto& s : o.args) av.push_back(s.data());
     av.push_back(nullptr);
 #ifdef SM_RUN_inkling
-    return shuntmod_native_main(int(av.size()-1), av.data(), c);
+    return tundra_native_main(int(av.size()-1), av.data(), c);
 #else
-    return shuntmod_native_main(int(av.size()-1), av.data());
+    return tundra_native_main(int(av.size()-1), av.data());
 #endif
 } catch (const std::exception& e) {
     std::fprintf(stderr, "%s: %s\n", family, e.what());

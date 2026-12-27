@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "qwen4_adapter.hpp"
-#include "shuntmod/plugins/hook_chain.hpp"
+#include "tundra/plugins/hook_chain.hpp"
 #include <stdexcept>
 
-#ifdef SHUNTMOD_QWEN4_GPU_RUNTIME
-#include "shuntmod/parallel/ep_dispatch.cuh"
-#include "shuntmod/experts/tiered_expert_store.hpp"
+#ifdef TUNDRA_QWEN4_GPU_RUNTIME
+#include "tundra/parallel/ep_dispatch.cuh"
+#include "tundra/experts/tiered_expert_store.hpp"
 #endif
-#ifdef SHUNTMOD_QWEN4_GPU_PLUGINS
-#include "shuntmod/gpu_plugins/expert_predictor_gpu.hpp"
+#ifdef TUNDRA_QWEN4_GPU_PLUGINS
+#include "tundra/gpu_plugins/expert_predictor_gpu.hpp"
 #endif
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 
-#ifdef SHUNTMOD_QWEN4_GPU_PLUGINS
+#ifdef TUNDRA_QWEN4_GPU_PLUGINS
 // A caller-supplied chain already owns its plugin policy. Only create the
 // default chain when the caller left it empty and explicitly requested one.
 class Qwen4SessionHooks final : public plugins::HookChain {
@@ -66,7 +66,7 @@ inline plugins::ISpecDrafterPlugin* qwen4_drafter(const Qwen4Plan& p, plugins::H
     throw std::invalid_argument("Qwen4: incompatible drafter hook");
 }
 
-#ifdef SHUNTMOD_QWEN4_GPU_RUNTIME
+#ifdef TUNDRA_QWEN4_GPU_RUNTIME
 // One per device, set up before graph capture. Logical rank groups may
 // overlap (e.g. TP4/EP4 on four cards); never index shards by CUDA ordinal.
 class Qwen4GpuRank {
@@ -135,4 +135,4 @@ struct Qwen4PleRows {
     }
 };
 #endif
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters

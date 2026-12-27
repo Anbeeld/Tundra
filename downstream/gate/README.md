@@ -26,7 +26,7 @@ A source pass alone gives no binary assurance.
     cmake --build engine/build/ampere-first --target ModularSpillGate
 
 SpillGate audits every CUDA object in the build closure of the products.
-The modular targets of `engine/cmake/ModularShuntmod.cmake` are part of
+The modular targets of `engine/cmake/ModularTundra.cmake` are part of
 that closure, whether a product links them or not. `modular_spills.py`
 runs before SpillGate and holds the modular tree to a stricter rule.
 Each device entry compiled from `engine/src/modular/`, `engine/src/tp/`
@@ -36,13 +36,13 @@ CUDA object outside the SpillGate closure fails the check. The report is
 `modular-spills.json` in the build directory.
 
 A kernel that keeps a local array on purpose has a stack frame with no
-spill. Configure with `-DSHUNTMOD_MODULAR_STACK_FRAMES=report` to list such
+spill. Configure with `-DTUNDRA_MODULAR_STACK_FRAMES=report` to list such
 entries without failing. Spills always fail.
 
 ## Release texts
 
-The renderer requires a new directory. Its defaults are shuntmod and
-alesha-pro/shuntmod. Override with --name NAME and --owner OWNER. Copy the
+The renderer requires a new directory. Its defaults are Tundra and
+alesha-pro/Tundra. Override with --name NAME and --owner OWNER. Copy the
 applicable third-party texts referenced by the rendered index into the
 release package. A header scan cannot establish the origin of unmarked
 code. Inspect provenance and the actual package separately.

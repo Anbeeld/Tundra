@@ -4,11 +4,11 @@
 #include <string>
 #include <utility>
 
-#include "shuntmod/core/capabilities.hpp"
-#include "shuntmod/core/cli_parser.hpp"
+#include "tundra/core/capabilities.hpp"
+#include "tundra/core/cli_parser.hpp"
 #include "text.hpp"
 
-namespace shuntmod::core {
+namespace tundra::core {
 using detail::iequals;
 using detail::parse_int;
 using detail::parse_number;
@@ -16,7 +16,7 @@ using detail::trim;
 
 namespace {
 
-constexpr std::string_view kBrandPrefix = "SHUNTMOD_";
+constexpr std::string_view kBrandPrefix = "TUNDRA_";
 constexpr std::string_view kLegacyPrefix = "STRATA_";
 
 struct EnvValue {
@@ -24,7 +24,7 @@ struct EnvValue {
     std::string value;
 };
 
-// SHUNTMOD_<suffix>, then STRATA_<suffix>. An empty value counts as not set.
+// TUNDRA_<suffix>, then STRATA_<suffix>. An empty value counts as not set.
 std::optional<EnvValue> read_env(const EnvLookup& env, std::string_view suffix) {
     if (!env) return std::nullopt;
     for (std::string_view prefix : {kBrandPrefix, kLegacyPrefix}) {
@@ -35,7 +35,7 @@ std::optional<EnvValue> read_env(const EnvLookup& env, std::string_view suffix) 
     return std::nullopt;
 }
 
-// The capability a --no-... flag or a SHUNTMOD_DISABLE entry names, or nullptr.
+// The capability a --no-... flag or a TUNDRA_DISABLE entry names, or nullptr.
 bool CapabilityDefaults::* capability_named(std::string_view name) noexcept {
     if (iequals(name, "vision")) return &CapabilityDefaults::vision;
     if (iequals(name, "prompt-cache") || iequals(name, "prompt_cache")) return &CapabilityDefaults::prompt_cache;
@@ -116,7 +116,7 @@ struct Setter {
         return true;
     }
 
-    // SHUNTMOD_CVEC_LAYERS: one "FIRST:LAST" for each entry of SHUNTMOD_CVEC, in the
+    // TUNDRA_CVEC_LAYERS: one "FIRST:LAST" for each entry of TUNDRA_CVEC, in the
     // same order, ';' between them. An empty entry keeps every layer.
     void control_vec_layers(std::string_view origin, std::string_view list, std::size_t first_vector) {
         std::size_t at = first_vector;
@@ -278,7 +278,7 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
             path_value(config.router_plugin_spec, have_router);
         } else if (flag == "--cvec") {
             if (value(text)) {
-                have_cvec = true;                   // the command line replaces SHUNTMOD_CVEC, even when wrong
+                have_cvec = true;                   // the command line replaces TUNDRA_CVEC, even when wrong
                 set.control_vec("--cvec", text);
             }
         } else if (flag == "--cvec-scale") {
@@ -318,7 +318,7 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
         } else if (flag == "--max-context" || flag == "--context") {
             // Recorded, and left for the family: each engine takes its context under its own flag.
             result.passthrough.emplace_back(token);
-            have_context = true;                    // the command line replaces SHUNTMOD_MAX_CONTEXT, even when wrong
+            have_context = true;                    // the command line replaces TUNDRA_MAX_CONTEXT, even when wrong
             if (inline_value) {
                 set.context(flag, *inline_value);
             } else if (i + 1 < args.size() && args[i + 1].substr(0, 2) != "--") {
@@ -387,7 +387,7 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
                     if (const auto layers = read_env(env, "CVEC_LAYERS"))
                         set.control_vec_layers(layers->name, layers->value, first_vector);
             } else if (const auto layers = read_env(env, "CVEC_LAYERS")) {
-                set.fail(layers->name, "it names layers of SHUNTMOD_CVEC, which is not set");
+                set.fail(layers->name, "it names layers of TUNDRA_CVEC, which is not set");
             }
         }
         if (!have_context)
@@ -490,25 +490,25 @@ std::vector<std::pair<std::string, std::string>> to_environment(const ExecutionC
 
 std::string_view unified_flags_help() noexcept {
     return "Modular engine options (every model family, direct runs and --serve):\n"
-           "  --parallel tp|ep|hybrid      how several GPUs share the model (SHUNTMOD_PARALLEL);\n"
+           "  --parallel tp|ep|hybrid      how several GPUs share the model (TUNDRA_PARALLEL);\n"
            "                               by default it follows --tp and --ep\n"
-           "  --tp 1|2|4                   tensor parallel degree (SHUNTMOD_TP, default 1)\n"
-           "  --ep 1|2|4                   expert parallel degree (SHUNTMOD_EP, default 1)\n"
-           "  --offload vram|ram|nvme      where experts live beyond VRAM (SHUNTMOD_OFFLOAD, default vram)\n"
-           "  --expert-predictor FILE.gguf a trained predictor that prefetches experts (SHUNTMOD_EXPERT_PREDICTOR)\n"
-           "  --cvec FILE.gguf[:SCALE]     a control vector, repeatable (SHUNTMOD_CVEC, ';' between entries);\n"
+           "  --tp 1|2|4                   tensor parallel degree (TUNDRA_TP, default 1)\n"
+           "  --ep 1|2|4                   expert parallel degree (TUNDRA_EP, default 1)\n"
+           "  --offload vram|ram|nvme      where experts live beyond VRAM (TUNDRA_OFFLOAD, default vram)\n"
+           "  --expert-predictor FILE.gguf a trained predictor that prefetches experts (TUNDRA_EXPERT_PREDICTOR)\n"
+           "  --cvec FILE.gguf[:SCALE]     a control vector, repeatable (TUNDRA_CVEC, ';' between entries);\n"
            "                               a negative scale steers away from the direction\n"
            "  --cvec-scale SCALE           the scale of the --cvec before it\n"
-           "  --cvec-layers FIRST:LAST     the layers of the --cvec before it (SHUNTMOD_CVEC_LAYERS)\n"
+           "  --cvec-layers FIRST:LAST     the layers of the --cvec before it (TUNDRA_CVEC_LAYERS)\n"
            "  --specdec auto|dflash2|dfly|dspark|mtp|off\n"
-           "                               speculative decoding (SHUNTMOD_SPECDEC, default auto)\n"
-           "  --router-plugin NAME[:ARG]   a custom expert router hook (SHUNTMOD_ROUTER_PLUGIN)\n"
-           "  --looped-adapter FILE.gguf   a recurrent depth-looping adapter (SHUNTMOD_LOOPED_ADAPTER)\n"
-           "  --max-context N              the context in tokens (SHUNTMOD_MAX_CONTEXT); --context N is the\n"
+           "                               speculative decoding (TUNDRA_SPECDEC, default auto)\n"
+           "  --router-plugin NAME[:ARG]   a custom expert router hook (TUNDRA_ROUTER_PLUGIN)\n"
+           "  --looped-adapter FILE.gguf   a recurrent depth-looping adapter (TUNDRA_LOOPED_ADAPTER)\n"
+           "  --max-context N              the context in tokens (TUNDRA_MAX_CONTEXT); --context N is the\n"
            "                               same; 0 or not given: the model's own default\n"
            "  --no-vision --no-prompt-cache --no-tools --no-thinking\n"
            "                               switch off what is on by default when the model supports it\n"
-           "                               (SHUNTMOD_DISABLE=vision,prompt-cache,tools,thinking)\n";
+           "                               (TUNDRA_DISABLE=vision,prompt-cache,tools,thinking)\n";
 }
 
-} // namespace shuntmod::core
+} // namespace tundra::core

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Alexey Fateev (alesha-pro)
 //
-// Host tests of shuntmod::plugins. No GPU, no model files, no network: every
+// Host tests of tundra::plugins. No GPU, no model files, no network: every
 // GGUF image is built in memory and every plugin is a host stand-in.
 //
 //   1. GGUF module manifests: valid modules, malformed and truncated files
@@ -17,14 +17,14 @@
 #define _CRT_SECURE_NO_WARNINGS  // std::getenv
 #endif
 
-#include "shuntmod/plugins/gguf_module_manifest.hpp"
-#include "shuntmod/plugins/hook_chain.hpp"
-#include "shuntmod/plugins/plugin_api.hpp"
+#include "tundra/plugins/gguf_module_manifest.hpp"
+#include "tundra/plugins/hook_chain.hpp"
+#include "tundra/plugins/plugin_api.hpp"
 
 #if defined(__has_include)
-#if __has_include("shuntmod/core/execution_config.hpp")
-#include "shuntmod/plugins/core_bridge.hpp"
-#define SHUNTMOD_TEST_HAS_CORE 1
+#if __has_include("tundra/core/execution_config.hpp")
+#include "tundra/plugins/core_bridge.hpp"
+#define TUNDRA_TEST_HAS_CORE 1
 #endif
 #endif
 
@@ -76,7 +76,7 @@ TEST_NOINLINE void operator delete[](void* block, std::size_t) noexcept { std::f
 
 namespace {
 
-using namespace shuntmod::plugins;
+using namespace tundra::plugins;
 
 // ---------------------------------------------------------------------------
 // Minimal check harness (independent of NDEBUG)
@@ -281,34 +281,34 @@ ModelGeometry base_model() {
 
 Gguf tagged(std::string_view kind) {
     Gguf g;
-    g.str("general.architecture", "shuntmod-module").str("general.name", "test module");
-    g.str("shuntmod.module_kind", kind).str("shuntmod.base.architecture", "qwen4moe");
-    g.u32("shuntmod.base.layer_count", 40).u32("shuntmod.base.hidden_dim", 8);
+    g.str("general.architecture", "tundra-module").str("general.name", "test module");
+    g.str("tundra.module_kind", kind).str("tundra.base.architecture", "qwen4moe");
+    g.u32("tundra.base.layer_count", 40).u32("tundra.base.hidden_dim", 8);
     return g;
 }
 
 Gguf predictor_gguf() {
     Gguf g = tagged("expert_predictor");
-    g.u32("shuntmod.base.expert_count", 256).u32("shuntmod.base.expert_used_count", 8);
-    g.u32("shuntmod.predictor.lookahead", 2).u32("shuntmod.predictor.top_k", 16);
+    g.u32("tundra.base.expert_count", 256).u32("tundra.base.expert_used_count", 8);
+    g.u32("tundra.predictor.lookahead", 2).u32("tundra.predictor.top_k", 16);
     g.f32_tensor("w1", {8, 4}, std::vector<float>(32, 0.5f));
     return g;
 }
 
 Gguf looped_gguf() {
     Gguf g = tagged("looped_adapter");
-    g.u32("shuntmod.loop.core_begin", 16).u32("shuntmod.loop.core_end", 32).u32("shuntmod.loop.max_passes", 4);
+    g.u32("tundra.loop.core_begin", 16).u32("tundra.loop.core_end", 32).u32("tundra.loop.max_passes", 4);
     return g;
 }
 
 Gguf drafter_gguf() {
     Gguf g = tagged("spec_drafter");
-    g.str("shuntmod.drafter.kind", "dflash2").u32("shuntmod.base.vocab_size", 1000);
-    g.u32("shuntmod.drafter.max_nodes", 32).u32("shuntmod.drafter.max_depth", 8);
+    g.str("tundra.drafter.kind", "dflash2").u32("tundra.base.vocab_size", 1000);
+    g.u32("tundra.drafter.max_nodes", 32).u32("tundra.drafter.max_depth", 8);
     return g;
 }
 
-// A control vector in the common community layout: no shuntmod tags at all.
+// A control vector in the common community layout: no tundra tags at all.
 Gguf cvec_gguf(const std::vector<std::pair<int, std::vector<float>>>& rows, std::string_view hint = "qwen4exp") {
     Gguf g;
     g.str("general.architecture", "controlvector").str("controlvector.model_hint", hint);
@@ -328,7 +328,7 @@ class TempDir {
 public:
     TempDir() {
         std::random_device seed;
-        path_ = std::filesystem::temp_directory_path() / ("shuntmod_plugins_test_" + std::to_string(seed()) + "_" +
+        path_ = std::filesystem::temp_directory_path() / ("tundra_plugins_test_" + std::to_string(seed()) + "_" +
                                                          std::to_string(static_cast<std::uint64_t>(
                                                              std::chrono::steady_clock::now().time_since_epoch().count())));
         std::filesystem::create_directories(path_);
@@ -364,13 +364,13 @@ void test_manifest_valid() {
         CHECK_MSG(result.ok(), result.message);
         CHECK(m.gguf_version == 3 && m.alignment == 32 && m.file_size == image.size());
         CHECK(m.kind == ModuleKind::ExpertPredictor && m.kind_tagged);
-        CHECK(m.architecture == "shuntmod-module" && m.name == "test module");
+        CHECK(m.architecture == "tundra-module" && m.name == "test module");
         CHECK(m.base_architecture == "qwen4moe" && m.layer_count == 40 && m.hidden_dim == 8);
         CHECK(m.expert_count == 256 && m.expert_used_count == 8);
         CHECK(m.predictor_lookahead == 2 && m.predictor_top_k == 16);
         CHECK(m.tensors.size() == 1 && m.tensors[0].name == "w1" && m.tensors[0].byte_size == 128);
         CHECK(m.tensors[0].element_count() == 32 && m.data_offset % 32 == 0);
-        CHECK(m.find("shuntmod.module_kind") != nullptr && m.find("nope") == nullptr);
+        CHECK(m.find("tundra.module_kind") != nullptr && m.find("nope") == nullptr);
         CHECK(m.find_tensor("w1") != nullptr && m.find_tensor("w2") == nullptr);
         CHECK(check_module_compatibility(m, ModuleKind::ExpertPredictor, base_model()).ok());
     }
@@ -561,11 +561,11 @@ void test_manifest_malformed() {
     CHECK(error_of(Gguf().str("general.alignment", "32").build()) == ManifestError::Malformed);
 
     // Our own schema keys are strict about their types.
-    CHECK(error_of(Gguf().u32("shuntmod.module_kind", 2).build()) == ManifestError::Malformed);
-    CHECK(error_of(Gguf().str("shuntmod.base.layer_count", "40").build()) == ManifestError::Malformed);
-    CHECK(error_of(Gguf().i32("shuntmod.base.hidden_dim", -8).build()) == ManifestError::Malformed);
-    CHECK(error_of(Gguf().u64("shuntmod.base.expert_count", 1ull << 40).build()) == ManifestError::Malformed);
-    CHECK(error_of(Gguf().f32("shuntmod.predictor.lookahead", 2.0f).build()) == ManifestError::Malformed);
+    CHECK(error_of(Gguf().u32("tundra.module_kind", 2).build()) == ManifestError::Malformed);
+    CHECK(error_of(Gguf().str("tundra.base.layer_count", "40").build()) == ManifestError::Malformed);
+    CHECK(error_of(Gguf().i32("tundra.base.hidden_dim", -8).build()) == ManifestError::Malformed);
+    CHECK(error_of(Gguf().u64("tundra.base.expert_count", 1ull << 40).build()) == ManifestError::Malformed);
+    CHECK(error_of(Gguf().f32("tundra.predictor.lookahead", 2.0f).build()) == ManifestError::Malformed);
     // A foreign key with an odd type is simply not used.
     {
         Gguf g;
@@ -696,13 +696,13 @@ void test_compatibility() {
 
         CHECK(compat(tagged("expert_predictor"), ModuleKind::ExpertPredictor) == CompatCode::MissingField);
         Gguf bad_lookahead = tagged("expert_predictor");
-        bad_lookahead.u32("shuntmod.base.expert_count", 256).u32("shuntmod.predictor.lookahead", 40);
+        bad_lookahead.u32("tundra.base.expert_count", 256).u32("tundra.predictor.lookahead", 40);
         CHECK(compat(bad_lookahead, ModuleKind::ExpertPredictor) == CompatCode::InvalidField);
         Gguf zero_lookahead = tagged("expert_predictor");
-        zero_lookahead.u32("shuntmod.base.expert_count", 256).u32("shuntmod.predictor.lookahead", 0);
+        zero_lookahead.u32("tundra.base.expert_count", 256).u32("tundra.predictor.lookahead", 0);
         CHECK(compat(zero_lookahead, ModuleKind::ExpertPredictor) == CompatCode::InvalidField);
         Gguf bad_top_k = tagged("expert_predictor");
-        bad_top_k.u32("shuntmod.base.expert_count", 256).u32("shuntmod.predictor.top_k", 300);
+        bad_top_k.u32("tundra.base.expert_count", 256).u32("tundra.predictor.top_k", 300);
         CHECK(compat(bad_top_k, ModuleKind::ExpertPredictor) == CompatCode::InvalidField);
 
         // The wrong kind of file behind the flag.
@@ -738,10 +738,10 @@ void test_compatibility() {
         mixed.f32_tensor("direction.2", {4}, ramp(0, 1, 4));
         CHECK(compat(mixed, ModuleKind::ControlVector) == CompatCode::InvalidTensor);
         Gguf mode = cvec_gguf({{1, ramp(0, 1)}});
-        mode.str("shuntmod.cvec.mode", "twist");
+        mode.str("tundra.cvec.mode", "twist");
         CHECK(compat(mode, ModuleKind::ControlVector) == CompatCode::InvalidField);
         Gguf ablate = cvec_gguf({{1, ramp(0, 1)}});
-        ablate.str("shuntmod.cvec.mode", "ablate");
+        ablate.str("tundra.cvec.mode", "ablate");
         CHECK(compat(ablate, ModuleKind::ControlVector) == CompatCode::Ok);
 
         // A different model hint is a remark, not a refusal: width and layers decide.
@@ -751,20 +751,20 @@ void test_compatibility() {
         CHECK(report.ok() && report.notes.size() == 1 && contains(report.notes[0], "llama"));
         // A tagged control vector that names another base architecture is refused.
         Gguf strict = cvec_gguf({{1, ramp(0, 1)}});
-        strict.str("shuntmod.module_kind", "control_vector").str("shuntmod.base.architecture", "glimmer");
+        strict.str("tundra.module_kind", "control_vector").str("tundra.base.architecture", "glimmer");
         CHECK(compat(strict, ModuleKind::ControlVector) == CompatCode::ArchitectureMismatch);
     }
     // Looped adapters.
     {
         CHECK(compat(tagged("looped_adapter"), ModuleKind::LoopedAdapter) == CompatCode::MissingField);
         Gguf outside = tagged("looped_adapter");
-        outside.u32("shuntmod.loop.core_begin", 30).u32("shuntmod.loop.core_end", 41);
+        outside.u32("tundra.loop.core_begin", 30).u32("tundra.loop.core_end", 41);
         CHECK(compat(outside, ModuleKind::LoopedAdapter) == CompatCode::InvalidField);
         Gguf backwards = tagged("looped_adapter");
-        backwards.u32("shuntmod.loop.core_begin", 20).u32("shuntmod.loop.core_end", 20);
+        backwards.u32("tundra.loop.core_begin", 20).u32("tundra.loop.core_end", 20);
         CHECK(compat(backwards, ModuleKind::LoopedAdapter) == CompatCode::InvalidField);
         Gguf single = tagged("looped_adapter");
-        single.u32("shuntmod.loop.core_begin", 16).u32("shuntmod.loop.core_end", 32).u32("shuntmod.loop.max_passes", 1);
+        single.u32("tundra.loop.core_begin", 16).u32("tundra.loop.core_end", 32).u32("tundra.loop.max_passes", 1);
         CHECK(compat(single, ModuleKind::LoopedAdapter) == CompatCode::InvalidField);
         ModelGeometry other = base_model();
         other.layer_count = 48;
@@ -779,7 +779,7 @@ void test_compatibility() {
         other.hidden_dim = 16;
         CHECK(compat(drafter_gguf(), ModuleKind::SpecDrafter, other) == CompatCode::HiddenDimMismatch);
         Gguf odd = tagged("spec_drafter");
-        odd.str("shuntmod.drafter.kind", "oracle");
+        odd.str("tundra.drafter.kind", "oracle");
         CHECK(compat(odd, ModuleKind::SpecDrafter) == CompatCode::InvalidField);
 
         // An untagged drafter model of another width is fine; only the vocabulary must match.
@@ -801,7 +801,7 @@ void test_compatibility() {
     // Trained router modules.
     {
         Gguf router = tagged("router");
-        router.u32("shuntmod.base.expert_count", 256);
+        router.u32("tundra.base.expert_count", 256);
         CHECK(compat(router, ModuleKind::Router) == CompatCode::Ok);
         CHECK(compat(tagged("router"), ModuleKind::Router) == CompatCode::MissingField);
     }
@@ -1588,7 +1588,7 @@ void test_hook_chain_zero_overhead() {
     // Timing needs an optimised build without instrumentation and a machine
     // that can hold still: two series of the same plain loop are compared
     // first, and when they disagree the bound is reported but not asserted.
-    // SHUNTMOD_TEST_SKIP_TIMING=1 turns the assertion off by hand.
+    // TUNDRA_TEST_SKIP_TIMING=1 turns the assertion off by hand.
     bool timed = true;
     const char* why_not = "";
 #if !defined(NDEBUG) && !defined(__OPTIMIZE__)
@@ -1605,9 +1605,9 @@ void test_hook_chain_zero_overhead() {
     why_not = "sanitizer build";
 #endif
 #endif
-    if (const char* skip = std::getenv("SHUNTMOD_TEST_SKIP_TIMING"); skip != nullptr && skip[0] == '1') {
+    if (const char* skip = std::getenv("TUNDRA_TEST_SKIP_TIMING"); skip != nullptr && skip[0] == '1') {
         timed = false;
-        why_not = "SHUNTMOD_TEST_SKIP_TIMING=1";
+        why_not = "TUNDRA_TEST_SKIP_TIMING=1";
     }
 
     constexpr int kSteps = 10000;
@@ -2072,7 +2072,7 @@ void test_plugin_host(const TempDir& dir) {
 
         // Two rows per layer in one tensor, ablation mode.
         Gguf g;
-        g.str("general.architecture", "controlvector").str("shuntmod.cvec.mode", "ablate");
+        g.str("general.architecture", "controlvector").str("tundra.cvec.mode", "ablate");
         std::vector<float> two_rows = calm3;
         two_rows.insert(two_rows.end(), calm7.begin(), calm7.end());
         g.f32_tensor("direction.5", {8, 2}, two_rows);
@@ -2092,7 +2092,7 @@ void test_plugin_host(const TempDir& dir) {
         CHECK_MSG(load_control_vector_range(rank_path, manifest, 0, 0, vector, &error), error);
         CHECK((vector.layers == std::vector<std::int32_t>{0,0,0}) && vector.rows[0] == 1);
         Gguf packed;
-        packed.str("general.architecture", "controlvector").str("shuntmod.cvec.mode", "project");
+        packed.str("general.architecture", "controlvector").str("tundra.cvec.mode", "project");
         auto rows = ramp(1, 1, 32);
         std::fill_n(rows.begin(), 16, 0.f);
         packed.f32_tensor("directions", {8,2,2}, rows);
@@ -2108,9 +2108,9 @@ void test_plugin_host(const TempDir& dir) {
     }
 }
 
-#ifdef SHUNTMOD_TEST_HAS_CORE
+#ifdef TUNDRA_TEST_HAS_CORE
 void test_core_bridge() {
-    namespace core = shuntmod::core;
+    namespace core = tundra::core;
     static_assert(resolve_drafter(core::SpecDecKind::Off, core::SpecDecKind::DFlash2) == DrafterKind::None);
     static_assert(resolve_drafter(core::SpecDecKind::Auto, core::SpecDecKind::DFlash2) == DrafterKind::DFlash2);
     static_assert(resolve_drafter(core::SpecDecKind::Auto, core::SpecDecKind::Off) == DrafterKind::None);
@@ -2169,11 +2169,11 @@ int main() {
     test_hook_chain_zero_overhead();
     test_draft_trees();
     test_plugin_host(dir);
-#ifdef SHUNTMOD_TEST_HAS_CORE
+#ifdef TUNDRA_TEST_HAS_CORE
     test_core_bridge();
-    std::printf("core bridge: checked against shuntmod/core/execution_config.hpp\n");
+    std::printf("core bridge: checked against tundra/core/execution_config.hpp\n");
 #else
-    std::printf("core bridge: skipped (shuntmod/core/execution_config.hpp is not in this tree)\n");
+    std::printf("core bridge: skipped (tundra/core/execution_config.hpp is not in this tree)\n");
 #endif
     if (g_failures != 0) {
         std::fprintf(stderr, "plugin_registry_test: %d of %d checks FAILED\n", g_failures, g_checks);

@@ -3,30 +3,30 @@
 #include "dsv41_adapter.hpp"
 #include "looped_plugin.hpp"
 #include "native_session.hpp"
-#include "shuntmod/core/adapter_registry.hpp"
-#include "shuntmod/plugins/hook_chain.hpp"
+#include "tundra/core/adapter_registry.hpp"
+#include "tundra/plugins/hook_chain.hpp"
 #include "../../src/dsv41/ds4_engram_io.hpp"
 #include <array>
 #include <chrono>
 #include <fstream>
 #include <iostream>
 #include <sstream>
-#ifdef SHUNTMOD_MODEL_EXPERTS
-#include "shuntmod/experts/tiered_expert_store.hpp"
+#ifdef TUNDRA_MODEL_EXPERTS
+#include "tundra/experts/tiered_expert_store.hpp"
 #endif
-#ifdef SHUNTMOD_LOOPED_CUDA
+#ifdef TUNDRA_LOOPED_CUDA
 #include "../../../downstream/looped/identity.hpp"
 #include "strata/kernels/control_bank.hpp"
 #endif
-#if defined(SHUNTMOD_LOOPED_CUDA) || defined(SHUNTMOD_MODEL_EXPERTS)
+#if defined(TUNDRA_LOOPED_CUDA) || defined(TUNDRA_MODEL_EXPERTS)
 #include <cuda_runtime_api.h>
 #endif
 
 namespace {
-using namespace shuntmod;
-using namespace shuntmod::core;
-using namespace shuntmod::plugins;
-using namespace shuntmod::adapters;
+using namespace tundra;
+using namespace tundra::core;
+using namespace tundra::plugins;
+using namespace tundra::adapters;
 
 void check(bool ok, const char* what) {
     if (!ok) throw std::runtime_error(what);
@@ -197,7 +197,7 @@ void b6(const char* path) {
     std::cout << "PASS DFly2 B6 manifest: " << m.tensors.size() << " tensors, block=" << block << '\n';
 }
 
-#ifdef SHUNTMOD_MODEL_EXPERTS
+#ifdef TUNDRA_MODEL_EXPERTS
 struct Predictor final : IExpertPredictorPlugin {
     int32_t id = 1;
     std::string_view name() const noexcept override { return "fixture"; }
@@ -207,7 +207,7 @@ struct Predictor final : IExpertPredictorPlugin {
     }
 };
 void tiered(const char* path) {
-    using namespace shuntmod::experts;
+    using namespace tundra::experts;
     std::array<uint8_t, 1024> expected{}, observed{};
     std::ifstream f(path, std::ios::binary);
     check(bool(f.seekg(3072).read(reinterpret_cast<char*>(expected.data()), expected.size())), "NVMe fixture");
@@ -294,7 +294,7 @@ void live(const char* family, const char* path, const char* drafter) {
                   << " tg=" << (count-1)/std::chrono::duration<double>(done-prefilled).count() << std::endl;
     }
 }
-#ifdef SHUNTMOD_LOOPED_CUDA
+#ifdef TUNDRA_LOOPED_CUDA
 void scaled_bank(const char* gguf) {
     constexpr int width = 2304, layers = 24, visits = 48;
     const auto bank = strata::kernels::ControlBank::load(gguf, width, layers, visits);
@@ -351,10 +351,10 @@ int main(int argc, char** argv) try {
     if (argc == 1) return 0;
     if (argc == 3 && std::string_view(argv[1]) == "engram") { engram(argv[2]); return 0; }
     if (argc == 3 && std::string_view(argv[1]) == "b6") { b6(argv[2]); return 0; }
-#ifdef SHUNTMOD_MODEL_EXPERTS
+#ifdef TUNDRA_MODEL_EXPERTS
     if (argc == 3 && std::string_view(argv[1]) == "tiered") { tiered(argv[2]); return 0; }
 #endif
-#ifdef SHUNTMOD_LOOPED_CUDA
+#ifdef TUNDRA_LOOPED_CUDA
     if (argc == 3 && std::string_view(argv[1]) == "looped") { looped(argv[2]); return 0; }
     if (argc == 3 && std::string_view(argv[1]) == "scaled") { scaled_bank(argv[2]); return 0; }
 #endif

@@ -5,7 +5,7 @@ import re
 import shutil
 
 
-def render(stage, name="shuntmod", owner="alesha-pro"):
+def render(stage, name="Tundra", owner="alesha-pro"):
     for value in (name, owner):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", value):
             raise ValueError("use a plain product name and account")
@@ -22,7 +22,7 @@ def render(stage, name="shuntmod", owner="alesha-pro"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", type=Path)
-    parser.add_argument("--name", default="shuntmod")
+    parser.add_argument("--name", default="Tundra")
     parser.add_argument("--owner", default="alesha-pro")
     args = parser.parse_args()
     render(args.stage, args.name, args.owner)

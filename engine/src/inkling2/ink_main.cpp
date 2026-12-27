@@ -19,10 +19,10 @@
 #include "ink_serve.h"
 #include "ink_tail_kl.h"
 #include "ink_vision.h"
-#ifdef SHUNTMOD_NATIVE_ENTRY
+#ifdef TUNDRA_NATIVE_ENTRY
 #include "inkling_adapter.hpp"
 #include "native_session.hpp"
-#include "shuntmod/experts/expert_profile.hpp"
+#include "tundra/experts/expert_profile.hpp"
 #endif
 #include "strata/core/device_error_exit.hpp"
 #include "strata/core/volta_forever.hpp"
@@ -1053,8 +1053,8 @@ static int cmd_spec_check(const std::string& model_path, const BackendOpts& bopt
     return rc;
 }
 
-#ifdef SHUNTMOD_NATIVE_ENTRY
-int main(int argc, char** argv, const shuntmod::core::ExecutionConfig& modular) {
+#ifdef TUNDRA_NATIVE_ENTRY
+int main(int argc, char** argv, const tundra::core::ExecutionConfig& modular) {
 #else
 int main(int argc, char** argv) {
 #endif
@@ -1351,10 +1351,10 @@ int main(int argc, char** argv) {
         if (const char* e = std::getenv("STRATA_INK_SLOT_CACHE_MIB"); e && *e) cfg.slot_cache_bytes = std::max<long long>(0, std::atoll(e)) * 1048576LL;
     }
 
-#ifdef SHUNTMOD_NATIVE_ENTRY
-    std::unique_ptr<shuntmod::adapters::detail::SessionHooks> steering;
+#ifdef TUNDRA_NATIVE_ENTRY
+    std::unique_ptr<tundra::adapters::detail::SessionHooks> steering;
     if (!modular.control_vectors.empty()) {
-        using shuntmod::adapters::InklingAdapter;
+        using tundra::adapters::InklingAdapter;
         if (cfg.bopts.gpus != 1 || !cfg.bopts.layer_split.empty() || cfg.force_cpu)
             throw std::invalid_argument("--cvec requires one Inkling CUDA device");
         if (InklingAdapter::native_bank(modular)) {
@@ -1362,8 +1362,8 @@ int main(int argc, char** argv) {
         } else {
             auto controls = modular;
             controls.device_ids = {cfg.bopts.gpu_index};
-            steering = std::make_unique<shuntmod::adapters::detail::SessionHooks>(
-                shuntmod::core::RuntimeContext{}, controls, InklingAdapter{}.capabilities(), false);
+            steering = std::make_unique<tundra::adapters::detail::SessionHooks>(
+                tundra::core::RuntimeContext{}, controls, InklingAdapter{}.capabilities(), false);
             cfg.bopts.layer_hooks = steering->layers();
         }
     }
@@ -1473,10 +1473,10 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-#ifdef SHUNTMOD_NATIVE_ENTRY
+#ifdef TUNDRA_NATIVE_ENTRY
     if (!modular.expert_profile_path.empty()) {
         if (mf.is_native_strata()) throw std::invalid_argument("native packs have an embedded load order");
-        const shuntmod::experts::ExpertProfile prior(mf.m.c.n_phys, mf.m.c.n_experts, modular.expert_profile_path);
+        const tundra::experts::ExpertProfile prior(mf.m.c.n_phys, mf.m.c.n_experts, modular.expert_profile_path);
         mf.vram_load_order.assign(prior.ranked().begin(), prior.ranked().end());
     }
 #endif

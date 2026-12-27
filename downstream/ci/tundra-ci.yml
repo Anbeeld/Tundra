@@ -1,0 +1,93 @@
+name: Tundra CI
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.8.1-devel-ubuntu22.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - geometry: q4_lite
+            flags: ""
+          - geometry: flash_next
+            flags: -DAMPERE_LOOPED_FLASH_NEXT=ON
+    env:
+      CUDA_VISIBLE_DEVICES: ""
+      CUDAToolkit_ROOT: /usr/local/cuda-12.8
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y git ninja-build python3-pip build-essential
+          python3 -m pip install cmake==3.31.10 numpy pytest jsonschema jinja2 pyyaml regex psutil requests pillow tqdm zstandard
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Structure, workflows and licenses
+        if: matrix.geometry == 'q4_lite'
+        run: |
+          python3 downstream/sync/modular_check.py
+          python3 downstream/sync/disable_upstream_workflows.py --dry-run
+          python3 downstream/gate/check_licenses.py
+      - name: Profiles, compatibility and regressions
+        if: matrix.geometry == 'q4_lite'
+        run: |
+          python3 configs/ampere-profiles/validate_profiles.py
+          python3 downstream/profiles/validate.py
+          python3 downstream/ci/validate.py
+          python3 downstream/compat/check_hf_configs.py
+          python3 -m pytest -q tools/ampere_gate downstream
+      - name: Terminal compatibility
+        if: matrix.geometry == 'q4_lite'
+        working-directory: terminal
+        run: |
+          python3 -m pytest -q serve/test_web_header_brand.py \
+            tests/terminal/test_feed_aarch64.py tests/terminal/test_childenv_arenas.py \
+            tests/terminal/test_update_feed_memory.py tools/test_setup_pins.py \
+            tools/test_setup_hotfix_tag.py tools/vision/test_vision_packaging.py \
+            serve/test_modular_env.py tests/test_modular_cli.py
+      - name: Modular host tests
+        if: matrix.geometry == 'q4_lite'
+        working-directory: engine
+        run: |
+          cmake --preset ampere-cpu-only -B build/modular-host -DSTRATA_BUILD_TESTS=ON
+          cmake --build build/modular-host --target tundra_modular -j 3
+          ctest --test-dir build/modular-host -L modular --output-on-failure --no-tests=ignore
+      - name: Build and inspect sm_86
+        working-directory: engine
+        run: |
+          cmake --preset ampere-first -DSTRATA_GEOMETRY=${{ matrix.geometry }} ${{ matrix.flags }}
+          cmake --build build/ampere-first --target SpillGate -j 3
+          build/ampere-first/bin/tundra --version
+          python3 ../downstream/ci/check_products.py build/ampere-first
+      - name: Package, check the Ubuntu 22.04 ABI and search for build paths
+        run: |
+          python3 downstream/ci/package.py engine/build/ampere-first --version 0.0.0 --arch 86 --out dist
+          python3 tools/packaging/release/scan_tar_abi.py dist/*.tar.gz --ceiling 2.34
+          python3 downstream/ci/package.py --scan dist/*.tar.gz
+          (cd dist && sha256sum -c SHA256SUMS)
+          mkdir smoke
+          tar xzf dist/*.tar.gz -C smoke
+          smoke/bin/tundra --version
+          test -f smoke/terminal/modular_flags.py
+          test -f smoke/terminal/serve/modular_env.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tundra-sm86-${{ matrix.geometry }}
+          path: |
+            engine/build/ampere-first/spills.*
+            engine/build/ampere-first/modular-spills.json
+          if-no-files-found: error

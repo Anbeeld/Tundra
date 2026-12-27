@@ -4,7 +4,7 @@ Use a public IQ3_XXS or IQ2_S target and the matching projector and drafter from
 [ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF).
 
 ```sh
-./shuntmod-inkling \
+./tundra-inkling \
   --model "$DIR/Inkling-2-Mini-GSQ-RCO-IQ3_XXS.gguf" \
   --vision "$DIR/mmproj-Inkling-2-Mini-BF16.gguf" \
   --draft dspark --dspark "$DIR/dspark-Inkling-2-Mini-Q8_0.gguf" \
@@ -25,37 +25,37 @@ interleaved RGB input. The original weight files stay unchanged.
 - A single SM86 CUDA card selects the compact GSQ-RCO trunk with planar
   Q8_0 attention, BF16 sink and Q8_ROW controllers and output projection.
   An explicit DSpark path selects DSpark when drafting is enabled. Keep
-  `SHUNTMOD_INK_DRAFTER=dspark` explicit on other targets. The compact
+  `TUNDRA_INK_DRAFTER=dspark` explicit on other targets. The compact
   trunk changes dense and output arithmetic relative to BF16.
-- `SHUNTMOD_INK_STOCK_IQ1_M=1` additionally reproduces the v0.2.43 SF4
+- `TUNDRA_INK_STOCK_IQ1_M=1` additionally reproduces the v0.2.43 SF4
   conversion of IQ1_M layers for comparisons. Leave it unset to run native
   IQ1_M. A conversion can change generated tokens.
 - For supported resident IQ layers, single-token and grouped verification
   use matching two-limb FP16 gate/up and FP16 down reductions at widths
-  1 through 8. To compare with G32 use `SHUNTMOD_INK_VERIFY_IQ=1` and
-  `SHUNTMOD_INK_M1_IQ_TC=0` together. To disable grouped dispatch set
+  1 through 8. To compare with G32 use `TUNDRA_INK_VERIFY_IQ=1` and
+  `TUNDRA_INK_M1_IQ_TC=0` together. To disable grouped dispatch set
   both switches to 0.
 - Prefix lookup lets single-slot DSpark on sm_86 propose a repeated
   suffix before running the drafter. It looks back up to 8192 tokens, matches
   3 to 32 IDs, and offers up to 7 tokens. The target still verifies every
   proposal. No match falls through to the existing beam search. Defaults
   for this path are beam 1, cost 18 and plain 1. Explicit spec options
-  take priority. Set `SHUNTMOD_INK_LOOKUP=0` to disable lookup.
+  take priority. Set `TUNDRA_INK_LOOKUP=0` to disable lookup.
 - For greedy comparisons keep the same prompt, KV type, compact setting and
   control vector. Check the actual ID stream, not only the decoded string.
   The global FP8 path uses the same per-row attention reduction when the
   allocated cache reaches the tensor-core rule threshold.
 
 The planar window uses two signed base-128 digits per activation with one
-scale per 32 channels. `SHUNTMOD_INK_PLANAR_DIGITS=2` selects integer MMA,
-1 (default) uses DP4A, and 0 selects the FP16 tile. `SHUNTMOD_INK_PLANAR_SCALAR=1`
+scale per 32 channels. `TUNDRA_INK_PLANAR_DIGITS=2` selects integer MMA,
+1 (default) uses DP4A, and 0 selects the FP16 tile. `TUNDRA_INK_PLANAR_SCALAR=1`
 overrides these for the scalar reference. The modes have different sum
 orders. Use the same mode for plain and DSpark, and start a new process
-after changing options. `SHUNTMOD_INK_PLANAR_FLASH=2` applies fused FP8
+after changing options. `TUNDRA_INK_PLANAR_FLASH=2` applies fused FP8
 attention to eligible prefill chunks; 1 excludes the first chunk, 0 leaves
 the original planner in charge. For a noncompact baseline set
-`SHUNTMOD_INK_GGUF_COMPACT=0`, `SHUNTMOD_INK_Q8_0_DENSE=0`,
-`SHUNTMOD_INK_PLANAR_DENSE=0` and `SHUNTMOD_INK_M1_IQ_TC=0`. Parity
+`TUNDRA_INK_GGUF_COMPACT=0`, `TUNDRA_INK_Q8_0_DENSE=0`,
+`TUNDRA_INK_PLANAR_DENSE=0` and `TUNDRA_INK_M1_IQ_TC=0`. Parity
 between two greedy runs is not a guarantee of parity with a BF16 run.
 
 ## Numerical checks

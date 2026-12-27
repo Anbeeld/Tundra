@@ -2962,7 +2962,7 @@ struct InkCudaModel {
 // ============================================================================
 #include "../../../../downstream/inkling/control_state.cuh"
 struct InkCudaRunner : InkControlState {
-    shuntmod::adapters::LayerHooks* layer_hooks = nullptr;
+    tundra::adapters::LayerHooks* layer_hooks = nullptr;
     InkCudaModel& m;
     cudaStream_t st = nullptr;
     cublasHandle_t cublas = nullptr;

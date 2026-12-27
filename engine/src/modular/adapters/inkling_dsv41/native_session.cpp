@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: MIT
 #include "native_session.hpp"
-#include "shuntmod/core/capabilities.hpp"
-#include "shuntmod/plugins/hook_chain.hpp"
+#include "tundra/core/capabilities.hpp"
+#include "tundra/plugins/hook_chain.hpp"
 #include <array>
 #include <filesystem>
-#ifdef SHUNTMOD_MODEL_PARALLEL
-#include "shuntmod/parallel/parallel_engine.hpp"
+#ifdef TUNDRA_MODEL_PARALLEL
+#include "tundra/parallel/parallel_engine.hpp"
 #endif
-#ifdef SHUNTMOD_MODEL_EXPERTS
-#include "shuntmod/experts/tiered_expert_store.hpp"
+#ifdef TUNDRA_MODEL_EXPERTS
+#include "tundra/experts/tiered_expert_store.hpp"
 #endif
-#ifdef SHUNTMOD_MODEL_GPU_PLUGINS
-#include "shuntmod/gpu_plugins/expert_predictor_gpu.hpp"
-#ifdef SHUNTMOD_INKLING_CUDA
+#ifdef TUNDRA_MODEL_GPU_PLUGINS
+#include "tundra/gpu_plugins/expert_predictor_gpu.hpp"
+#ifdef TUNDRA_INKLING_CUDA
 #include "strata/kernels/control_bank.hpp"
 #endif
 #endif
 
-namespace shuntmod::adapters::detail {
+namespace tundra::adapters::detail {
 namespace fs = std::filesystem;
 using namespace plugins;
 
@@ -37,7 +37,7 @@ ExecutionConfig prepare(const RuntimeContext& ctx, ModelCapabilities model) {
         throw std::invalid_argument("invalid CPU lane or draft budget");
     if (!c.router_plugin_spec.empty() || !c.looped_adapter_path.empty())
         throw std::invalid_argument("the target has a fixed native router and depth schedule");
-#ifdef SHUNTMOD_MODEL_PARALLEL
+#ifdef TUNDRA_MODEL_PARALLEL
     {
         const parallel::Topology requested(c);
         const auto& t = ctx.parallel ? ctx.parallel->topology() : requested;
@@ -87,7 +87,7 @@ struct SessionHooks::Impl {
     DraftTree tree{nodes.data(), 7, 0};
     int budget = 5;
     bool active = false;
-#ifdef SHUNTMOD_MODEL_GPU_PLUGINS
+#ifdef TUNDRA_MODEL_GPU_PLUGINS
     std::unique_ptr<gpu_plugins::ExpertPredictorGPU> predictor;
     std::unique_ptr<gpu_plugins::ControlBankGPU> controls;
     int first = 0, last = -1;
@@ -109,7 +109,7 @@ SessionHooks::SessionHooks(const RuntimeContext& ctx, const ExecutionConfig& c, 
     const bool steer = !native_bank && !c.control_vectors.empty() && !(mask & kHookControlVector);
     if (predict && !p.store) throw std::invalid_argument("predictor requires a tiered expert store");
     if (predict || steer) {
-#ifdef SHUNTMOD_MODEL_GPU_PLUGINS
+#ifdef TUNDRA_MODEL_GPU_PLUGINS
         if (c.device_ids.size() != 1) throw std::invalid_argument("multi-device hooks must be attached per rank");
         int previous;
         if (cudaGetDevice(&previous) != cudaSuccess) throw std::runtime_error("cannot query CUDA device");
@@ -117,7 +117,7 @@ SessionHooks::SessionHooks(const RuntimeContext& ctx, const ExecutionConfig& c, 
         if (cudaSetDevice(c.device_ids.front()) != cudaSuccess) throw std::runtime_error("cannot select CUDA device");
         if (predict) p.predictor = std::make_unique<gpu_plugins::ExpertPredictorGPU>(c.expert_predictor_path,
             gpu_plugins::PredictorShape{shape.layer_count, shape.hidden_dim, shape.expert_count, shape.expert_used_count}, *p.store);
-#ifdef SHUNTMOD_INKLING_CUDA
+#ifdef TUNDRA_INKLING_CUDA
         if (ink && steer && c.control_vectors.size() == 1 &&
             strata::GgufFile(c.control_vectors.front().path).find("directions")) {
             // The official bank is applied after the MoE residual. Visits of
@@ -154,7 +154,7 @@ SessionHooks::SessionHooks(const RuntimeContext& ctx, const ExecutionConfig& c, 
             c.control_vectors, shape.layer_count, shape.hidden_dim);
         p.active = true;
 #else
-        throw std::invalid_argument("attach GPU plugins or build shuntmod_gpu_plugins");
+        throw std::invalid_argument("attach GPU plugins or build tundra_gpu_plugins");
 #endif
     }
     if ((!ink && c.specdec_kind == SpecDecKind::DFly) ||
@@ -191,14 +191,14 @@ void SessionHooks::before_route(int layer, int, float* input, int rows, int dim,
     auto& p = *impl_;
     if (p.chain && p.chain->predictor_wants(layer)) {
         auto r = p.chain->layer_lookahead(layer, input, rows, stream);
-#ifdef SHUNTMOD_MODEL_EXPERTS
+#ifdef TUNDRA_MODEL_EXPERTS
         if (p.store && !p.chain->prefetch_sink() && !r.prefetch_submitted && r.count > 0 && r.expert_ids)
             p.store->prefetch_async(r.target_layer, r.expert_ids, r.count, static_cast<cudaStream_t>(stream));
 #else
         (void)r;
 #endif
     }
-#ifdef SHUNTMOD_MODEL_GPU_PLUGINS
+#ifdef TUNDRA_MODEL_GPU_PLUGINS
     if (p.predictor && rows > 0) p.predictor->predict(layer, input + std::size_t(rows - 1) * dim,
         gpu_plugins::HiddenType::FP32, static_cast<cudaStream_t>(stream));
 #else
@@ -209,7 +209,7 @@ void SessionHooks::before_route(int layer, int, float* input, int rows, int dim,
 void SessionHooks::after_layer(int layer, int visit, float* residual, int rows, int dim, void* stream) {
     auto& p = *impl_;
     if (p.chain) p.chain->layer_residual(layer, residual, rows, dim, kHiddenF32, stream);
-#ifdef SHUNTMOD_MODEL_GPU_PLUGINS
+#ifdef TUNDRA_MODEL_GPU_PLUGINS
     if (p.by_visit) {
         if (layer < p.first || layer > p.last) return;
         layer = visit;
@@ -247,4 +247,4 @@ void SessionHooks::reset(std::size_t keep) {
     if (p.chain->predictor()) p.chain->predictor()->on_reset(keep);
     for (int i = 0; i < p.chain->control_vector_count(); ++i) p.chain->control_vector(i)->on_reset(keep);
 }
-} // namespace shuntmod::adapters::detail
+} // namespace tundra::adapters::detail

@@ -438,7 +438,7 @@ def program_of(exe) -> str:
         return (program or GGUF_PROGRAM) if name == COMPONENT else ""
     base = text.replace("\\", "/").rsplit("/", 1)[-1].lower()
     base = base[:-4] if base.endswith(".exe") else base
-    base = {"shuntmod": GGUF_PROGRAM, "shuntmod-qwen4": GGUF_PROGRAM, "shuntmod-q4-lite": STRATA_PROGRAM}.get(base, base)
+    base = {"tundra": GGUF_PROGRAM, "tundra-qwen4": GGUF_PROGRAM, "tundra-q4-lite": STRATA_PROGRAM}.get(base, base)
     return base if base in (GGUF_PROGRAM, STRATA_PROGRAM) else ""
 
 

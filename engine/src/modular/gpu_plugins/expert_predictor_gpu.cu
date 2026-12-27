@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-#include "shuntmod/gpu_plugins/expert_predictor_gpu.hpp"
-#include "shuntmod/experts/tiered_expert_store.hpp"
-#include "shuntmod/experts/device_guard.hpp"
+#include "tundra/gpu_plugins/expert_predictor_gpu.hpp"
+#include "tundra/experts/tiered_expert_store.hpp"
+#include "tundra/experts/device_guard.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -12,7 +12,7 @@
 #include <stdexcept>
 #include <thread>
 
-namespace shuntmod::gpu_plugins {
+namespace tundra::gpu_plugins {
 namespace {
 void check(cudaError_t e) {
     if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e));
@@ -323,4 +323,4 @@ void ExpertPredictorGPU::join(cudaStream_t consumer) {
     if (p.error) std::rethrow_exception(p.error);
     if (p.completed) check(cudaStreamWaitEvent(consumer, p.ready));
 }
-} // namespace shuntmod::gpu_plugins
+} // namespace tundra::gpu_plugins

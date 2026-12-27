@@ -1,4 +1,4 @@
-# Building shuntmod
+# Building Tundra
 
 [Overview](../../README.md) · [Hardware](HARDWARE.md) · [Benchmarks](BENCHMARKS.md)
 
@@ -29,7 +29,7 @@ export CUDAToolkit_ROOT=/usr/local/cuda-12.8
 export PATH="$CUDAToolkit_ROOT/bin:$PATH"
 export LD_LIBRARY_PATH="$CUDAToolkit_ROOT/lib64:${LD_LIBRARY_PATH:-}"
 (cd engine && cmake --preset ampere-first && cmake --build --preset ampere-first -j 10)
-engine/build/ampere-first/bin/shuntmod --version
+engine/build/ampere-first/bin/tundra --version
 cmake --build engine/build/ampere-first --target SpillGate -j 10
 ```
 
@@ -58,16 +58,16 @@ cmake --build build/ampere-first --target SpillGate -j 10
 cd ..
 ```
 
-Keep `nemochonk/shuntmod-nano-tp-probe` next to `nemochonk/shuntmod-nemochonk-sm86`.
+Keep `nemochonk/tundra-nano-tp-probe` next to `nemochonk/tundra-nemochonk-sm86`.
 This engine reads a Nano safetensors directory. Pixtral BF16 can run on
 GPU or CPU. The SM86 runner treats `--expert-profile` as a read-only
 input. Avoid passing that text profile to the standard Nano executable.
 
 ```sh
-engine/build/ampere-first/nemochonk/shuntmod-nemochonk-sm86 --model models/nano --port 8080
+engine/build/ampere-first/nemochonk/tundra-nemochonk-sm86 --model models/nano --port 8080
 ```
 
-Keep `glimmer/sm86/shuntmod-glimmer-tp-probe` next to `glimmer/sm86/shuntmod-glimmer-sm86`.
+Keep `glimmer/sm86/tundra-glimmer-tp-probe` next to `glimmer/sm86/tundra-glimmer-sm86`.
 The [SM86 frontend](../../engine/src/glimmer/sm86/README.md) uses its own
 protocol. Even with GGUF weights, `--model-dir` needs a `packed-int4/`
 subdirectory with the tokenizer, chat template, model and processor
@@ -78,7 +78,7 @@ reader loads `packed-int4/model-00004-of-00004.safetensors` for Vision.
 
 ```sh
 python engine/src/glimmer/sm86/glimmer_serve.py serve --model-dir models/glimmer \
-  --runner engine/build/ampere-first/glimmer/sm86/shuntmod-glimmer-sm86 \
+  --runner engine/build/ampere-first/glimmer/sm86/tundra-glimmer-sm86 \
   --gguf target.gguf --draft-gguf draft.gguf --capacity 8192 --vision-device auto
 ```
 
@@ -102,7 +102,7 @@ Set-Location engine
 cmake --preset ampere-first
 cmake --build --preset ampere-first -j 10
 Set-Location ..
-.\engine\build\ampere-first\bin\shuntmod.cmd --version
+.\engine\build\ampere-first\bin\tundra.cmd --version
 ```
 
 To check and package the seven default programs, run from the repository root.
@@ -120,28 +120,28 @@ OpenMP. The machine running it needs an NVIDIA driver, Python and the packages
 in requirements.txt. The CUDA toolkit and Visual Studio are build dependencies.
 For a paired build, use the ampere-pair preset and `--arch pair`.
 
-Use `shuntmod-glimmer.exe` with GGUF, DFlash-2 and CPU vision on Windows.
+Use `tundra-glimmer.exe` with GGUF, DFlash-2 and CPU vision on Windows.
 The separate `STRATA_GLIMMER_SM86` runner still requires Linux. Its weight
 loader verifies mapped files with OpenSSL. Its tensor parallel probe needs
 POSIX process creation, timeout handling and /proc/self/exe.
 
 For the optional Nano safetensors program, add `-DSTRATA_NANO_SM86=ON`
 when configuring ampere-first. Build target `strata-nemochonk-sm86` and keep
-`shuntmod-nano-tp-probe.exe` beside `shuntmod-nemochonk-sm86.exe`. Start with one GPU. The four-GPU peer probe
+`tundra-nano-tp-probe.exe` beside `tundra-nemochonk-sm86.exe`. Start with one GPU. The four-GPU peer probe
 and CPU affinity code are Linux-only. A kernel benchmark does not establish
 full-model throughput or memory requirements.
 
-The packaged executables use `shuntmod` and `shuntmod-*`. CMake target
+The packaged executables use `tundra` and `tundra-*`. CMake target
 names, component IDs and engine protocol identifiers retain the upstream
 spelling. Existing run configs can use either filename. When both exist
-in the same folder, the launcher prefers the shuntmod program.
+in the same folder, the launcher prefers the tundra program.
 
 ## Serve a model with a run config
 
 Use a trusted configuration file with an `exe` matching your binary.
-Qwen4 uses the native `shuntmod` program. The Python launcher lives in `bin/`. Keep its pack, native GGUF, tokenizer, PLE and
+Qwen4 uses the native `tundra` program. The Python launcher lives in `bin/`. Keep its pack, native GGUF, tokenizer, PLE and
 draft paths consistent with the weights you downloaded. The standard
-Nano GGUF path uses `nemochonk/shuntmod-nemochonk`. The separate `ncx`
+Nano GGUF path uses `nemochonk/tundra-nemochonk`. The separate `ncx`
 program for NemoChonk .strata packs is outside the presets.
 
 For the Linux archive, install `requirements.txt` at the archive root.
@@ -151,7 +151,7 @@ archive does not include the source-only Ling option.
 
 ### Export a tokenizer and write the config
 
-This example uses the standard `shuntmod-glimmer` with an image projector.
+This example uses the standard `tundra-glimmer` with an image projector.
 It is independent of the SM86 frontend described above. Check the model
 terms and disk space. Install the Hugging Face CLI with
 `python -m pip install huggingface_hub` and fetch both files.
@@ -159,7 +159,7 @@ terms and disk space. Install the Hugging Face CLI with
 ```sh
 hf download ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF --revision 50d3ef7c9a9df569ab7ada95cb9bd816bb9279e1 --include "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf" "mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf" --local-dir models/glimmer
 mkdir models/glimmer/tokenizer
-engine/build/ampere-first/shuntmod-glimmer --export-tokenizer models/glimmer/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf models/glimmer/tokenizer
+engine/build/ampere-first/tundra-glimmer --export-tokenizer models/glimmer/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS.gguf models/glimmer/tokenizer
 ```
 
 Save this as `run.json` at the repository root. Keep the working directory
@@ -168,7 +168,7 @@ more memory on the card. Use `gpu` if the reader fits.
 
 ```json
 {
-  "exe": "engine/build/ampere-first/shuntmod-glimmer",
+  "exe": "engine/build/ampere-first/tundra-glimmer",
   "cwd": ".",
   "backend": "cuda",
   "arch": "muse-glimmer",
@@ -186,11 +186,11 @@ more memory on the card. Use `gpu` if the reader fits.
 ```
 
 ```sh
-engine/build/ampere-first/bin/shuntmod serve --config run.json --host 127.0.0.1 --port 8080 --plan
-engine/build/ampere-first/bin/shuntmod serve --config run.json --host 127.0.0.1 --port 8080
+engine/build/ampere-first/bin/tundra serve --config run.json --host 127.0.0.1 --port 8080 --plan
+engine/build/ampere-first/bin/tundra serve --config run.json --host 127.0.0.1 --port 8080
 ```
 
-On Windows use `.\engine\build\ampere-first\bin\shuntmod.cmd` with the
+On Windows use `.\engine\build\ampere-first\bin\tundra.cmd` with the
 same arguments. Wait for the server to be ready, then open
 `http://127.0.0.1:8080/` or use `http://127.0.0.1:8080/v1` as the API base.
 Stop the foreground server with Ctrl+C. Check old configs first with
@@ -198,7 +198,7 @@ Stop the foreground server with Ctrl+C. Check old configs first with
 
 ## Optional settings
 
-The branded `SHUNTMOD_*` variables map to the engine's `STRATA_*`
+The branded `TUNDRA_*` variables map to the engine's `STRATA_*`
 settings. If both names are set, the branded value takes precedence.
 Keep the existing engine names in run configs.
 

@@ -39,7 +39,7 @@ inline bool compact_policy(const Config& cfg, Supported supported) {
 // 0 = off, 1 = attn + unembed, 2 = attn only, 3 = unembed only.
 inline int ink_planar_dense_mode() {
     if (!allow_prefold) return 0;
-    const char* e = std::getenv("SHUNTMOD_INK_PLANAR_DENSE");
+    const char* e = std::getenv("TUNDRA_INK_PLANAR_DENSE");
     if (!e || !*e) return ampere_planar ? 2 : 0;
     if (std::strcmp(e, "0") == 0 || std::strcmp(e, "off") == 0) return 0;
     if (std::strcmp(e, "2") == 0 || std::strcmp(e, "attn") == 0) return 2;
@@ -49,7 +49,7 @@ inline int ink_planar_dense_mode() {
 
 // Keep attn_sink_proj in exact BF16 by default (0) and fuse it into the M=1 QKV launch (zero KL penalty).
 inline bool ink_planar_fuse_sink() {
-    const char* e = std::getenv("SHUNTMOD_INK_PLANAR_SINK");
+    const char* e = std::getenv("TUNDRA_INK_PLANAR_SINK");
     return e && e[0] == '1';
 }
 
@@ -57,7 +57,7 @@ inline bool ink_planar_fuse_sink() {
 inline bool ink_planar_ctrl_on() {
     const int md = ink_planar_dense_mode();
     if (md != 1 && md != 2) return false;
-    const char* e = std::getenv("SHUNTMOD_INK_PLANAR_CTRL");
+    const char* e = std::getenv("TUNDRA_INK_PLANAR_CTRL");
     return !(e && e[0] == '0');
 }
 
@@ -258,7 +258,7 @@ inline int ink_try_planar_unembed(
     FindFn find_tensor, DeqFn deq_row, RowBytesFn row_bytes_fn, std::string& err) {
     const int md = ink_planar_dense_mode();
     if (md != 1 && md != 3) return 0;
-    const char* ue = std::getenv("SHUNTMOD_INK_PLANAR_UNEMBED");
+    const char* ue = std::getenv("TUNDRA_INK_PLANAR_UNEMBED");
     if (ue && ue[0] != 0) { if (ue[0] == '0') return 0; }
     else if (md == 1) { const char* ce = std::getenv("STRATA_INK_GGUF_COMPACT"); if (ce && ce[0] == '1') return 0; }
     const int64_t n_src = std::min<int64_t>(vocab_padded, vocab_unpadded);

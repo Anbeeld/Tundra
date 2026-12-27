@@ -21,7 +21,7 @@ def test_card_command(name):
 
 def test_environment_precedence():
     assert compat.check(
-        FIX / "cache.json", {"STRATA_MOE_SH9": "1", "SHUNTMOD_MOE_SH9": "0"}
+        FIX / "cache.json", {"STRATA_MOE_SH9": "1", "TUNDRA_MOE_SH9": "0"}
     ) == (6, 2)
 
 

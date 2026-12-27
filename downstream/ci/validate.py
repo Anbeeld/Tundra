@@ -46,7 +46,7 @@ def artwork(text, name):
     require(root.tag == ns + "svg" and root.get("viewBox") == f"0 0 {w} {h}", "viewBox")
     require((root.get("width"), root.get("height")) == (str(w), str(h)), "dimensions")
     require(
-        root.findtext(ns + "title", "").startswith("shuntmod"),
+        root.findtext(ns + "title", "").startswith("Tundra"),
         "missing accessible title",
     )
     allowed = {
@@ -82,41 +82,19 @@ def artwork(text, name):
             for k in ("fill", "stroke")
             if k in node.attrib and node.attrib[k] != "none"
         )
-    require(
-        text.count('aria-label="R005"') == (0 if name == "mark-16" else 2),
-        "resistor labels",
-    )
+    mark = root.find(f".//{ns}g[@aria-label='T']")
+    require(mark is not None and len(mark) == 2, "missing T mark")
+    if name.startswith("wordmark-") or name == "social-preview":
+        theme = WORDMARKS["light" if name.endswith("-light") else "dark"]
+        logo = root.find(f".//{ns}g[@aria-label='Tundra']")
+        require(logo is not None and len(logo.findall(ns + "path")) == 6, "wordmark letters")
+        require(logo.get("stroke") == theme["ink"], "wordmark ink")
+        require([p.get("fill") for p in mark] == [theme["accent"], theme["ink"]], "mark colors")
     if name.startswith("wordmark-"):
-        theme = WORDMARKS[name.removeprefix("wordmark-")]
-        require(theme["file"] == f"assets/shuntmod-{name}.svg", "wordmark path")
-        require(root.find(ns + "rect") is None, "wordmark background")
-        boxes = list(root.iter(ns + "rect"))
-        pads = theme["contacts"]
-        require(
-            colors == {pads, theme["ink"], theme["lower"], "#0B0C0F", "#FF4A1C"},
-            "wordmark palette",
-        )
-        require(
-            [r.get("fill") for r in boxes]
-            == [pads, pads, "#FF4A1C", pads, pads, theme["lower"]],
-            "shunt colors",
-        )
-        if name == "wordmark-light":
-            require(boxes[-1].get("stroke") == pads, "lower outline")
-        logo = root.find(f".//{ns}g[@aria-label='shuntmod']")
-        require(logo is not None and logo.get("stroke") == theme["ink"], "wordmark ink")
-        labels = root.findall(f".//{ns}path[@aria-label='R005']")
-        require(
-            len(labels) == 2 and all(p.get("fill") == "#0B0C0F" for p in labels),
-            "label ink",
-        )
-        # Check letters against the page and each R005 against its own resistor.
-        ratios = [
-            contrast(theme["surface"], theme["ink"]),
-            contrast(theme["surface"], pads),
-            contrast("#0B0C0F", "#FF4A1C"),
-            contrast("#0B0C0F", theme["lower"]),
-        ]
+        require(theme["file"] == f"assets/tundra-{name}.svg", "wordmark path")
+        require(root.find(f".//{ns}rect") is None, "wordmark background")
+        require(colors == {theme["ink"], theme["accent"]}, "wordmark palette")
+        ratios = [contrast(theme["surface"], theme[k]) for k in ("ink", "accent")]
         require(min(ratios) >= 4.5, "wordmark contrast")
         print(name, *(f"{ratio:.2f}:1" for ratio in ratios))
         return
@@ -135,10 +113,9 @@ def artwork(text, name):
     if name == "social-preview":
         lines = (
             "Ampere-first LLM inference engine.",
-            "A software shunt mod, no soldering.",
         )
         require(
-            root.findtext(ns + "title") == "shuntmod. " + " ".join(lines),
+            root.findtext(ns + "title") == "Tundra. " + " ".join(lines),
             "preview title",
         )
         labels = [path.get("aria-label") for path in root.findall(ns + "path")]
@@ -187,7 +164,7 @@ def workflow(text, release):
                 "ampere-first",
                 "modular_check.py",
                 "validate_profiles.py",
-                "shuntmod_modular",
+                "tundra_modular",
                 "pytest -q tools/ampere_gate",
                 "downstream/gate/check_licenses.py",
                 "downstream/profiles/validate.py",
@@ -206,9 +183,9 @@ def workflow(text, release):
 
 def main():
     for key in DIMS:
-        artwork((ASSETS / f"shuntmod-{key}.svg").read_text(), key)
+        artwork((ASSETS / f"tundra-{key}.svg").read_text(), key)
     for name in ("ci", "release"):
-        workflow((HERE / f"shuntmod-{name}.yml").read_text(), name == "release")
+        workflow((HERE / f"tundra-{name}.yml").read_text(), name == "release")
         print(name, "OK")
 
 

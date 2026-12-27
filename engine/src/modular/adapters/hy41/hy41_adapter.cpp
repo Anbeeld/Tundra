@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: MIT
 #include "hy41_adapter.hpp"
-#include "shuntmod/core/adapter_registry.hpp"
+#include "tundra/core/adapter_registry.hpp"
 #include "strata/hy41/session_plan.hpp"
 #include <filesystem>
 #ifdef HY41_NATIVE_SESSION
-#include "shuntmod/core/capabilities.hpp"
-#include "shuntmod/parallel/parallel_engine.hpp"
-#include "shuntmod/plugins/hook_chain.hpp"
+#include "tundra/core/capabilities.hpp"
+#include "tundra/parallel/parallel_engine.hpp"
+#include "tundra/plugins/hook_chain.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/hy41/session_channel.hpp"
 #include <atomic>
 #include <thread>
 #ifdef HY41_GPU_PLUGINS
-#include "shuntmod/experts/tiered_expert_store.hpp"
-#include "shuntmod/gpu_plugins/control_bank_gpu.hpp"
+#include "tundra/experts/tiered_expert_store.hpp"
+#include "tundra/gpu_plugins/control_bank_gpu.hpp"
 #endif
 #endif
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 namespace native = strata::hy41_flash;
 namespace fs = std::filesystem;
 
@@ -223,7 +223,7 @@ std::unique_ptr<core::IModelSession> Hy41Adapter::create_session(const core::Run
     throw std::runtime_error("Hy4.1 requires the native CUDA direct engine");
 #endif
 }
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters
 
-SHUNTMOD_REGISTER_ADAPTER(hy41, shuntmod::adapters::Hy41Adapter)
-SHUNTMOD_ADAPTER_ANCHOR(hy41)
+TUNDRA_REGISTER_ADAPTER(hy41, tundra::adapters::Hy41Adapter)
+TUNDRA_ADAPTER_ANCHOR(hy41)

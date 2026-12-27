@@ -10,7 +10,7 @@ board limits, not measured energy consumption.
 ## Single RTX 3090 results at 300 W
 
 Compare rows within a model. Qwen4 has matched stock Strata v0.2.43 runs.
-Glimmer and Nano compare two modes of shuntmod. The recorded SHA-256 prefixes
+Glimmer and Nano compare two modes of Tundra. The recorded SHA-256 prefixes
 identify the binaries used for these runs. They are `e9c5a5be71fe` for Qwen4,
 `60c58574e7a6` for Glimmer SM86 and `586780ea8915` for Nano SM86.
 
@@ -20,18 +20,18 @@ GSQ-RCO IQ3_XXS target, optional DFlash-2 Q4_0 draft. Medians of four
 repeats. The prose and code requests each used 36 input and 256 output
 tokens. The 2,048-token prefill test generated two tokens. PP and TG use
 the engine's reported times. Base ran in separate sessions. The DFlash-2
-pair ran stock first, then shuntmod.
+pair ran stock first, then Tundra.
 
 | Mode | Build | PP2048 | TG prose | TG code | IDs vs stock in same mode |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Base | Strata v0.2.43 | 3589.94 | 181.05 | 189.55 | Reference |
-| Base | shuntmod | 3713.17 | 187.54 | 189.04 | 2056/2056 |
+| Base | Tundra | 3713.17 | 187.54 | 189.04 | 2056/2056 |
 | DFlash-2 | Strata v0.2.43 | 3369.67 | 234.60 | 345.60 | Reference |
-| DFlash-2 | shuntmod | 3098.40 | 239.67 | 358.82 | 2056/2056 |
+| DFlash-2 | Tundra | 3098.40 | 239.67 | 358.82 | 2056/2056 |
 
 DFlash-2 improved both decode rates over stock and lost 8.05% on PP2048.
 Base code decode was slightly slower than stock. With DFlash-2, KL from
-stock to shuntmod averaged 0.00001292 over the first-token distributions
+stock to Tundra averaged 0.00001292 over the first-token distributions
 of three prompts (maximum 0.00003875). No Base KL was measured.
 
 - **Mode differences.** Within each build, Base and DFlash-2 agreed on
@@ -41,7 +41,7 @@ of three prompts (maximum 0.00003875). No Base KL was measured.
   KL 0.45094. Relinking stock with CUDA 12.8 gave **KL = 0** and
   byte-identical logits across all nine arrays in that comparison.
 - **IQ4_XS.** The `mmvq_il_parity` test reports the same 133 failures
-  on stock v0.2.43 and shuntmod. This remains a known limitation.
+  on stock v0.2.43 and Tundra. This remains a known limitation.
 
 ### Muse Glimmer 1.5 30B
 

@@ -20,9 +20,9 @@ def test_launch(tmp_path, cards):
         file.parent.mkdir(exist_ok=True, parents=True)
         file.touch()
     (tmp_path / "direction.bin").touch()
-    env = dict(os.environ, SHUNTMOD=str(tmp_path), CUDA_VISIBLE_DEVICES=",".join(str(i) for i in range(cards)))
+    env = dict(os.environ, TUNDRA=str(tmp_path), CUDA_VISIBLE_DEVICES=",".join(str(i) for i in range(cards)))
     env.pop("ENGINE", None)
-    for binary in ("strata", "shuntmod"):
+    for binary in ("strata", "tundra"):
         exe = tmp_path / (binary + ".exe" if os.name == "nt" else binary)
         exe.touch(mode=0o755)
         launcher, = (ROOT / "configs").glob(f"hy41-{cards}gpu-*.sh")
@@ -34,7 +34,7 @@ def test_launch(tmp_path, cards):
         assert cfg["args"][-6:] == ["--cvec", str(tmp_path / "direction.bin"), "--cvec-scale", "0.85",
                                     "--cvec-layers", "2:40"]
         assert "--vision-shard" in cfg["args"] and cfg["args"][cfg["args"].index("--draft-max")+1] == "7"
-        assert cfg["env"]["SHUNTMOD_HY4_FLASH_DFLY_GRAPH"] == "1"
+        assert cfg["env"]["TUNDRA_HY4_FLASH_DFLY_GRAPH"] == "1"
 
 
 @pytest.fixture(scope="module")

@@ -23,7 +23,7 @@ a saved profile deliberately overrides it or an argument is redacted.
 Review that difference before migrating. The test suite separately checks
 the model card's environment settings and an OS child with no weights.
 
-Keep `STRATA_*` settings or switch to `SHUNTMOD_*`. A process setting
+Keep `STRATA_*` settings or switch to `TUNDRA_*`. A process setting
 overrides the config. Within either source the new spelling wins, including
 `0`. The configured native executable keeps its old name. Update its path
 if you moved the build. A passing plan does not check the native option

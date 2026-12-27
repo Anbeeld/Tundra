@@ -1,4 +1,4 @@
-# shuntmod third-party materials
+# Tundra third-party materials
 
 Copyright (c) 2026 Niko1221 and the Strata contributors
 Copyright (c) 2026 Alexey Fateev (alesha-pro)

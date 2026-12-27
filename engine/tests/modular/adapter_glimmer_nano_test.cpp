@@ -3,8 +3,8 @@
 #include "nano_adapter.hpp"
 #include "session.hpp"
 #ifdef SM_GN_CORE
-#include "shuntmod/core/adapter_registry.hpp"
-#include "shuntmod/core/cli_parser.hpp"
+#include "tundra/core/adapter_registry.hpp"
+#include "tundra/core/cli_parser.hpp"
 #endif
 #include <chrono>
 #include <fstream>
@@ -13,8 +13,8 @@
 #include <stdexcept>
 #include <string>
 
-using namespace shuntmod;
-using namespace shuntmod::adapters;
+using namespace tundra;
+using namespace tundra::adapters;
 
 namespace {
 void check(bool ok, const char* message) {

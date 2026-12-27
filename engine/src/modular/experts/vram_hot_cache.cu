@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
-#define SHUNTMOD_EXPERT_KERNELS
-#include "shuntmod/experts/vram_hot_cache.cuh"
-#include "shuntmod/experts/device_guard.hpp"
+#define TUNDRA_EXPERT_KERNELS
+#include "tundra/experts/vram_hot_cache.cuh"
+#include "tundra/experts/device_guard.hpp"
 #include <cuda_runtime.h>
 #include <climits>
 #include <mutex>
 #include <stdexcept>
 
-namespace shuntmod::experts {
+namespace tundra::experts {
 namespace detail {
 void check(cudaError_t status) {
     if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
@@ -285,4 +285,4 @@ int VramHotCache::slot(int key) const {
     p_->valid();
     return p_->index.at(key);
 }
-} // namespace shuntmod::experts
+} // namespace tundra::experts

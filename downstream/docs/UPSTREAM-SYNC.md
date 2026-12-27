@@ -1,6 +1,6 @@
 # Strata releases and the standalone tree
 
-shuntmod v2 is a standalone tree. It started from Strata 0.2.43 and no
+Tundra v2 is a standalone tree. It started from Strata 0.2.43 and no
 longer follows Strata release by release. Nothing merges or rebases this
 tree onto Strata. There is no limit on how far `engine/` or `terminal/`
 may differ from it, and no build fails because they differ.
@@ -42,7 +42,7 @@ remote, pass `--offline`.
 3. Run `downstream/sync/sync.sh check`. It runs the structural check, the
    workflow inventory, the license check, the profile validation and the
    Ampere tests. Add `--build` for a Release SpillGate build. Set
-   `SHUNTMOD_SYNC_BUILD` to an absolute directory to put that build on
+   `TUNDRA_SYNC_BUILD` to an absolute directory to put that build on
    another disk.
 4. Open a pull request. Name the Strata release and commit the idea came
    from, and give the test results.
@@ -57,7 +57,7 @@ python3 downstream/sync/modular_check.py
 
 | Check | Fails when |
 | --- | --- |
-| `decommissioned` | a retired file is back, a CI step compares the tree with Strata again, the sync script merges, rebases or pulls, or an installed shuntmod workflow differs from its template in `downstream/ci/` |
+| `decommissioned` | a retired file is back, a CI step compares the tree with Strata again, the sync script merges, rebases or pulls, or an installed Tundra workflow differs from its template in `downstream/ci/` |
 | `cleanroom` | a file of the modular tree names ggml, llama.cpp or MMQ code. Three names are allowed: the GGUF keys `tokenizer.ggml.*`, the old file magic `"GGML"` in quotes, and the `GGML_COMMON_DECL_*` and `GGML_COMMON_IMPL_*` switches of `strata/quant/strata-quant-common.h` |
 | `layering` | a modular file breaks the subsystem graph |
 | `paths` | a tracked file holds an absolute path of one build machine or one home directory |
@@ -69,8 +69,8 @@ check existed. They are listed in the script, and the list can only shrink.
 ## Subsystem graph
 
 The modular code lives in `engine/src/modular/<subsystem>/` with public
-headers in `engine/include/shuntmod/<subsystem>/`. The build graph is
-`engine/cmake/ModularShuntmod.cmake`.
+headers in `engine/include/tundra/<subsystem>/`. The build graph is
+`engine/cmake/ModularTundra.cmake`.
 
 | Subsystem | May include the headers of |
 | --- | --- |
@@ -91,7 +91,7 @@ adapter family is added to the build graph and to the check first.
 Keep Actions off while creating the independent repository. Check the
 workflow inventory with `python3 downstream/sync/disable_upstream_workflows.py --dry-run`.
 It makes no network request. After the workflows exist, a maintainer with
-the appropriate access can use `--apply` against `alesha-pro/shuntmod`, then
+the appropriate access can use `--apply` against `alesha-pro/Tundra`, then
 `--check` with read access. Review the five names before enabling Actions.
 A missing, renamed or unrecognized workflow fails the check. Never grant
 untrusted pull requests access to your own build hosts.

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
-#include "shuntmod/gpu_plugins/specdec_engine.hpp"
-#include "shuntmod/gpu_plugins/expert_predictor_gpu.hpp"
-#include "shuntmod/plugins/core_bridge.hpp"
-#include "shuntmod/gpu_plugins/tree_ancestry_sm86.cuh"
+#include "tundra/gpu_plugins/specdec_engine.hpp"
+#include "tundra/gpu_plugins/expert_predictor_gpu.hpp"
+#include "tundra/plugins/core_bridge.hpp"
+#include "tundra/gpu_plugins/tree_ancestry_sm86.cuh"
 #include <math_constants.h>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
-namespace shuntmod::gpu_plugins {
+namespace tundra::gpu_plugins {
 namespace {
 constexpr int threads = 256;
 
@@ -419,4 +419,4 @@ bool register_gpu_plugins(plugins::PluginRegistry& registry, std::string* error)
         if (!registry.add(PluginKind::SpecDrafter, id, factory, error)) return false;
     return true;
 }
-} // namespace shuntmod::gpu_plugins
+} // namespace tundra::gpu_plugins

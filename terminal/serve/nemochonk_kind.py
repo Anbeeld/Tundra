@@ -69,7 +69,7 @@ NO_IMAGES_REPLY = ("this NemoChonk-Nano-95B-A7B engine does not read pictures ov
 
 def _base(exe) -> str:
     """The program's file name, whichever separator the config was written with (a Windows path read on Linux, or the other way round)."""
-    return str(exe or "").replace("\\", "/").rsplit("/", 1)[-1].lower().replace("shuntmod-", "strata-", 1)
+    return str(exe or "").replace("\\", "/").rsplit("/", 1)[-1].lower().replace("tundra-", "strata-", 1)
 
 
 def is_nemochonk(cfg: dict | None) -> bool:

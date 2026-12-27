@@ -7,7 +7,7 @@
 #include <string>
 #include <string_view>
 
-namespace shuntmod::core::detail {
+namespace tundra::core::detail {
 
 inline char lower_ascii(char c) noexcept { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
@@ -95,4 +95,4 @@ inline std::string format_float(float value) {
     return os.str();
 }
 
-} // namespace shuntmod::core::detail
+} // namespace tundra::core::detail

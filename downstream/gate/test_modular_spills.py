@@ -97,7 +97,7 @@ class ModularSpills(unittest.TestCase):
     def test_command_line_reports_and_exits(self):
         commands = {
             ("ampere-products",): f"python3 capture.py nvcc -c {self.legacy} -o old.o\n",
-            ("shuntmod_core",): "c++ -c core.cpp -o core.o\n",
+            ("tundra_core",): "c++ -c core.cpp -o core.o\n",
         }
         old = os.getcwd()
         os.chdir(self.engine.parent)
@@ -105,7 +105,7 @@ class ModularSpills(unittest.TestCase):
             with patch.object(ms.subprocess, "check_output",
                               side_effect=lambda cmd, text: commands[tuple(cmd[3:])]):
                 code = ms.main(["--cuobjdump", "cuobjdump", "--arch", "86-real",
-                                "--source", str(self.engine), "shuntmod_core"])
+                                "--source", str(self.engine), "tundra_core"])
             report = json.loads(Path("modular-spills.json").read_text())
         finally:
             os.chdir(old)

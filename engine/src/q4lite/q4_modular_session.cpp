@@ -2,7 +2,7 @@
 // Bind the existing persistent engine, rather than building a second decode
 // loop. Its GEN stream already owns the prompt checkpoints and draft journal.
 #include "../modular/adapters/qwen4/qwen4_adapter.hpp"
-#ifdef SHUNTMOD_QWEN4_HOOKS
+#ifdef TUNDRA_QWEN4_HOOKS
 #include "../modular/adapters/qwen4/qwen4_runtime.hpp"
 #endif
 
@@ -19,7 +19,7 @@
 #include <unistd.h>
 #endif
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 namespace {
 #if defined(__linux__)
 class NativeSession final : public core::IModelSession {
@@ -84,7 +84,7 @@ public:
     void start(std::string exe, std::vector<std::string> args) {
         if (exe.empty()) {
             auto dir = std::filesystem::read_symlink("/proc/self/exe").parent_path();
-            exe = (dir / (std::filesystem::exists(dir / "shuntmod") ? "shuntmod" : "strata")).string();
+            exe = (dir / (std::filesystem::exists(dir / "tundra") ? "tundra" : "strata")).string();
         }
         std::vector<char*> argv{exe.data()};
         for (auto& a : args) argv.push_back(a.data());
@@ -160,18 +160,18 @@ std::unique_ptr<core::IModelSession> Qwen4Adapter::create_session(const core::Ru
     auto p = qwen4_plan(*ctx.config);
     if (open_) {
         auto live = ctx;
-#ifdef SHUNTMOD_QWEN4_GPU_PLUGINS
+#ifdef TUNDRA_QWEN4_GPU_PLUGINS
         if ((!ctx.hooks || ctx.hooks->empty()) &&
             (!p.config.control_vectors.empty() || !p.config.expert_predictor_path.empty())) {
             p.owned_hooks = std::make_shared<Qwen4SessionHooks>(p, ctx.expert_store);
             live.hooks = p.owned_hooks.get();
         }
 #endif
-#ifdef SHUNTMOD_QWEN4_HOOKS
+#ifdef TUNDRA_QWEN4_HOOKS
         p.layer_hooks = qwen4_layer_hooks(live.hooks);
         p.drafter = qwen4_drafter(p, live.hooks);
 #endif
-#ifdef SHUNTMOD_QWEN4_GPU_RUNTIME
+#ifdef TUNDRA_QWEN4_GPU_RUNTIME
         if (ctx.parallel) {
             for (int rank = 0; rank < ctx.parallel->topology().size(); ++rank)
                 p.ranks.push_back(std::make_shared<Qwen4GpuRank>(*ctx.parallel, ctx.expert_store, p, rank));
@@ -195,4 +195,4 @@ std::unique_ptr<core::IModelSession> Qwen4Adapter::create_session(const core::Ru
     throw std::runtime_error("Qwen4: supply an in-process opener on this platform");
 #endif
 }
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters

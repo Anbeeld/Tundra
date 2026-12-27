@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: MIT
 #include "inkling_adapter.hpp"
 #include "native_session.hpp"
-#include "shuntmod/core/adapter_registry.hpp"
-#include "shuntmod/plugins/hook_chain.hpp"
+#include "tundra/core/adapter_registry.hpp"
+#include "tundra/plugins/hook_chain.hpp"
 
-#ifdef SHUNTMOD_INKLING_CUDA
+#ifdef TUNDRA_INKLING_CUDA
 #include "ink_backend.h"
 #include "cuda/ink_dflash2_path.cuh"
-#ifdef SHUNTMOD_MODEL_EXPERTS
-#include "shuntmod/experts/expert_profile.hpp"
+#ifdef TUNDRA_MODEL_EXPERTS
+#include "tundra/experts/expert_profile.hpp"
 #endif
 #include <array>
 #include <mutex>
 #endif
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 using namespace core;
 
 ModelCapabilities InklingAdapter::capabilities() const noexcept {
@@ -30,7 +30,7 @@ bool InklingAdapter::probe_gguf(std::string_view arch, std::string_view) const {
     return arch == "inkling2" || arch == "inkling2_loop";
 }
 
-#ifdef SHUNTMOD_INKLING_CUDA
+#ifdef TUNDRA_INKLING_CUDA
 bool InklingAdapter::native_bank(const ExecutionConfig& c) {
     if (c.control_vectors.size() != 1) return false;
     const auto& v = c.control_vectors.front();
@@ -107,12 +107,12 @@ public:
         std::string err;
         if (!model_.open(cfg.model_path, err, false, opts.dspark_path)) throw std::runtime_error(err);
         if (!cfg.expert_profile_path.empty()) {
-#ifdef SHUNTMOD_MODEL_EXPERTS
+#ifdef TUNDRA_MODEL_EXPERTS
             if (model_.is_native_strata()) throw std::invalid_argument("native packs have an embedded load order");
             const experts::ExpertProfile prior(model_.m.c.n_phys, model_.m.c.n_experts, cfg.expert_profile_path);
             model_.vram_load_order.assign(prior.ranked().begin(), prior.ranked().end());
 #else
-            throw std::invalid_argument("expert profiles require shuntmod_experts");
+            throw std::invalid_argument("expert profiles require tundra_experts");
 #endif
         }
         if (cfg.vram_hot_slots && cfg.vram_hot_slots < model_.vram_load_order.size()) {
@@ -199,14 +199,14 @@ public:
 
 std::unique_ptr<IModelSession> InklingAdapter::create_session(const RuntimeContext& ctx) {
     auto c = detail::prepare(ctx, capabilities());
-#ifdef SHUNTMOD_INKLING_CUDA
+#ifdef TUNDRA_INKLING_CUDA
     const bool bank = !(ctx.hooks && ctx.hooks->has_control_vector()) && native_bank(c);
     return std::make_unique<InklingSession>(ctx, std::move(c), capabilities(), bank);
 #else
     throw std::runtime_error("build the Inkling CUDA backend to open this session");
 #endif
 }
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters
 
-SHUNTMOD_REGISTER_ADAPTER(inkling, shuntmod::adapters::InklingAdapter)
-SHUNTMOD_ADAPTER_ANCHOR(inkling)
+TUNDRA_REGISTER_ADAPTER(inkling, tundra::adapters::InklingAdapter)
+TUNDRA_ADAPTER_ANCHOR(inkling)

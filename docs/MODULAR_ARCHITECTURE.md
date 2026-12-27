@@ -1,4 +1,4 @@
-# The modular engine (shuntmod v2)
+# The modular engine (Tundra v2)
 
 Before v2 every model family had its own runner. Each runner carried its own
 multi-GPU code, its own expert cache, its own drafter loop and its own flags.
@@ -9,17 +9,17 @@ on top of three subsystems:
 
 | Subsystem | Namespace | Flags it owns | Code |
 | --- | --- | --- | --- |
-| `ParallelismEngine` | `shuntmod::parallel` | `--parallel tp\|ep\|hybrid`, `--tp`, `--ep` | `engine/src/modular/parallel` |
-| `TieredExpertStore` | `shuntmod::experts` | `--offload vram\|ram\|nvme` | `engine/src/modular/experts` |
-| Plugin & Hook API | `shuntmod::plugins` | `--expert-predictor`, `--cvec`, `--specdec`, `--router-plugin`, `--looped-adapter` | `engine/src/modular/plugins` |
+| `ParallelismEngine` | `tundra::parallel` | `--parallel tp\|ep\|hybrid`, `--tp`, `--ep` | `engine/src/modular/parallel` |
+| `TieredExpertStore` | `tundra::experts` | `--offload vram\|ram\|nvme` | `engine/src/modular/experts` |
+| Plugin & Hook API | `tundra::plugins` | `--expert-predictor`, `--cvec`, `--specdec`, `--router-plugin`, `--looped-adapter` | `engine/src/modular/plugins` |
 
 The flags mean the same for every model. The public headers are in
-`engine/include/shuntmod/<subsystem>/`.
+`engine/include/tundra/<subsystem>/`.
 
 ## How a request reaches a model
 
 ```
-command line, SHUNTMOD_* environment
+command line, TUNDRA_* environment
         |
         v
 core::ExecutionConfig            one struct for every family
@@ -46,7 +46,7 @@ that supports them. `ModelCapabilities` says what a family supports, and
 `--no-vision`, `--no-prompt-cache`, `--no-tools` and `--no-thinking` switch one off.
 
 `--max-context N` asks for a context of N tokens. `--context N` and
-`SHUNTMOD_MAX_CONTEXT` mean the same. The parser stores the number in
+`TUNDRA_MAX_CONTEXT` mean the same. The parser stores the number in
 `ExecutionConfig::max_context`, where 0 is the model's own default, and
 `serve` writes it into the engine's arguments under the flag that engine reads.
 
@@ -67,7 +67,7 @@ An adapter does not talk to the cards directly. It asks the engine for its
 and `relay_prefill` on rank groups. `prepare_head` builds a vocabulary head
 that is split across the group, and `prepare_experts` builds the expert
 dispatcher for expert parallel runs. The header is
-`engine/include/shuntmod/parallel/parallel_engine.hpp`.
+`engine/include/tundra/parallel/parallel_engine.hpp`.
 
 ## TieredExpertStore
 
@@ -84,7 +84,7 @@ The adapter hands the store one source per expert and then asks for results:
 `project` and `swiglu` compute the routed experts wherever they are, and
 `prefetch_async` moves named experts toward VRAM ahead of use. An expert
 profile given with `--expert-profile` is opened read-only and never written
-back. The header is `engine/include/shuntmod/experts/tiered_expert_store.hpp`.
+back. The header is `engine/include/tundra/experts/tiered_expert_store.hpp`.
 
 ## Plugin & Hook API
 
@@ -138,7 +138,7 @@ once. A plugin that is called from more than one thread guards its own state.
 `ControlBank` holds every `--cvec` file with its scale and layer range.
 Additive vectors are folded into one row per layer, `sum(scale_i * v_i)`,
 so a backend applies one add per layer however many files were given.
-Ablation vectors (`shuntmod.cvec.mode = ablate`) are kept as a list of
+Ablation vectors (`tundra.cvec.mode = ablate`) are kept as a list of
 directions per layer. `set_scale` changes one vector's strength at run time,
 and `epoch()` tells a backend when to upload the result again.
 
@@ -170,19 +170,19 @@ A module states what it is and what it expects with these keys:
 | Key | Type | Meaning |
 | --- | --- | --- |
 | `general.architecture` | string | Architecture of the module's own network. |
-| `shuntmod.module_kind` | string | `expert_predictor`, `control_vector`, `looped_adapter`, `spec_drafter` or `router`. |
-| `shuntmod.module_impl` | string | The backend that runs it. Defaults: `expertnet`, `controlbank`, the drafter kind, `looped`. |
-| `shuntmod.module_version` | integer | Format version of the module. |
-| `shuntmod.base.architecture` | string | `general.architecture` of the base model. |
-| `shuntmod.base.layer_count` | integer | Layers of the base model. |
-| `shuntmod.base.hidden_dim` | integer | Width of the residual stream. |
-| `shuntmod.base.expert_count` | integer | Experts per MoE layer. |
-| `shuntmod.base.expert_used_count` | integer | Experts routed per token. |
-| `shuntmod.base.vocab_size` | integer | Vocabulary size, for drafters. |
-| `shuntmod.predictor.lookahead`, `shuntmod.predictor.top_k` | integer | How far ahead a predictor looks and how many experts it names. |
-| `shuntmod.cvec.mode` | string | `add` (default) or `ablate`. |
-| `shuntmod.loop.core_begin`, `shuntmod.loop.core_end`, `shuntmod.loop.max_passes` | integer | The block range a looped adapter repeats and its trained pass limit. |
-| `shuntmod.drafter.kind`, `shuntmod.drafter.max_nodes`, `shuntmod.drafter.max_depth` | string, integer | Drafter family and the size of one draft round. |
+| `tundra.module_kind` | string | `expert_predictor`, `control_vector`, `looped_adapter`, `spec_drafter` or `router`. |
+| `tundra.module_impl` | string | The backend that runs it. Defaults: `expertnet`, `controlbank`, the drafter kind, `looped`. |
+| `tundra.module_version` | integer | Format version of the module. |
+| `tundra.base.architecture` | string | `general.architecture` of the base model. |
+| `tundra.base.layer_count` | integer | Layers of the base model. |
+| `tundra.base.hidden_dim` | integer | Width of the residual stream. |
+| `tundra.base.expert_count` | integer | Experts per MoE layer. |
+| `tundra.base.expert_used_count` | integer | Experts routed per token. |
+| `tundra.base.vocab_size` | integer | Vocabulary size, for drafters. |
+| `tundra.predictor.lookahead`, `tundra.predictor.top_k` | integer | How far ahead a predictor looks and how many experts it names. |
+| `tundra.cvec.mode` | string | `add` (default) or `ablate`. |
+| `tundra.loop.core_begin`, `tundra.loop.core_end`, `tundra.loop.max_passes` | integer | The block range a looped adapter repeats and its trained pass limit. |
+| `tundra.drafter.kind`, `tundra.drafter.max_nodes`, `tundra.drafter.max_depth` | string, integer | Drafter family and the size of one draft round. |
 
 Two kinds of file need no tags. A control vector with
 `general.architecture = controlvector` and `direction.<layer>` F32 tensors is
@@ -192,10 +192,10 @@ when its vocabulary matches the base model.
 ### From flags to an attached chain
 
 ```cpp
-#include "shuntmod/plugins/core_bridge.hpp"
-#include "shuntmod/plugins/hook_chain.hpp"
+#include "tundra/plugins/core_bridge.hpp"
+#include "tundra/plugins/hook_chain.hpp"
 
-namespace sp = shuntmod::plugins;
+namespace sp = tundra::plugins;
 
 sp::PluginHost host;                       // uses PluginRegistry::global()
 sp::ModuleRequests requests = sp::requests_from(config, capabilities.native_specdec);
@@ -253,7 +253,7 @@ What is left is the model itself.
 3. **Write the layer loop.** Call the model's own attention and FFN kernels,
    and put the hook sites where the table below says. About 200 lines.
 4. **Register.** One line at file scope:
-   `SHUNTMOD_REGISTER_ADAPTER(MyAdapter)` from `shuntmod/core/adapter_registry.hpp`.
+   `TUNDRA_REGISTER_ADAPTER(MyAdapter)` from `tundra/core/adapter_registry.hpp`.
 5. **Test.** Add `engine/tests/modular/adapter_<family>_test.cpp`. The build
    picks it up by name.
 
@@ -274,7 +274,7 @@ public:
         return std::make_unique<MySession>(ctx);
     }
 };
-SHUNTMOD_REGISTER_ADAPTER(MyAdapter)
+TUNDRA_REGISTER_ADAPTER(MyAdapter)
 ```
 
 ### Where the hook sites go
@@ -320,7 +320,7 @@ rewound, so plugins drop their per-sequence state.
 
 ## Build and test
 
-Inside the engine tree `engine/cmake/ModularShuntmod.cmake` adds every
+Inside the engine tree `engine/cmake/ModularTundra.cmake` adds every
 subsystem that is present. The plugin library also builds on its own, with
 no GPU toolkit:
 
@@ -330,7 +330,7 @@ cmake --build build/plugins
 ctest --test-dir build/plugins --output-on-failure
 ```
 
-This builds `shuntmod_plugins` and `plugin_registry_test` with warnings as
+This builds `tundra_plugins` and `plugin_registry_test` with warnings as
 errors. The test covers valid, truncated and malformed module files, the
 compatibility rules, several control vectors at once, the registry, the
 empty and the full hook chain, and draft trees.

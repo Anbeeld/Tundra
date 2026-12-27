@@ -28,7 +28,7 @@ inline bool dormant_dspark_allowed() {
 }
 
 struct BackendOpts {
-    shuntmod::adapters::LayerHooks* layer_hooks = nullptr;
+    tundra::adapters::LayerHooks* layer_hooks = nullptr;
     std::string control_bank;
     int max_ctx = 131072;    // 128K on every card (owner, 2026-12-02); the plan lowers it with a line when the card cannot hold it
     int parallel = 1;            // 1..64 concurrent slots

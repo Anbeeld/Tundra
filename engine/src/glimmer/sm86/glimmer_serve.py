@@ -303,11 +303,11 @@ def chat(runner, prompt):
 
 def default_runner():
     roots = (Path(__file__).parent, Path("build/glimmer/sm86"))
-    for name in ("shuntmod-glimmer-sm86", "strata-glimmer-sm86"):
+    for name in ("tundra-glimmer-sm86", "strata-glimmer-sm86"):
         for root in roots:
             if (root / name).is_file():
                 return root / name
-    return roots[1] / "shuntmod-glimmer-sm86"
+    return roots[1] / "tundra-glimmer-sm86"
 
 
 def main():

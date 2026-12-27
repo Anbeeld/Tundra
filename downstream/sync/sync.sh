@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shuntmod v2 is a standalone tree. Nothing here integrates Strata for you.
+# Tundra v2 is a standalone tree. Nothing here integrates Strata for you.
 #   sync.sh review vX.Y.Z [--offline] [-- path...]   import one upstream tag for reading, list what changed
 #   sync.sh check [--build]                          local gates for a change that was ported by hand
 set -euo pipefail
@@ -67,7 +67,7 @@ check)
     python3 configs/ampere-profiles/validate_profiles.py
     python3 -m pytest -q tools/ampere_gate
     if ((build)); then
-        out=${SHUNTMOD_SYNC_BUILD:-"$PWD/engine/build/ampere-first"}
+        out=${TUNDRA_SYNC_BUILD:-"$PWD/engine/build/ampere-first"}
         (cd engine && cmake --preset ampere-first -B "$out" -DAMPERE_FAST_DRIVER=OFF \
             -DSTRATA_NANO_SM86=ON -DSTRATA_GLIMMER_SM86=ON &&
             cmake --build "$out" --target SpillGate -j "${CMAKE_BUILD_PARALLEL_LEVEL:-10}")

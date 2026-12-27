@@ -2,9 +2,9 @@
 // parallel_engine_test ranks [bf16.gguf byte_offset q6_k.gguf byte_offset]
 // File mode reads only output.weight [120832,3072]. Both modes generate
 // 4096 independent input rows per format on device; no model runner needed.
-#include "shuntmod/core/execution_config.hpp"
-#include "shuntmod/parallel/ep_dispatch.cuh"
-#include "shuntmod/parallel/split_kv.hpp"
+#include "tundra/core/execution_config.hpp"
+#include "tundra/parallel/ep_dispatch.cuh"
+#include "tundra/parallel/split_kv.hpp"
 #include "strata/mgpu/placement.hpp"
 #include "../../src/comm/uniep.hpp"
 #include <algorithm>
@@ -17,9 +17,9 @@
 #include <vector>
 
 namespace {
-using namespace shuntmod::parallel;
-using shuntmod::core::ExecutionConfig;
-using shuntmod::core::ParallelMode;
+using namespace tundra::parallel;
+using tundra::core::ExecutionConfig;
+using tundra::core::ParallelMode;
 #define CK(x) strata::tp::check((x),#x)
 void require(bool ok, const char* reason) {
     if (!ok) throw std::runtime_error(reason);
@@ -377,7 +377,7 @@ __global__ void expert_rows(ExpertBatch b) {
 void execute(void*,const ExpertBatch& b,cudaStream_t s) {
     expert_rows<<<b.tokens*b.top_k,128,0,s>>>(b);
 }
-void cold(void* context,shuntmod::experts::TieredExpertStore*,const CpuBatch& b) noexcept {
+void cold(void* context,tundra::experts::TieredExpertStore*,const CpuBatch& b) noexcept {
     ++*static_cast<std::atomic<int>*>(context);
     for (int i=0; i<b.tokens*b.top_k; ++i) if (b.ids[i]>=0)
         for (int h=0; h<b.width; ++h) b.slots[i*b.width+h]=b.input[i/b.top_k*b.width+h]*3.f;

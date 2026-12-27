@@ -3,9 +3,9 @@
 #include <exception>
 #include <utility>
 
-#include "shuntmod/core/adapter_registry.hpp"
+#include "tundra/core/adapter_registry.hpp"
 
-namespace shuntmod::core {
+namespace tundra::core {
 
 AdapterRegistry& AdapterRegistry::instance() {
     static AdapterRegistry registry;    // built on first use, by one thread: safe during static initialisation
@@ -154,4 +154,4 @@ AdapterRegistrar::AdapterRegistrar(const char* family_text, AdapterRegistry::Fac
 
 } // namespace detail
 
-} // namespace shuntmod::core
+} // namespace tundra::core

@@ -45,7 +45,7 @@ def is_qwen4(cfg) -> bool:
         return False
     exe = str(cfg.get("exe") or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
     ref = cfg.get("exe")                                  # "component:strata-q4-lite" (the GGUF build) or "component:strata-q4-lite/strata-q4-lite" (a .strata build)
-    return cfg.get("arch") == ARCH or ref == REFERENCE or (isinstance(ref, str) and ref.startswith(REFERENCE + "/")) or exe.startswith(("shuntmod-q4-lite", "shuntmod-qwen4", "strata-q4-lite", "strata-qwen4"))
+    return cfg.get("arch") == ARCH or ref == REFERENCE or (isinstance(ref, str) and ref.startswith(REFERENCE + "/")) or exe.startswith(("tundra-q4-lite", "tundra-qwen4", "strata-q4-lite", "strata-qwen4"))
 
 
 def parse_info(text: str) -> dict:
@@ -309,7 +309,7 @@ def amd_main_cpu_reader(cfg: dict, announce: bool = False) -> dict:
         return cfg
     exe_str = str(vis.get("exe") or "")
     exe_stem = Path(exe_str).stem.lower() if exe_str else ""
-    if exe_stem.endswith(("shuntmod-vision-hip", "strata-vision-hip")):
+    if exe_stem.endswith(("tundra-vision-hip", "strata-vision-hip")):
         return cfg
     new = {k: v for k, v in vis.items() if k not in ("gpu", "cpu_exe", "elastic")}
     new["exe"] = qwen4_family.cpu_reader_of(vis.get("exe"))

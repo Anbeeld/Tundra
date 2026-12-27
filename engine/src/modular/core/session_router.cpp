@@ -6,10 +6,10 @@
 #include <string>
 #include <utility>
 
-#include "shuntmod/core/adapter_registry.hpp"
-#include "shuntmod/core/cli_parser.hpp"
+#include "tundra/core/adapter_registry.hpp"
+#include "tundra/core/cli_parser.hpp"
 
-namespace shuntmod::core {
+namespace tundra::core {
 
 namespace {
 
@@ -204,4 +204,4 @@ std::unique_ptr<IModelSession> open_session(const SessionRoute& route, RuntimeCo
     return route.adapter->create_session(context);
 }
 
-} // namespace shuntmod::core
+} // namespace tundra::core

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "shuntmod/plugins/gguf_module_manifest.hpp"
+#include "tundra/plugins/gguf_module_manifest.hpp"
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -20,7 +20,7 @@ public:
         namespace fs = std::filesystem;
         std::random_device rnd;
         const auto dir = fs::temp_directory_path() /
-            ("shuntmod-loop-" + std::to_string(rnd()) + "-" + std::to_string(rnd()));
+            ("tundra-loop-" + std::to_string(rnd()) + "-" + std::to_string(rnd()));
         if (!fs::create_directory(dir)) throw std::runtime_error("loop scratch directory already exists");
         dir_ = dir;
     }
@@ -32,8 +32,8 @@ public:
         std::filesystem::remove(dir_ / "loop.json", ec);
         std::filesystem::remove(dir_, ec);
     }
-    std::string unpack(const std::string& path, const shuntmod::plugins::ModuleManifest& m, int passes) {
-        using namespace shuntmod::plugins;
+    std::string unpack(const std::string& path, const tundra::plugins::ModuleManifest& m, int passes) {
+        using namespace tundra::plugins;
         namespace fs = std::filesystem;
         fs::permissions(dir_, fs::perms::owner_all, fs::perm_options::replace);
         std::ifstream in(path, std::ios::binary);

@@ -22,13 +22,13 @@ from strata_control import engine_component as ec
 from strata_control import feed
 
 PROGRAMS = (
-    "shuntmod",
-    "shuntmod-hy4",
-    "src/inkling2/shuntmod-inkling",
-    "shuntmod-glimmer",
-    "shuntmod-dsv41",
-    "nemochonk/shuntmod-nemochonk",
-    "bin/shuntmod-vision",
+    "tundra",
+    "tundra-hy4",
+    "src/inkling2/tundra-inkling",
+    "tundra-glimmer",
+    "tundra-dsv41",
+    "nemochonk/tundra-nemochonk",
+    "bin/tundra-vision",
 )
 WIN = os.name == "nt"
 PLATFORM = ("windows" if WIN else "linux") + "-x86_64"
@@ -41,9 +41,9 @@ def programs(build):
     if cache.is_file():
         flags = set(cache.read_text(encoding="utf-8").splitlines())
         if "STRATA_NANO_SM86:BOOL=ON" in flags:
-            paths.extend(build / "nemochonk" / (name + SUFFIX) for name in ("shuntmod-nemochonk-sm86", "shuntmod-nano-tp-probe"))
+            paths.extend(build / "nemochonk" / (name + SUFFIX) for name in ("tundra-nemochonk-sm86", "tundra-nano-tp-probe"))
         if not WIN and "STRATA_GLIMMER_SM86:BOOL=ON" in flags:
-            paths.extend(build / "glimmer/sm86" / name for name in ("shuntmod-glimmer-sm86", "shuntmod-glimmer-tp-probe"))
+            paths.extend(build / "glimmer/sm86" / name for name in ("tundra-glimmer-sm86", "tundra-glimmer-tp-probe"))
     return paths
 
 
@@ -135,13 +135,13 @@ def stage_guides(folder, revision):
     sync = "downstream/sync/sync.sh"
     readme = readme.replace(f"]({glimmer})", "](README.glimmer.md)")
     readme = readme.replace(f"]({sync})", f"]({src}/blob/{revision}/{sync})")
-    (folder / "README.shuntmod.md").write_text(readme, encoding="utf-8")
+    (folder / "README.tundra.md").write_text(readme, encoding="utf-8")
 
     docs = Path("downstream/docs")
     (folder / docs).mkdir(parents=True)
     for name in ("BUILDING.md", "BENCHMARKS.md", "HARDWARE.md", "UPSTREAM-SYNC.md"):
         text = (ROOT / docs / name).read_text(encoding="utf-8")
-        text = text.replace("](../../README.md", "](../../README.shuntmod.md")
+        text = text.replace("](../../README.md", "](../../README.tundra.md")
         text = text.replace(f"](../../{glimmer})", "](../../README.glimmer.md)")
         for profile in ("configs/ampere-profiles", "downstream/profiles"):
             local = os.path.relpath(profile, docs).replace(os.sep, "/")
@@ -149,7 +149,7 @@ def stage_guides(folder, revision):
         (folder / docs / name).write_text(text, encoding="utf-8")
 
     for theme in ("light", "dark"):
-        path = Path(f"downstream/brand/assets/shuntmod-wordmark-{theme}.svg")
+        path = Path(f"downstream/brand/assets/tundra-wordmark-{theme}.svg")
         (folder / path.parent).mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / path, folder / path)
     icons = Path("docs/media/models")
@@ -246,7 +246,7 @@ def stage(build, folder, version, archs):
         dest = folder / "licenses" / file
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / file, dest)
-    if (folder / "shuntmod-glimmer-sm86").is_file():
+    if (folder / "tundra-glimmer-sm86").is_file():
         for name in ("glimmer_protocol.py", "glimmer_serve.py", "glimmer_vision.py"):
             shutil.copy2(ROOT / "engine/src/glimmer/sm86" / name, folder)
     for sub in ("strata_control", "strata_cli", "serve", "data"):
@@ -271,10 +271,10 @@ def stage(build, folder, version, archs):
     shutil.copy2(ROOT / "brand/brand.json", folder / "terminal/strata_control")
     (folder / "bin").mkdir()
     if WIN:
-        launcher = folder / "bin/shuntmod.cmd"
+        launcher = folder / "bin/tundra.cmd"
         launcher.write_text('@python "%~dp0..\\terminal\\strata.py" %*\n')
     else:
-        launcher = folder / "bin/shuntmod"
+        launcher = folder / "bin/tundra"
         launcher.write_text(
             '#!/bin/sh\nexec python3 "$(dirname "$0")/../terminal/strata.py" "$@"\n'
         )
@@ -297,7 +297,7 @@ def stage(build, folder, version, archs):
         "backend": "cuda",
         "variant": "cuda12",
         "archs": archs,
-        "entrypoint": "shuntmod" + SUFFIX,
+        "entrypoint": "tundra" + SUFFIX,
         "files": files,
         "signature": None,
         "build_id": revision,
@@ -324,7 +324,7 @@ def package(build, out, version, archs, forbid=()):
         out.mkdir(parents=True)
         write_json(out / "manifest.template.json", manifest)
         entry = ft.pack_engine(
-            folder, out, "zip" if WIN else "tar.gz", prefix="shuntmod", url_prefix=""
+            folder, out, "zip" if WIN else "tar.gz", prefix="tundra", url_prefix=""
         )
         doc = {
             "schema_version": feed.SCHEMA_VERSION,

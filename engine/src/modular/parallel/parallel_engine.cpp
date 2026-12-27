@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-#include "shuntmod/parallel/tp_collectives.cuh"
-#include "shuntmod/parallel/ep_dispatch.cuh"
+#include "tundra/parallel/tp_collectives.cuh"
+#include "tundra/parallel/ep_dispatch.cuh"
 #include <climits>
 #include <algorithm>
 #include <stdexcept>
 #include <vector>
 
-namespace shuntmod::parallel {
+namespace tundra::parallel {
 using strata::tp::check;
 using strata::tp::Restore;
 using strata::tp::Worker;
@@ -234,4 +234,4 @@ std::unique_ptr<ShardedHead> ParallelismEngine::prepare_head(RankGroup group, co
 std::unique_ptr<ExpertDispatcher> ParallelismEngine::prepare_experts(RankGroup group, const ExpertConfig& cfg) {
     return std::unique_ptr<ExpertDispatcher>(new ExpertDispatcher(impl_->channels(group),cfg));
 }
-} // namespace shuntmod::parallel
+} // namespace tundra::parallel

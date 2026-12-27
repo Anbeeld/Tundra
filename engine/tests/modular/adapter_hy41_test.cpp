@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 #include "hy41_adapter.hpp"
-#include "shuntmod/core/adapter_registry.hpp"
+#include "tundra/core/adapter_registry.hpp"
 #include "strata/hy41/session_channel.hpp"
 #include "strata/hy41/session_plan.hpp"
 #include <cstdio>
 #include <thread>
 
 namespace {
-using namespace shuntmod::core;
+using namespace tundra::core;
 using namespace strata::hy41_flash;
 
 void check(bool ok, const char* what) {
@@ -126,7 +126,7 @@ void channel() {
 } // namespace
 
 int main(int argc, char** argv) try {
-    shuntmod::adapters::Hy41Adapter adapter;
+    tundra::adapters::Hy41Adapter adapter;
     auto caps = adapter.capabilities();
     check(caps.family_id == "hy41" && caps.supports_tp && caps.supports_ep && !caps.supports_hybrid_parallel &&
           caps.supports_vision && caps.supports_prompt_cache && caps.supports_tools && caps.supports_thinking &&

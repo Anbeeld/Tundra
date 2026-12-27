@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
-#include "shuntmod/experts/tiered_expert_store.hpp"
-#include "shuntmod/experts/device_guard.hpp"
-#include "shuntmod/core/execution_config.hpp"
+#include "tundra/experts/tiered_expert_store.hpp"
+#include "tundra/experts/device_guard.hpp"
+#include "tundra/core/execution_config.hpp"
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <cstring>
 #include <stdexcept>
 #include <unordered_map>
 
-namespace shuntmod::experts {
+namespace tundra::experts {
 using core::OffloadTier;
 using detail::check;
 namespace {
@@ -242,4 +242,4 @@ std::size_t TieredExpertStore::execute(int layer, const Route* routes, std::size
     }
     return misses.size();
 }
-} // namespace shuntmod::experts
+} // namespace tundra::experts

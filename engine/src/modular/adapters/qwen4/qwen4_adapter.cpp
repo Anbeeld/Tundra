@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "qwen4_adapter.hpp"
 #include "strata/artifact/gguf_reader.hpp"
-#ifdef SHUNTMOD_QWEN4_REGISTRY
-#include "shuntmod/core/adapter_registry.hpp"
-SHUNTMOD_REGISTER_ADAPTER(qwen4, shuntmod::adapters::Qwen4Adapter)
-SHUNTMOD_ADAPTER_ANCHOR(qwen4)
+#ifdef TUNDRA_QWEN4_REGISTRY
+#include "tundra/core/adapter_registry.hpp"
+TUNDRA_REGISTER_ADAPTER(qwen4, tundra::adapters::Qwen4Adapter)
+TUNDRA_ADAPTER_ANCHOR(qwen4)
 #endif
 
 #include <algorithm>
@@ -16,7 +16,7 @@ SHUNTMOD_ADAPTER_ANCHOR(qwen4)
 #include <sstream>
 #include <stdexcept>
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 namespace {
 namespace fs = std::filesystem;
 using Kind = core::SpecDecKind;
@@ -280,4 +280,4 @@ std::vector<std::string> qwen4_native_args(const Qwen4Plan& p, std::vector<std::
     return a;
 }
 
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters

@@ -1,10 +1,10 @@
 {
-  "app_name": "shuntmod",
-  "cli_prog": "shuntmod",
-  "env_prefix": "SHUNTMOD_",
-  "repo_slug": "alesha-pro/shuntmod",
+  "app_name": "Tundra",
+  "cli_prog": "tundra",
+  "env_prefix": "TUNDRA_",
+  "repo_slug": "alesha-pro/Tundra",
   "update_feed_url": "",
-  "api_owned_by": "shuntmod",
-  "tagline": "Ampere-first LLM inference engine. A software shunt mod, no soldering.",
+  "api_owned_by": "tundra",
+  "tagline": "Ampere-first LLM inference engine.",
   "palette": {"background": "#0B0C0F", "foreground": "#C9CED3", "accent": "#FF4A1C"}
 }

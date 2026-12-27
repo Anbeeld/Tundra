@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 #include "layer_hooks.hpp"
-#include "shuntmod/core/model_adapter.hpp"
+#include "tundra/core/model_adapter.hpp"
 #include <algorithm>
 #include <span>
 #include <stdexcept>
 
-namespace shuntmod::adapters::detail {
-using namespace shuntmod::core;
+namespace tundra::adapters::detail {
+using namespace tundra::core;
 
 ExecutionConfig prepare(const RuntimeContext&, ModelCapabilities);
 
@@ -111,4 +111,4 @@ public:
         if (keep) prefill(prefix.data(), keep);
     }
 };
-} // namespace shuntmod::adapters::detail
+} // namespace tundra::adapters::detail

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "shuntmod/plugins/plugin_api.hpp"
+#include "tundra/plugins/plugin_api.hpp"
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 class LoopedPlugin final : public plugins::ILoopedAdapterPlugin {
     struct Runtime;
     std::unique_ptr<Runtime> runtime_;
@@ -19,4 +19,4 @@ public:
     void on_reset(std::size_t) override;
 };
 bool register_looped_plugin(plugins::PluginRegistry& registry);
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters

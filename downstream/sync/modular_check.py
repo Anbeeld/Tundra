@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Structural check of the standalone shuntmod v2 tree.
+"""Structural check of the standalone Tundra v2 tree.
 
 The upstream line budget is retired. Divergence from Strata in engine/ or
 terminal/ is not measured and never fails a build. Four checks remain:
@@ -28,7 +28,7 @@ CHOKE = re.compile(
     r"|git\s+diff\s+--exit-code\s+\S+\s+--\s+terminal/data/settings-register\.json"
 )
 AUTOMATION = re.compile(r"^[^#\n]*\bgit\b[^\n|;&]*\s(?:merge|rebase|pull)(?:\s|$)", re.MULTILINE)
-TEMPLATES = ("shuntmod-ci.yml", "shuntmod-release.yml")
+TEMPLATES = ("tundra-ci.yml", "tundra-release.yml")
 
 # A subsystem may include its own headers and those of the subsystems listed.
 LAYERS = {
@@ -40,10 +40,10 @@ LAYERS = {
     "adapters": ("core", "plugins", "parallel", "experts", "gpu_plugins"),
 }
 FAMILIES = ("hy41", "qwen4", "glimmer_nano", "inkling_dsv41")
-PUBLIC = "engine/include/shuntmod/"
+PUBLIC = "engine/include/tundra/"
 PRIVATE = "engine/src/modular/"
 MODULAR = (PUBLIC, PRIVATE, "engine/src/tp/", "engine/include/strata/tp/", "engine/tests/modular/",
-           "engine/cmake/ModularShuntmod.cmake")
+           "engine/cmake/ModularTundra.cmake")
 CODE = {".c", ".cc", ".cpp", ".cu", ".cuh", ".h", ".hh", ".hpp", ".inc", ".inl"}
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(["<])([^">]+)[">]', re.MULTILINE)
 GUARD = re.compile(r"^[ \t]*#[ \t]*(?:pragma[ \t]+once|ifndef[ \t]+\w+)", re.MULTILINE)
@@ -151,7 +151,7 @@ def layering(root, files):
         for match in INCLUDE.finditer(data):
             quote, target = match[1], match[2].replace("\\", "/")
             where = f"{name}:{line_of(data, match.start())}"
-            if target.startswith("shuntmod/"):
+            if target.startswith("tundra/"):
                 other = target.split("/")[1] if target.count("/") > 1 else None
                 if other is not None and other not in LAYERS:
                     yield f"{where}: unknown subsystem '{other}'"

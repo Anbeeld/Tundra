@@ -2,11 +2,11 @@
 from pathlib import Path
 
 #: `--engine` values that run the configured engine: the server's own word, and the product's names for it.
-ENGINES = ("strata", "shuntmod", "shuntmod-hy4")
+ENGINES = ("strata", "tundra", "tundra-hy4")
 
 
 def engine_name(value):
-    """`--engine shuntmod` and `--engine shuntmod-hy4` run the configured engine, as `--engine strata` does."""
+    """`--engine tundra` and `--engine tundra-hy4` run the configured engine, as `--engine strata` does."""
     return "strata" if value in ENGINES else value
 
 

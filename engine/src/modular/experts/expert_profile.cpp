@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "shuntmod/experts/expert_profile.hpp"
+#include "tundra/experts/expert_profile.hpp"
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include <string_view>
 
-namespace shuntmod::experts {
+namespace tundra::experts {
 namespace {
 static_assert(std::endian::native == std::endian::little);
 
@@ -103,4 +103,4 @@ void ExpertProfile::save_recorded_heat(const std::string& path) const {
     if (std::fclose(f) != 0 || n != heat_.size()) throw std::runtime_error("writing expert heat failed");
 }
 
-} // namespace shuntmod::experts
+} // namespace tundra::experts

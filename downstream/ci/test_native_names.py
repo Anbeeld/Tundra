@@ -13,8 +13,8 @@ from strata_control import brand_names as brand, engine_component
 
 @pytest.mark.parametrize("suffix", ["", ".exe"])
 def test_branded_discovery_and_fallback(tmp_path, suffix):
-    old, new = (tmp_path / (base + suffix) for base in ("strata", "shuntmod"))
-    reader = tmp_path / ("shuntmod-vision" + suffix)
+    old, new = (tmp_path / (base + suffix) for base in ("strata", "tundra"))
+    reader = tmp_path / ("tundra-vision" + suffix)
     old.touch()
     assert brand.native_path(new) == old
     new.touch()
@@ -24,7 +24,7 @@ def test_branded_discovery_and_fallback(tmp_path, suffix):
     assert found["exe"] == new.name and found["vision"]["exe"] == reader.name
     assert cfg["exe"] == old.name
     # Windows resolves a .exe companion even for an extensionless entrypoint.
-    companion = tmp_path / ("shuntmod-vision" + (suffix or package.SUFFIX))
+    companion = tmp_path / ("tundra-vision" + (suffix or package.SUFFIX))
     companion.touch()
     assert engine_component.program_path(new, "strata-vision") == companion
     ref = "component:strata-inkling"
@@ -39,7 +39,7 @@ def test_branded_discovery_and_fallback(tmp_path, suffix):
 def test_serve_recognizes_native_engine(kind, model):
     module = importlib.import_module("serve." + kind + "_kind")
     check = getattr(module, "is_" + kind + "_exe")
-    for prefix in ("strata", "shuntmod"):
+    for prefix in ("strata", "tundra"):
         assert check(f"/engine/{prefix}-{model}")
         assert check(f"C:\\engine\\{prefix}-{model}.exe")
 
@@ -51,7 +51,7 @@ def test_release_programs_are_branded(tmp_path, monkeypatch, win):
     (tmp_path / "CMakeCache.txt").write_text("STRATA_NANO_SM86:BOOL=ON\nSTRATA_GLIMMER_SM86:BOOL=ON\n")
     programs = package.programs(tmp_path)
     names = {p.stem for p in programs}
-    assert all(name == "shuntmod" or name.startswith("shuntmod-") for name in names)
+    assert all(name == "tundra" or name.startswith("tundra-") for name in names)
     assert len(names) == len(programs) == (9 if win else 11)
     assert all(p.suffix == package.SUFFIX for p in programs)
 
@@ -63,7 +63,7 @@ def test_plan_and_server_prefer_the_same_binary(tmp_path):
 
     suffix = package.SUFFIX
     old = tmp_path / ("strata" + suffix)
-    new = tmp_path / ("shuntmod" + suffix)
+    new = tmp_path / ("tundra" + suffix)
     cfg = {"exe": str(old), "args": [], "tokenizer": "tokenizer"}
     path = tmp_path / "run.json"
     path.write_text(json.dumps(cfg))

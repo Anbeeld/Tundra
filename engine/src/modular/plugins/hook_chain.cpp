@@ -5,9 +5,9 @@
 // hooks. The inline halves in hook_chain.hpp only test the mask; code here
 // runs when a plugin of that kind is attached.
 
-#include "shuntmod/plugins/hook_chain.hpp"
+#include "tundra/plugins/hook_chain.hpp"
 
-namespace shuntmod::plugins {
+namespace tundra::plugins {
 
 namespace {
 
@@ -183,4 +183,4 @@ RouterAction HookChain::dispatch_router(const RouterRequest& request, const Rout
     return action;
 }
 
-}  // namespace shuntmod::plugins
+}  // namespace tundra::plugins

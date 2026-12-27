@@ -1459,5 +1459,5 @@ if(STRATA_BUILD_DSV41 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/dsv41/CMakeLis
   add_subdirectory(src/dsv41 dsv41)
 endif()
 
-# ---- shuntmod v2: the modular subsystems (src/modular), each built only when its directory is present ----
-include(cmake/ModularShuntmod.cmake OPTIONAL)
+# ---- Tundra v2: the modular subsystems (src/modular), each built only when its directory is present ----
+include(cmake/ModularTundra.cmake OPTIONAL)

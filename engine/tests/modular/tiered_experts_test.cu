@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-#include "shuntmod/experts/tiered_expert_store.hpp"
-#include "shuntmod/core/execution_config.hpp"
+#include "tundra/experts/tiered_expert_store.hpp"
+#include "tundra/core/execution_config.hpp"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -14,9 +14,9 @@
 #include <iterator>
 #include <stdexcept>
 
-using namespace shuntmod::experts;
-using shuntmod::core::ExecutionConfig;
-using shuntmod::core::OffloadTier;
+using namespace tundra::experts;
+using tundra::core::ExecutionConfig;
+using tundra::core::OffloadTier;
 using detail::check;
 namespace fs = std::filesystem;
 

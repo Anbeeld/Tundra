@@ -8,23 +8,23 @@ import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-ROOT = Path(os.getenv("SHUNTMOD") or os.getenv("STRATA") or HERE.parent).resolve()
+ROOT = Path(os.getenv("TUNDRA") or os.getenv("STRATA") or HERE.parent).resolve()
 
 
 def setting(name):
-    return os.getenv("SHUNTMOD_" + name, os.getenv("STRATA_" + name))
+    return os.getenv("TUNDRA_" + name, os.getenv("STRATA_" + name))
 
 
 def engine():
     if os.getenv("ENGINE"):
         return Path(os.environ["ENGINE"]).expanduser().resolve(strict=True)
     roots = (ROOT, ROOT / "engine/build/ampere-first", ROOT / "build")
-    for name in ("shuntmod", "strata"):
+    for name in ("tundra", "strata"):
         for directory in roots:
             exe = directory / (name + ".exe" if os.name == "nt" else name)
             if exe.is_file() and os.access(exe, os.X_OK):
                 return exe.resolve()
-    raise FileNotFoundError("Set ENGINE to the native shuntmod or strata executable")
+    raise FileNotFoundError("Set ENGINE to the native tundra or strata executable")
 
 
 def one(directory, pattern):
@@ -46,7 +46,7 @@ def configure(a):
     maya = a.model.startswith("Maya-")
     model = (root if maya else root / "AngelSlim") / a.model
     table = root / "Engram" if maya else model
-    env["SHUNTMOD_HY41_ENGRAM_SHARD"] = one(table, "*00002-of-00002.gguf*")
+    env["TUNDRA_HY41_ENGRAM_SHARD"] = one(table, "*00002-of-00002.gguf*")
     args = ["--native", one(model, "*00001-of-00002.gguf*"), "--hy41-direct",
             "--context", str(a.context), "--engram-mode", a.engram_mode]
     if maya:
@@ -57,15 +57,15 @@ def configure(a):
         overrides = {1: {"PREFILL_SUPERCHUNK": "14336"}, 2: {"EP_SLOTS": "56,112"},
                      4: {"PREFILL_CHUNK": "512", "PREFILL_SUPERCHUNK": "4096"}}
         for key, value in overrides[n].items():
-            env["SHUNTMOD_HY4_FLASH_" + key] = value
+            env["TUNDRA_HY4_FLASH_" + key] = value
     if n == 1:
         args.extend(["--expert-vram", os.getenv("EXPERT_GIB", "12.5")])
     profile = root / "answer_counts.txt"
     if profile.is_file():
-        env["SHUNTMOD_HY4_FLASH_" + ("SMART" if n == 1 else "EP") + "_PROFILE"] = str(profile)
+        env["TUNDRA_HY4_FLASH_" + ("SMART" if n == 1 else "EP") + "_PROFILE"] = str(profile)
     predictor = root / ("expertnet.bin" if n == 1 else "expertnet_variant_a.bin")
     if n < 4 and predictor.is_file() and setting("HY4_EXPERTNET_PATH") is None:
-        env["SHUNTMOD_HY4_EXPERTNET_PATH"] = str(predictor)
+        env["TUNDRA_HY4_EXPERTNET_PATH"] = str(predictor)
     draft = root / "Hy4.1-flash-DFly2.1-Q8_0.gguf"
     if draft.is_file():
         args.extend(["--draft", "dfly", "--draft-model", str(draft), "--draft-max", "7"])

@@ -851,9 +851,9 @@ inline bool gsq_m1_iq_tc(
     InkMoeWorkspace& ws,
     const float* x_f32) {
     static const int m1_on = [] {
-        const char* e = std::getenv("SHUNTMOD_INK_M1_IQ_TC");
+        const char* e = std::getenv("TUNDRA_INK_M1_IQ_TC");
         if (e && *e) return (e[0] != '0') ? 1 : 0;
-        const char* pd = std::getenv("SHUNTMOD_INK_PLANAR_DENSE");
+        const char* pd = std::getenv("TUNDRA_INK_PLANAR_DENSE");
         return (pd && *pd && pd[0] != '0') ? 1 : 0;
     }();
     if (!m1_on && !info.tc_iq) return false;
@@ -934,19 +934,19 @@ inline bool gsq_prefill_tc(
         return gsq_m1_iq_tc(st, info, sec4_base, experts, ws, x_f32);
     }
     static const int pf_on = [] {
-        const char* e = std::getenv("SHUNTMOD_INK_PREFILL_TC");
+        const char* e = std::getenv("TUNDRA_INK_PREFILL_TC");
         return !(e && e[0] == '0');
     }();
     static const int pf_min_m = [] {
-        const char* e = std::getenv("SHUNTMOD_INK_PREFILL_TC_MIN");
+        const char* e = std::getenv("TUNDRA_INK_PREFILL_TC_MIN");
         return e ? std::atoi(e) : 128;
     }();
     static const int gu_split = [] {
-        const char* e = std::getenv("SHUNTMOD_INK_PREFILL_GU_SPLIT");
+        const char* e = std::getenv("TUNDRA_INK_PREFILL_GU_SPLIT");
         return e ? std::atoi(e) : 0;
     }();
     static const int dn_split = [] {
-        const char* e = std::getenv("SHUNTMOD_INK_PREFILL_DN_SPLIT");
+        const char* e = std::getenv("TUNDRA_INK_PREFILL_DN_SPLIT");
         return e ? std::atoi(e) : 0;
     }();
     if (!pf_on || M < pf_min_m) return false;

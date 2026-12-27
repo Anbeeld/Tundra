@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "shuntmod/experts/nvme_direct_stream.hpp"
+#include "tundra/experts/nvme_direct_stream.hpp"
 #include <map>
 #include <vector>
 
-namespace shuntmod::adapters::detail {
+namespace tundra::adapters::detail {
 struct NanoPlanes {
     bool direct = false;
     std::map<std::string,std::unique_ptr<experts::NvmeDirectStream>> files;
@@ -19,4 +19,4 @@ struct NanoPlanes {
         return {copy, copy->data()};
     }
 };
-} // namespace shuntmod::adapters::detail
+} // namespace tundra::adapters::detail

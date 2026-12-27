@@ -5,18 +5,18 @@
 #include <filesystem>
 #include <numeric>
 #ifdef SM_GN_CORE
-#include "shuntmod/core/adapter_registry.hpp"
-SHUNTMOD_REGISTER_ADAPTER(glimmer, shuntmod::adapters::GlimmerAdapter)
-SHUNTMOD_ADAPTER_ANCHOR(glimmer)
+#include "tundra/core/adapter_registry.hpp"
+TUNDRA_REGISTER_ADAPTER(glimmer, tundra::adapters::GlimmerAdapter)
+TUNDRA_ADAPTER_ANCHOR(glimmer)
 #endif
 #ifdef SM_GN_PARALLEL
-#include "shuntmod/parallel/parallel_engine.hpp"
+#include "tundra/parallel/parallel_engine.hpp"
 #endif
 #ifdef SM_GN_GLIMMER
 #include "runner/session.hpp"
 #endif
 
-namespace shuntmod::adapters {
+namespace tundra::adapters {
 namespace fs = std::filesystem;
 using Kind = core::SpecDecKind;
 
@@ -61,7 +61,7 @@ AdapterPlan detail::make_plan(const core::RuntimeContext& ctx, core::ModelCapabi
         if (ctx.config->device_ids.empty()) c.device_ids.push_back(topology.device(i));
     }
 #else
-    if (ctx.parallel) throw std::runtime_error("build with shuntmod_parallel");
+    if (ctx.parallel) throw std::runtime_error("build with tundra_parallel");
     int world = std::max(tp, ep);
     if (tp * ep <= 4 && (c.device_ids.empty() || int(c.device_ids.size()) != world)) world = tp * ep;
     if (c.device_ids.empty()) {
@@ -190,4 +190,4 @@ std::unique_ptr<core::IModelSession> GlimmerAdapter::create_session(const core::
     throw std::runtime_error("enable STRATA_BUILD_GLIMMER and STRATA_GLIMMER_SM86");
 #endif
 }
-} // namespace shuntmod::adapters
+} // namespace tundra::adapters

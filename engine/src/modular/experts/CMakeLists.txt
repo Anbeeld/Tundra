@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.22)
-    project(shuntmod_experts_test LANGUAGES CXX CUDA)
+    project(tundra_experts_test LANGUAGES CXX CUDA)
     include(CTest)
-    add_library(shuntmod_core INTERFACE)
-    if(SHUNTMOD_CORE_INCLUDE)
-        target_include_directories(shuntmod_core INTERFACE "${SHUNTMOD_CORE_INCLUDE}")
+    add_library(tundra_core INTERFACE)
+    if(TUNDRA_CORE_INCLUDE)
+        target_include_directories(tundra_core INTERFACE "${TUNDRA_CORE_INCLUDE}")
     endif()
 elseif(NOT CMAKE_CUDA_COMPILER OR NOT CMAKE_CUDA_COMPILER_LOADED)
     return()
@@ -46,25 +46,25 @@ foreach(name IN ITEMS kvalues_iq4nl ksigns_iq2xs)
 endforeach()
 file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/expert_format_data.inc" CONTENT "${tables}")
 
-add_library(shuntmod_experts STATIC tiered_expert_store.cpp vram_hot_cache.cu
+add_library(tundra_experts STATIC tiered_expert_store.cpp vram_hot_cache.cu
             ram_cpu_lane_avx2.cpp nvme_direct_stream.cpp expert_profile.cpp)
-target_include_directories(shuntmod_experts PUBLIC "${engine}/include" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(shuntmod_experts PUBLIC shuntmod_core CUDA::cudart PRIVATE Threads::Threads)
-target_compile_features(shuntmod_experts PUBLIC cxx_std_20)
-set_target_properties(shuntmod_experts PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
-target_compile_options(shuntmod_experts PRIVATE
+target_include_directories(tundra_experts PUBLIC "${engine}/include" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(tundra_experts PUBLIC tundra_core CUDA::cudart PRIVATE Threads::Threads)
+target_compile_features(tundra_experts PUBLIC cxx_std_20)
+set_target_properties(tundra_experts PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON)
+target_compile_options(tundra_experts PRIVATE
     $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-ffp-contract=off>
     $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/fp:strict>
     $<$<COMPILE_LANG_AND_ID:CUDA,NVIDIA>:--fmad=false;-Xptxas=-v>)
 
-if(SHUNTMOD_MODULAR_TESTS OR (NOT COMMAND shuntmod_modular_test AND (BUILD_TESTING OR SHUNTMOD_BUILD_TESTS)))
+if(TUNDRA_MODULAR_TESTS OR (NOT COMMAND tundra_modular_test AND (BUILD_TESTING OR TUNDRA_BUILD_TESTS)))
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/tiered_prior.json" CONTENT "[[5,1,9,0]]\n")
-    if(COMMAND shuntmod_modular_test)
-        shuntmod_modular_test(tiered_experts_test SOURCES tiered_experts_test.cu
-                              LIBS shuntmod_experts Threads::Threads GPU)
+    if(COMMAND tundra_modular_test)
+        tundra_modular_test(tiered_experts_test SOURCES tiered_experts_test.cu
+                              LIBS tundra_experts Threads::Threads GPU)
     else()
         add_executable(tiered_experts_test "${engine}/tests/modular/tiered_experts_test.cu")
-        target_link_libraries(tiered_experts_test PRIVATE shuntmod_experts Threads::Threads)
+        target_link_libraries(tiered_experts_test PRIVATE tundra_experts Threads::Threads)
         add_test(NAME tiered_experts_test COMMAND tiered_experts_test)
         set_tests_properties(tiered_experts_test PROPERTIES LABELS "modular;gpu" SKIP_RETURN_CODE 77)
     endif()

@@ -35,7 +35,7 @@ def check_links(root, page):
 
 def test_readme_mirror():
     source = (ROOT / "README.md").read_text(encoding="utf-8")
-    mirror = (ROOT / DOCS / "README.shuntmod.md").read_text(encoding="utf-8")
+    mirror = (ROOT / DOCS / "README.tundra.md").read_text(encoding="utf-8")
 
     def relative(match):
         url = match[0]
@@ -49,13 +49,13 @@ def test_readme_mirror():
     assert source.count("<details>") == source.count("</details>") == 6
     assert "](engine/src/glimmer/sm86/README.md)" in source
     for theme in ("dark", "light"):
-        assert f"downstream/brand/assets/shuntmod-wordmark-{theme}.svg" in source
+        assert f"downstream/brand/assets/tundra-wordmark-{theme}.svg" in source
     for guide in GUIDES[:3]:
         assert f"downstream/docs/{guide}" in source
 
 
 @pytest.mark.parametrize(
-    "name", ["README.md", DOCS / "README.shuntmod.md", *(DOCS / g for g in GUIDES)]
+    "name", ["README.md", DOCS / "README.tundra.md", *(DOCS / g for g in GUIDES)]
 )
 def test_repository_links(name):
     check_links(ROOT, ROOT / name)
@@ -69,7 +69,7 @@ def test_archive_guides(tmp_path):
     for page in tmp_path.rglob("*.md"):
         if page.name != "THIRD_PARTY_LICENSES.md":
             check_links(tmp_path, page)
-    readme = (tmp_path / "README.shuntmod.md").read_text(encoding="utf-8")
+    readme = (tmp_path / "README.tundra.md").read_text(encoding="utf-8")
     assert "](README.glimmer.md)" in readme
     assert f"/blob/{revision}/downstream/sync/sync.sh" in readme
     assert (

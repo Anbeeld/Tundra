@@ -5,7 +5,7 @@
 // public file format: little-endian scalars decoded byte by byte, every length
 // checked against the bytes that remain before it is used.
 
-#include "shuntmod/plugins/gguf_module_manifest.hpp"
+#include "tundra/plugins/gguf_module_manifest.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -17,7 +17,7 @@
 #include <unordered_set>
 #include <utility>
 
-namespace shuntmod::plugins {
+namespace tundra::plugins {
 
 namespace {
 
@@ -532,26 +532,26 @@ private:
         if (const ManifestValue* v = out_.find("general.name"); v != nullptr && v->is_string()) out_.name = v->str;
 
         std::string kind_text;
-        if (!own_string("shuntmod.module_kind", kind_text)) return false;
-        out_.kind_tagged = out_.find("shuntmod.module_kind") != nullptr;
+        if (!own_string("tundra.module_kind", kind_text)) return false;
+        out_.kind_tagged = out_.find("tundra.module_kind") != nullptr;
         if (out_.kind_tagged) out_.kind = module_kind_from_string(kind_text);
 
-        if (!own_string("shuntmod.module_impl", out_.impl) || !own_int("shuntmod.module_version", out_.module_version) ||
-            !own_string("shuntmod.base.architecture", out_.base_architecture) ||
-            !own_int("shuntmod.base.layer_count", out_.layer_count) ||
-            !own_int("shuntmod.base.hidden_dim", out_.hidden_dim) ||
-            !own_int("shuntmod.base.expert_count", out_.expert_count) ||
-            !own_int("shuntmod.base.expert_used_count", out_.expert_used_count) ||
-            !own_int("shuntmod.base.vocab_size", out_.vocab_size) ||
-            !own_int("shuntmod.predictor.lookahead", out_.predictor_lookahead) ||
-            !own_int("shuntmod.predictor.top_k", out_.predictor_top_k) ||
-            !own_string("shuntmod.cvec.mode", out_.cvec_mode) ||
-            !own_int("shuntmod.loop.core_begin", out_.loop_core_begin) ||
-            !own_int("shuntmod.loop.core_end", out_.loop_core_end) ||
-            !own_int("shuntmod.loop.max_passes", out_.loop_max_passes) ||
-            !own_string("shuntmod.drafter.kind", out_.drafter_kind) ||
-            !own_int("shuntmod.drafter.max_nodes", out_.drafter_max_nodes) ||
-            !own_int("shuntmod.drafter.max_depth", out_.drafter_max_depth))
+        if (!own_string("tundra.module_impl", out_.impl) || !own_int("tundra.module_version", out_.module_version) ||
+            !own_string("tundra.base.architecture", out_.base_architecture) ||
+            !own_int("tundra.base.layer_count", out_.layer_count) ||
+            !own_int("tundra.base.hidden_dim", out_.hidden_dim) ||
+            !own_int("tundra.base.expert_count", out_.expert_count) ||
+            !own_int("tundra.base.expert_used_count", out_.expert_used_count) ||
+            !own_int("tundra.base.vocab_size", out_.vocab_size) ||
+            !own_int("tundra.predictor.lookahead", out_.predictor_lookahead) ||
+            !own_int("tundra.predictor.top_k", out_.predictor_top_k) ||
+            !own_string("tundra.cvec.mode", out_.cvec_mode) ||
+            !own_int("tundra.loop.core_begin", out_.loop_core_begin) ||
+            !own_int("tundra.loop.core_end", out_.loop_core_end) ||
+            !own_int("tundra.loop.max_passes", out_.loop_max_passes) ||
+            !own_string("tundra.drafter.kind", out_.drafter_kind) ||
+            !own_int("tundra.drafter.max_nodes", out_.drafter_max_nodes) ||
+            !own_int("tundra.drafter.max_depth", out_.drafter_max_depth))
             return false;
 
         const std::string& arch = out_.architecture;
@@ -821,7 +821,7 @@ private:
         // An ordinary model file is a valid external drafter.
         if (expected_ == ModuleKind::SpecDrafter && module_.kind == ModuleKind::BaseModel) return true;
         if (!module_.kind_tagged) {
-            const char* what = module_.kind == ModuleKind::BaseModel ? "is a model file" : "has no shuntmod.module_kind tag";
+            const char* what = module_.kind == ModuleKind::BaseModel ? "is a model file" : "has no tundra.module_kind tag";
             return fail(CompatCode::KindMismatch,
                         "the file " + std::string(what) + ", not a " + label_ + " module");
         }
@@ -875,17 +875,17 @@ private:
     }
 
     bool require_layers() {
-        return require_equal(module_.layer_count, base_.layer_count, "shuntmod.base.layer_count", "layers",
+        return require_equal(module_.layer_count, base_.layer_count, "tundra.base.layer_count", "layers",
                              CompatCode::LayerCountMismatch);
     }
     bool require_hidden() {
-        return require_equal(module_.hidden_dim, base_.hidden_dim, "shuntmod.base.hidden_dim", "hidden dimensions",
+        return require_equal(module_.hidden_dim, base_.hidden_dim, "tundra.base.hidden_dim", "hidden dimensions",
                              CompatCode::HiddenDimMismatch);
     }
     bool require_experts() {
         if (!base_.is_moe())
             return fail(CompatCode::ExpertCountMismatch, "the base model has no experts; a " + label_ + " needs a MoE model");
-        return require_equal(module_.expert_count, base_.expert_count, "shuntmod.base.expert_count", "experts",
+        return require_equal(module_.expert_count, base_.expert_count, "tundra.base.expert_count", "experts",
                              CompatCode::ExpertCountMismatch) &&
                equal_if_stated(module_.expert_used_count, base_.expert_used_count, "experts per token",
                                CompatCode::ExpertCountMismatch);
@@ -907,19 +907,19 @@ private:
         if (!require_experts() || !require_layers() || !require_hidden()) return;
         if (module_.predictor_lookahead == 0 ||
             (module_.predictor_lookahead > 0 && module_.predictor_lookahead >= base_.layer_count)) {
-            fail(CompatCode::InvalidField, "shuntmod.predictor.lookahead is " + number(module_.predictor_lookahead) +
+            fail(CompatCode::InvalidField, "tundra.predictor.lookahead is " + number(module_.predictor_lookahead) +
                                                ", it must be between 1 and " + number(base_.layer_count - 1));
             return;
         }
         if (module_.predictor_top_k == 0 ||
             (module_.predictor_top_k > 0 && module_.predictor_top_k > base_.expert_count))
-            fail(CompatCode::InvalidField, "shuntmod.predictor.top_k is " + number(module_.predictor_top_k) +
+            fail(CompatCode::InvalidField, "tundra.predictor.top_k is " + number(module_.predictor_top_k) +
                                                ", it must be between 1 and " + number(base_.expert_count));
     }
 
     void check_control_vector() {
         if (module_.cvec_mode != "add" && module_.cvec_mode != "ablate") {
-            fail(CompatCode::InvalidField, "shuntmod.cvec.mode is '" + module_.cvec_mode + "', expected add or ablate");
+            fail(CompatCode::InvalidField, "tundra.cvec.mode is '" + module_.cvec_mode + "', expected add or ablate");
             return;
         }
         if (module_.cvec_layers.empty()) {
@@ -960,7 +960,7 @@ private:
     void check_looped() {
         if (!require_layers() || !require_hidden()) return;
         if (module_.loop_core_begin < 0 || module_.loop_core_end < 0) {
-            fail(CompatCode::MissingField, "the looped adapter does not state shuntmod.loop.core_begin and core_end");
+            fail(CompatCode::MissingField, "the looped adapter does not state tundra.loop.core_begin and core_end");
             return;
         }
         if (module_.loop_core_begin >= module_.loop_core_end || module_.loop_core_end > base_.layer_count) {
@@ -970,7 +970,7 @@ private:
             return;
         }
         if (module_.loop_max_passes >= 0 && module_.loop_max_passes < 2)
-            fail(CompatCode::InvalidField, "shuntmod.loop.max_passes is " + number(module_.loop_max_passes) +
+            fail(CompatCode::InvalidField, "tundra.loop.max_passes is " + number(module_.loop_max_passes) +
                                                ", a looped adapter needs at least 2");
     }
 
@@ -978,7 +978,7 @@ private:
         if (!module_.drafter_kind.empty()) {
             static constexpr std::string_view kKinds[] = {"dflash2", "dfly", "dspark", "mtp"};
             if (std::find(std::begin(kKinds), std::end(kKinds), module_.drafter_kind) == std::end(kKinds)) {
-                fail(CompatCode::InvalidField, "shuntmod.drafter.kind is '" + module_.drafter_kind +
+                fail(CompatCode::InvalidField, "tundra.drafter.kind is '" + module_.drafter_kind +
                                                    "', expected dflash2, dfly, dspark or mtp");
                 return;
             }
@@ -1015,4 +1015,4 @@ CompatReport check_module_compatibility(const ModuleManifest& module, ModuleKind
     return Checker(module, expected, base).run();
 }
 
-}  // namespace shuntmod::plugins
+}  // namespace tundra::plugins

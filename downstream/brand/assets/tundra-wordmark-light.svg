@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1184" height="256" viewBox="0 0 1184 256" role="img">
+<title>Tundra</title>
+<g aria-label="T">
+<path fill="#C93A12" d="M16 84 48 28H240L208 84Z"/>
+<path fill="#0B0C0F" d="M88 100H168V228L128 205 88 228Z"/>
+</g>
+<g aria-label="Tundra" fill="none" stroke="#0B0C0F" stroke-width="32" stroke-linecap="square">
+<path d="M304 58H440M372 58V202"/>
+<path d="M472 102V160A46 46 0 0 0 564 160V102M564 163V202"/>
+<path d="M632 102V202M632 144A46 46 0 0 1 724 144V202"/>
+<path d="M894 48V202M894 152A54 54 0 1 0 786 152A54 54 0 1 0 894 152"/>
+<path d="M962 102V202M962 161Q962 103 1002 103"/>
+<path d="M1150 102V202M1150 152A54 54 0 1 0 1042 152A54 54 0 1 0 1150 152"/>
+</g>
+</svg>

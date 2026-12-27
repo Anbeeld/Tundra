@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
-#include "shuntmod/core/execution_config.hpp"
-#include "shuntmod/parallel/parallel_engine.hpp"
-#include "shuntmod/parallel/ep_dispatch.cuh"
+#include "tundra/core/execution_config.hpp"
+#include "tundra/parallel/parallel_engine.hpp"
+#include "tundra/parallel/ep_dispatch.cuh"
 #include "strata/mgpu/placement.hpp"
 #include "../../comm/uniep.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 
-namespace shuntmod::parallel {
+namespace tundra::parallel {
 Topology::Topology(const core::ExecutionConfig& c) : tp_(c.tp_degree), ep_(c.ep_degree) {
     auto degree = [](int n) { return n == 1 || n == 2 || n == 4; };
     if (!degree(tp_) || !degree(ep_)) throw std::invalid_argument("invalid TP/EP degree");
@@ -106,4 +106,4 @@ ExpertMap expert_map(const strata::comm::uniep::Placement& p) {
     }
     return result;
 }
-} // namespace shuntmod::parallel
+} // namespace tundra::parallel

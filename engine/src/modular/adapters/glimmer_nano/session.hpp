@@ -5,14 +5,14 @@
 #include <stdexcept>
 #include <utility>
 #ifdef SM_GN_PLUGINS
-#include "shuntmod/plugins/hook_chain.hpp"
+#include "tundra/plugins/hook_chain.hpp"
 #endif
 #ifdef SM_GN_GPU_PLUGINS
-#include "shuntmod/gpu_plugins/control_bank_gpu.hpp"
+#include "tundra/gpu_plugins/control_bank_gpu.hpp"
 #include <map>
 #endif
 
-namespace shuntmod::adapters::detail {
+namespace tundra::adapters::detail {
 
 AdapterPlan make_plan(const core::RuntimeContext&, core::ModelCapabilities);
 
@@ -38,7 +38,7 @@ inline bool hooked_draft(const core::RuntimeContext& ctx, core::SpecDecKind kind
         return true;
     }
 #else
-    if (ctx.hooks) throw std::invalid_argument("build with shuntmod_plugins");
+    if (ctx.hooks) throw std::invalid_argument("build with tundra_plugins");
 #endif
     return false;
 }
@@ -58,7 +58,7 @@ public:
 #ifdef SM_GN_PLUGINS
         if (chain_ && chain_->has_control_vector()) return;
 #else
-        if (chain_) throw std::invalid_argument("build with shuntmod_plugins");
+        if (chain_) throw std::invalid_argument("build with tundra_plugins");
 #endif
         chain_ = nullptr;
 #ifdef SM_GN_GPU_PLUGINS
@@ -72,7 +72,7 @@ public:
             // The official Glimmer file predates the mode tag. Respect
             // explicit additive vectors, even when they name the same model.
             if (width == 6656 && m.architecture == "controlvector" &&
-                m.cvec_model_hint == "muse-glimmer" && !m.find("shuntmod.cvec.mode")) {
+                m.cvec_model_hint == "muse-glimmer" && !m.find("tundra.cvec.mode")) {
                 if (c.control_vectors.size() == 1 && v.scale == 1.f &&
                     v.layer_begin <= 1 && (v.layer_end == -1 || v.layer_end == layers - 1))
                     return; // native project_row, including its fused normalization
@@ -245,4 +245,4 @@ public:
         if (!keep) clear();
     }
 };
-} // namespace shuntmod::adapters::detail
+} // namespace tundra::adapters::detail

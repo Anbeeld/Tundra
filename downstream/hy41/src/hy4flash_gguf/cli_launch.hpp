@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
-#include "shuntmod/core/cli_parser.hpp"
+#include "tundra/core/cli_parser.hpp"
 #include "strata/hy41/session_plan.hpp"
 
 namespace strata::hy41_flash {
@@ -10,10 +10,10 @@ struct CliLaunch {
     std::vector<std::string> args;
     std::vector<char*> argv;
     Settings settings;
-    std::vector<shuntmod::core::ControlVecSpec> vectors;
+    std::vector<tundra::core::ControlVecSpec> vectors;
 
     CliLaunch(int argc, char** raw) {
-        using namespace shuntmod::core;
+        using namespace tundra::core;
         auto parsed = parse_cli(argc, raw);
         if (!parsed.ok()) throw std::invalid_argument(parsed.errors.front());
         auto& c = parsed.config;

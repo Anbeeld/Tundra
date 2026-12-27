@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
-#include "shuntmod/gpu_plugins/control_bank_gpu.hpp"
-#include "shuntmod/experts/device_guard.hpp"
+#include "tundra/gpu_plugins/control_bank_gpu.hpp"
+#include "tundra/experts/device_guard.hpp"
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
-namespace shuntmod::gpu_plugins {
+namespace tundra::gpu_plugins {
 namespace {
 template<class T>
 __global__ void steer(T* dst, const float* direction, int width, int rows, size_t stride) {
@@ -180,4 +180,4 @@ cudaError_t ControlBankGPU::apply(int layer, void* hidden, HiddenType type, int 
     }
     return cudaGetLastError();
 }
-} // namespace shuntmod::gpu_plugins
+} // namespace tundra::gpu_plugins

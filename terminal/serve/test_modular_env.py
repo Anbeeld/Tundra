@@ -1,6 +1,6 @@
 """The unified modular flags as serve applies them (serve/modular_env.py): what the environment asks for is written into
 the engine's arguments in the words of each model family, a setting the family's engine cannot take stops the start, and
-SHUNTMOD_DISABLE switches Vision, Prompt Cache, Tools and Thinking off.  No GPU, no model, no network.
+TUNDRA_DISABLE switches Vision, Prompt Cache, Tools and Thinking off.  No GPU, no model, no network.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def at(name: str) -> str:
 
 
 def asked(*words) -> dict:
-    """The environment `bin/shuntmod serve <words>` leaves for the server."""
+    """The environment `bin/tundra serve <words>` leaves for the server."""
     env = {}
     mf.apply(["serve", "--config", "run.json", *words], env, check_files=False, cwd=WORK)
     return env
@@ -44,18 +44,18 @@ def pair(args: list, flag: str, count: int = 1) -> list:
     return args[where:where + 1 + count]
 
 
-HY41 = {"exe": "/opt/shuntmod/shuntmod", "arch": "hy4-flash",
+HY41 = {"exe": "/opt/tundra/tundra", "arch": "hy4-flash",
         "args": ["--native", "/m/Maya-S-00001-of-00002.gguf", "--hy41-direct", "--context", "16384", "--engram-mode", "ram",
                  "--draft", "dfly", "--draft-model", "/m/dfly.gguf", "--draft-max", "7", "--vision-shard", "/m/mmproj.gguf", "--tp", "4"]}
-QWEN4 = {"exe": "/opt/shuntmod/shuntmod", "args": ["--pack", "/m/pack", "--native", "/m/qwen4.gguf", "--vision"],
-         "vision": {"exe": "/opt/shuntmod/shuntmod-vision", "mmproj": "/m/mmproj.gguf"}, "mcp_servers": {"files": {"command": "x"}}}
-GLIMMER = {"exe": "/opt/shuntmod/shuntmod-glimmer", "arch": muse_kind.ARCH,
+QWEN4 = {"exe": "/opt/tundra/tundra", "args": ["--pack", "/m/pack", "--native", "/m/qwen4.gguf", "--vision"],
+         "vision": {"exe": "/opt/tundra/tundra-vision", "mmproj": "/m/mmproj.gguf"}, "mcp_servers": {"files": {"command": "x"}}}
+GLIMMER = {"exe": "/opt/tundra/tundra-glimmer", "arch": muse_kind.ARCH,
            "args": ["--model", "/m/glimmer.gguf", "--draft", "/m/dflash.gguf", "--mmproj", "/m/mmproj.gguf"]}
-NANO = {"exe": "/opt/shuntmod/shuntmod-nemochonk", "arch": nemochonk_kind.ARCH,
+NANO = {"exe": "/opt/tundra/tundra-nemochonk", "arch": nemochonk_kind.ARCH,
         "args": ["--model", "/m/nano.gguf", "--mmproj", "/m/pixtral.gguf", "--mtp", "1"]}
-INKLING = {"exe": "/opt/shuntmod/shuntmod-inkling", "arch": inkling_kind.ARCH,
+INKLING = {"exe": "/opt/tundra/tundra-inkling", "arch": inkling_kind.ARCH,
            "args": ["--model", "/m/inkling.gguf", "--dspark", "/m/dspark.gguf", "--vision", "/m/mmproj.gguf", "--ssd-experts"]}
-DSV41 = {"exe": "/opt/shuntmod/shuntmod-dsv41", "arch": dsv41_kind.ARCH,
+DSV41 = {"exe": "/opt/tundra/tundra-dsv41", "arch": dsv41_kind.ARCH,
          "args": ["--model", "/m/dsv41.gguf", "--mmproj", "/m/mmproj.gguf", "--mmap-experts", "auto"]}
 
 
@@ -69,10 +69,23 @@ def refused(cfg: dict, *words) -> list:
 
 
 class Families(unittest.TestCase):
+    def test_hy41_gguf_without_direct_flag(self):
+        for arch in ("hy4-flash", "hy4flash"):
+            self.assertEqual(modular_env.family_of({"arch": arch}), "hy41")
+            for flag in ("--native", "--model"):
+                cfg = {"arch": arch, "args": [flag, "foo.gguf"]}
+                self.assertEqual(modular_env.family_of(cfg), "hy41")
+                out = modular_env.apply(cfg, asked("--tp", "4"))
+                self.assertEqual(pair(out["args"], "--tp"), ["--tp", "4"])
+                self.assertEqual(modular_env.family_of({"arch": arch, "args": [flag, "m.strata"]}), "hy4")
+        for exe in ("tundra-hy4", "component:strata-hy4"):
+            self.assertEqual(modular_env.family_of({"exe": exe, "args": ["--native", "m.GGUF"]}), "hy41")
+        self.assertEqual(modular_env.family_of({"exe": "tundra", "args": ["--native", "m.gguf"]}), "qwen4")
+
     def test_each_config_is_its_family(self):
         for cfg, family in ((HY41, "hy41"), (QWEN4, "qwen4"), (GLIMMER, "glimmer"), (NANO, "nano"), (INKLING, "inkling"), (DSV41, "dsv41"),
                             ({"exe": "strata-hy4", "args": ["--native", "m.strata", "--engram", "e.strata"]}, "hy4"),
-                            ({"exe": "shuntmod-hy4", "args": ["--native", "m.gguf", "--hy41-direct"]}, "hy41")):
+                            ({"exe": "tundra-hy4", "args": ["--native", "m.gguf", "--hy41-direct"]}, "hy41")):
             self.assertEqual(modular_env.family_of(cfg), family)
             self.assertIn(family, mf.FAMILY_SUPPORT)
 
@@ -91,14 +104,14 @@ class Families(unittest.TestCase):
 
     def test_a_wrong_variable_stops_the_start(self):
         with self.assertRaises(mf.ModularFlagError) as caught:
-            modular_env.apply(HY41, {"SHUNTMOD_TP": "3"})
+            modular_env.apply(HY41, {"TUNDRA_TP": "3"})
         self.assertEqual(caught.exception.exit_code, 2)
-        self.assertIn("SHUNTMOD_TP: 1, 2 or 4 is expected", caught.exception.errors[0])
+        self.assertIn("TUNDRA_TP: 1, 2 or 4 is expected", caught.exception.errors[0])
 
 
 class Hy41(unittest.TestCase):
     def test_the_line_of_the_audit_reaches_the_engine(self):
-        # bin/shuntmod serve --profile maya_s_4gpu.json --parallel tp --tp 4 --cvec vec.gguf:1.0 --specdec dfly
+        # bin/tundra serve --profile maya_s_4gpu.json --parallel tp --tp 4 --cvec vec.gguf:1.0 --specdec dfly
         out = modular_env.apply(HY41, asked("--parallel", "tp", "--tp", "4", "--cvec", "vec.gguf:1.0", "--specdec", "dfly"))
         args = out["args"]
         self.assertEqual(pair(args, "--tp"), ["--tp", "4"])
@@ -110,10 +123,10 @@ class Hy41(unittest.TestCase):
         self.assertEqual(modular_env.lines(out), [f"[strata] modular flags (hy41): --parallel tp --tp 4 --cvec {at('vec.gguf')}:1.0 --specdec dfly"])
 
     def test_the_variables_alone_do_the_same(self):
-        env = {"SHUNTMOD_PARALLEL": "tp", "SHUNTMOD_TP": "2", "SHUNTMOD_CVEC": "/v/steer.gguf:-0.75", "SHUNTMOD_CVEC_LAYERS": "1:41",
-               "SHUNTMOD_OFFLOAD": "nvme", "SHUNTMOD_SPECDEC": "off", "SHUNTMOD_DISABLE": "prompt-cache"}
-        for prefix in ("SHUNTMOD_", "STRATA_"):
-            out = modular_env.apply(HY41, {prefix + key[len("SHUNTMOD_"):]: value for key, value in env.items()})
+        env = {"TUNDRA_PARALLEL": "tp", "TUNDRA_TP": "2", "TUNDRA_CVEC": "/v/steer.gguf:-0.75", "TUNDRA_CVEC_LAYERS": "1:41",
+               "TUNDRA_OFFLOAD": "nvme", "TUNDRA_SPECDEC": "off", "TUNDRA_DISABLE": "prompt-cache"}
+        for prefix in ("TUNDRA_", "STRATA_"):
+            out = modular_env.apply(HY41, {prefix + key[len("TUNDRA_"):]: value for key, value in env.items()})
             args = out["args"]
             self.assertEqual(pair(args, "--tp"), ["--tp", "2"])
             self.assertEqual(pair(args, "--engram-mode"), ["--engram-mode", "nvme"])
@@ -176,7 +189,7 @@ class Hy41(unittest.TestCase):
                                   "--cvec", at("formal.gguf"), "--cvec-scale", "-0.4", "--cvec-layers", "8:24",
                                   "--cvec", at("plain.gguf"), "--cvec-scale", "1.0", "--cvec-layers", "30:41"])
         self.assertIn("--cvec-layers: Hy4.1: its layers are 0..41", refused(HY41, "--cvec", "a.gguf", "--cvec", "b.gguf", "--cvec-layers", "8:64")[0])
-        env = modular_env.apply(HY41, {"SHUNTMOD_CVEC": "/v/a.gguf:2;/v/b.gguf:-1", "SHUNTMOD_CVEC_LAYERS": ";3:9"})["args"]
+        env = modular_env.apply(HY41, {"TUNDRA_CVEC": "/v/a.gguf:2;/v/b.gguf:-1", "TUNDRA_CVEC_LAYERS": ";3:9"})["args"]
         self.assertEqual(env[env.index("--cvec"):], ["--cvec", "/v/a.gguf", "--cvec-scale", "2.0", "--cvec", "/v/b.gguf", "--cvec-scale", "-1.0", "--cvec-layers", "3:9"])
 
     def test_what_the_engine_cannot_take_is_refused(self):
@@ -293,7 +306,7 @@ class Context(unittest.TestCase):
         self.assertEqual((pair(out["args"], "--context"), out["user_args"]), (["--context", "4096"], ["--expert-vram", "9"]))
 
     def test_the_variable_alone_and_zero(self):
-        for name in ("SHUNTMOD_MAX_CONTEXT", "STRATA_MAX_CONTEXT"):
+        for name in ("TUNDRA_MAX_CONTEXT", "STRATA_MAX_CONTEXT"):
             self.assertEqual(pair(modular_env.apply(HY41, {name: "65536"})["args"], "--context"), ["--context", "65536"])
         self.assertIs(modular_env.apply(HY41, asked("--max-context", "0")), HY41)        # 0: the profile's own context stays
         self.assertEqual(asked("--max-context", "0"), {})
@@ -303,7 +316,7 @@ class Context(unittest.TestCase):
         self.assertEqual(mock_engine["args"], QWEN4["args"])                             # the mock engine keeps its arguments
 
     def test_a_wrong_value_stops_the_start(self):
-        for env, part in (({"SHUNTMOD_MAX_CONTEXT": "32k"}, "SHUNTMOD_MAX_CONTEXT: a number of tokens, 0 or more, is expected, got '32k'"),
+        for env, part in (({"TUNDRA_MAX_CONTEXT": "32k"}, "TUNDRA_MAX_CONTEXT: a number of tokens, 0 or more, is expected, got '32k'"),
                           ({"STRATA_MAX_CONTEXT": "-1"}, "STRATA_MAX_CONTEXT: a number of tokens")):
             with self.assertRaises(mf.ModularFlagError) as caught:
                 modular_env.apply(HY41, env)
@@ -315,17 +328,17 @@ class Context(unittest.TestCase):
 
     def test_the_engine_does_not_read_the_variable_twice(self):
         env = {"PATH": "/bin", **asked("--max-context", "4096")}
-        self.assertEqual({"SHUNTMOD_MAX_CONTEXT", "STRATA_MAX_CONTEXT"} & set(env), {"SHUNTMOD_MAX_CONTEXT", "STRATA_MAX_CONTEXT"})
+        self.assertEqual({"TUNDRA_MAX_CONTEXT", "STRATA_MAX_CONTEXT"} & set(env), {"TUNDRA_MAX_CONTEXT", "STRATA_MAX_CONTEXT"})
         self.assertEqual(modular_env.scrub(env), {"PATH": "/bin"})
 
 
 class Disable(unittest.TestCase):
-    """SHUNTMOD_DISABLE / STRATA_DISABLE = vision, prompt-cache, tools, thinking."""
+    """TUNDRA_DISABLE / STRATA_DISABLE = vision, prompt-cache, tools, thinking."""
 
     def test_vision_off_starts_no_picture_reader(self):
         for cfg, gone in ((HY41, ("--vision-shard",)), (QWEN4, ("--vision",)), (GLIMMER, ("--mmproj",)), (NANO, ("--mmproj",)),
                           (INKLING, ("--vision",)), (DSV41, ("--mmproj",))):
-            for env in (asked("--no-vision"), {"SHUNTMOD_DISABLE": "vision"}, {"STRATA_DISABLE": "vision"}):
+            for env in (asked("--no-vision"), {"TUNDRA_DISABLE": "vision"}, {"STRATA_DISABLE": "vision"}):
                 out = modular_env.apply(cfg, env)
                 self.assertIs(out["ui_vision_enabled"], False)
                 self.assertNotIn("vision", out)
@@ -336,22 +349,22 @@ class Disable(unittest.TestCase):
         self.assertIn("--vision-shard", modular_env.apply(HY41, asked("--no-tools"))["args"])      # on until switched off
 
     def test_dsv41_vision_off_is_the_engines_own_word(self):
-        cfg = modular_env.apply(DSV41, {"SHUNTMOD_DISABLE": "vision"})
+        cfg = modular_env.apply(DSV41, {"TUNDRA_DISABLE": "vision"})
         args = dsv41_kind.engine_args(cfg, None, announce=False)
         self.assertEqual(pair(args, "--vision"), ["--vision", "off"])
         self.assertNotIn("--mmproj", args)
 
     def test_prompt_cache_off_by_family(self):
-        self.assertEqual(modular_env.apply(HY41, {"SHUNTMOD_DISABLE": "prompt-cache"})[modular_env.MARK]["env"], {"STRATA_HY4_FLASH_NO_REUSE": "1"})
+        self.assertEqual(modular_env.apply(HY41, {"TUNDRA_DISABLE": "prompt-cache"})[modular_env.MARK]["env"], {"STRATA_HY4_FLASH_NO_REUSE": "1"})
         self.assertEqual(pair(modular_env.apply(QWEN4, {"STRATA_DISABLE": "prompt_cache"})["args"], "--prompt-cache"), ["--prompt-cache", "0"])
         legacy = {"exe": "strata-hy4", "arch": "hy4flash", "args": ["--native", "m.strata", "--session-reuse", "1"]}
-        self.assertEqual(pair(modular_env.apply(legacy, {"SHUNTMOD_DISABLE": "prompt-cache"})["args"], "--session-reuse"), ["--session-reuse", "0"])
-        env = modular_env.engine_env({"KEEP": "1"}, modular_env.apply(DSV41, {"SHUNTMOD_DISABLE": "prompt-cache"}))
+        self.assertEqual(pair(modular_env.apply(legacy, {"TUNDRA_DISABLE": "prompt-cache"})["args"], "--session-reuse"), ["--session-reuse", "0"])
+        env = modular_env.engine_env({"KEEP": "1"}, modular_env.apply(DSV41, {"TUNDRA_DISABLE": "prompt-cache"}))
         self.assertEqual(env, {"KEEP": "1", "STRATA_DS4_REUSE": "0"})
         self.assertEqual(modular_env.engine_env({"KEEP": "1"}, DSV41), {"KEEP": "1"})
 
     def test_tools_and_thinking(self):
-        out = modular_env.apply(QWEN4, {"SHUNTMOD_DISABLE": "tools,thinking"})
+        out = modular_env.apply(QWEN4, {"TUNDRA_DISABLE": "tools,thinking"})
         self.assertNotIn("mcp_servers", out)                                              # no MCP server is started: nothing injects tools
         self.assertEqual(out["reasoning_effort"], "none")                                 # a request that names no level runs without thinking
         self.assertTrue(modular_env.disabled(out, "tools") and modular_env.disabled(out, "thinking"))
@@ -370,22 +383,22 @@ class Disable(unittest.TestCase):
 
     def test_the_engines_environment_has_each_setting_once(self):
         env = {"PATH": "/bin", **asked("--tp", "2", "--cvec", "a.gguf", "--cvec-layers", "1:2", "--offload", "ram", "--specdec", "off",
-                                       "--no-vision"), "STRATA_HY4_FLASH_EP": "4", "SHUNTMOD_HY41_TP_HEAD": "1"}
-        self.assertEqual(modular_env.scrub(env), {"PATH": "/bin", "STRATA_HY4_FLASH_EP": "4", "SHUNTMOD_HY41_TP_HEAD": "1"})
+                                       "--no-vision"), "STRATA_HY4_FLASH_EP": "4", "TUNDRA_HY41_TP_HEAD": "1"}
+        self.assertEqual(modular_env.scrub(env), {"PATH": "/bin", "STRATA_HY4_FLASH_EP": "4", "TUNDRA_HY41_TP_HEAD": "1"})
 
 
 class Hy41Kind(unittest.TestCase):
-    """The packaged `shuntmod-hy4` starts the direct Hy4.1 GGUF engine too: its arguments say so before its name does."""
+    """The packaged `tundra-hy4` starts the direct Hy4.1 GGUF engine too: its arguments say so before its name does."""
 
     def test_the_arguments_are_asked_before_the_name(self):
         direct = ["--native", "/m/Maya-S-00001-of-00002.gguf", "--hy41-direct", "--vision-shard", "/m/mmproj.gguf"]
-        for exe in ("/opt/shuntmod/shuntmod-hy4", "strata-hy4", r"C:\\x\\shuntmod-hy4.exe", "component:strata-hy4"):
+        for exe in ("/opt/tundra/tundra-hy4", "strata-hy4", r"C:\\x\\tundra-hy4.exe", "component:strata-hy4"):
             self.assertFalse(hy4_kind.is_hy4({"exe": exe, "arch": "hy4-flash", "args": direct}), exe)
             self.assertFalse(hy4_kind.is_hy4({"exe": exe, "args": direct}), exe)
             self.assertFalse(hy4_kind.is_hy4({"exe": exe, "arch": "hy4flash", "args": direct}), exe)       # --hy41-direct is only the direct engine's
             self.assertFalse(hy4_kind.is_hy4({"exe": exe, "args": ["--native", "/m/Hy4.1.GGUF"]}), exe)
             self.assertFalse(hy4_kind.is_hy4({"exe": exe, "args": ["--model", "/m/hy41.gguf"]}), exe)
-        self.assertFalse(hy4_kind.is_hy4_exe("/opt/shuntmod/shuntmod-hy4", direct))
+        self.assertFalse(hy4_kind.is_hy4_exe("/opt/tundra/tundra-hy4", direct))
         self.assertTrue(hy4_kind.is_direct_gguf(direct))
         self.assertTrue(hy4_kind.is_direct_gguf(["--hy41-direct"]))
         self.assertFalse(hy4_kind.is_direct_gguf(["--native", "m.strata"]))
@@ -401,16 +414,16 @@ class Hy41Kind(unittest.TestCase):
     def test_the_strata_program_is_still_itself(self):
         legacy = ["--native", "/m/hy4-flash-sq-64.strata", "--engram", "/m/e.strata", "--max-context", "131072"]
         for cfg in ({"arch": "hy4flash"}, {"exe": "component:strata-hy4"}, {"exe": r"C:\\x\\strata-hy4.exe"},
-                    {"exe": "/opt/shuntmod/shuntmod-hy4", "args": legacy}, {"exe": "strata-hy4", "arch": "hy4flash", "args": ["--model", "m.strata"]}):
+                    {"exe": "/opt/tundra/tundra-hy4", "args": legacy}, {"exe": "strata-hy4", "arch": "hy4flash", "args": ["--model", "m.strata"]}):
             self.assertTrue(hy4_kind.is_hy4(cfg), cfg)
-        self.assertTrue(hy4_kind.is_hy4_exe("/opt/shuntmod/shuntmod-hy4"))
-        self.assertTrue(hy4_kind.is_hy4_exe("/opt/shuntmod/shuntmod-hy4", legacy))
-        self.assertFalse(hy4_kind.is_hy4({"exe": "/opt/shuntmod/shuntmod", "args": legacy}))
+        self.assertTrue(hy4_kind.is_hy4_exe("/opt/tundra/tundra-hy4"))
+        self.assertTrue(hy4_kind.is_hy4_exe("/opt/tundra/tundra-hy4", legacy))
+        self.assertFalse(hy4_kind.is_hy4({"exe": "/opt/tundra/tundra", "args": legacy}))
         self.assertFalse(hy4_kind.is_hy4(None))
 
     def test_cvec_takes_the_products_engine_names(self):
         from strata_control import hy41_cvec
-        self.assertEqual([hy41_cvec.engine_name(name) for name in ("strata", "shuntmod", "shuntmod-hy4", "mock")], ["strata", "strata", "strata", "mock"])
+        self.assertEqual([hy41_cvec.engine_name(name) for name in ("strata", "tundra", "tundra-hy4", "mock")], ["strata", "strata", "strata", "mock"])
         with tempfile.TemporaryDirectory() as folder:
             vec = Path(folder) / "vec.gguf"
             vec.write_bytes(b"x")
@@ -459,15 +472,15 @@ class Server(unittest.TestCase):
 
     def test_the_direct_engine_under_the_hy4_name_keeps_its_pictures(self):
         from serve import server
-        cfg = {"exe": "/opt/shuntmod/shuntmod-hy4", "args": list(HY41["args"])}
+        cfg = {"exe": "/opt/tundra/tundra-hy4", "args": list(HY41["args"])}
         server._autocorrect_shape_config(cfg)
         self.assertEqual(cfg["arch"], "hy4-flash")                                        # the generic start: Hy4FlashPictures reads its images
-        self.assertEqual(cfg["exe"], "/opt/shuntmod/shuntmod-hy4")
+        self.assertEqual(cfg["exe"], "/opt/tundra/tundra-hy4")
         self.assertEqual(server.engine_args(cfg, None, announce=False)[:len(HY41["args"])], HY41["args"])
-        wrong = {"exe": "/opt/shuntmod/shuntmod-hy4", "arch": "hy4flash", "args": list(HY41["args"])}
+        wrong = {"exe": "/opt/tundra/tundra-hy4", "arch": "hy4flash", "args": list(HY41["args"])}
         server._autocorrect_shape_config(wrong)
         self.assertEqual(wrong["arch"], "hy4-flash")
-        legacy = {"exe": "/opt/shuntmod/shuntmod-hy4", "args": ["--native", "/m/hy4-flash-sq-64.strata"]}
+        legacy = {"exe": "/opt/tundra/tundra-hy4", "args": ["--native", "/m/hy4-flash-sq-64.strata"]}
         server._autocorrect_shape_config(legacy)
         self.assertEqual(legacy["arch"], hy4_kind.ARCH)
 
@@ -500,11 +513,11 @@ class Server(unittest.TestCase):
         from serve import server
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "qwen4.json"
-            path.write_text(json.dumps({"exe": str(Path(folder) / "shuntmod"), "args": ["--native", str(Path(folder) / "q.gguf"), "--serve"],
+            path.write_text(json.dumps({"exe": str(Path(folder) / "tundra"), "args": ["--native", str(Path(folder) / "q.gguf"), "--serve"],
                                         "cwd": folder, "model_name": "qwen4"}), encoding="utf-8")
-            for env, part in (({"SHUNTMOD_TP": "2"}, "--tp 2: Qwen4 does not take it"),
+            for env, part in (({"TUNDRA_TP": "2"}, "--tp 2: Qwen4 does not take it"),
                               ({"STRATA_EXPERT_PREDICTOR": "/n/net.gguf"}, "--expert-predictor: Qwen4 does not take it"),
-                              ({"SHUNTMOD_OFFLOAD": "disk"}, "SHUNTMOD_OFFLOAD: vram, ram or nvme is expected")):
+                              ({"TUNDRA_OFFLOAD": "disk"}, "TUNDRA_OFFLOAD: vram, ram or nvme is expected")):
                 err = io.StringIO()
                 with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                     with self.assertRaises(SystemExit) as caught:
