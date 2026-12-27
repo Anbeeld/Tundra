@@ -207,7 +207,7 @@ def stage(build, folder, version, archs):
     ).strip()
     stage_guides(folder, revision)
     (folder / "configs").mkdir(exist_ok=True)
-    patterns = ["launch.py", "[124]gpu.json"]
+    patterns = ["prepare.py", "launch.py", "[124]gpu.json"]
     if not WIN:
         patterns.append("hy41-*gpu-256k*.sh")
     for pattern in patterns:
@@ -263,7 +263,7 @@ def stage(build, folder, version, archs):
     tools = folder / "terminal/tools"
     tools.mkdir()
     entries = tuple(Path(item).stem for item in terminal.TOOLS_SUBSET) + (
-        "nemochonk_tokenizer",
+        "nemochonk_tokenizer", "iq_pack", "qwen4_split_gguf",
     )
     for name in terminal.local_imports(ROOT / "terminal", entries):
         shutil.copy2(ROOT / "terminal/tools" / (name + ".py"), tools)

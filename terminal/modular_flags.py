@@ -79,14 +79,14 @@ modular engine options (every model family):
   --ep 1|2|4                   expert parallel degree (TUNDRA_EP, default 1)
   --offload vram|ram|nvme      where experts live beyond VRAM (TUNDRA_OFFLOAD, default vram)
   --expert-predictor FILE.gguf a trained predictor that prefetches experts (TUNDRA_EXPERT_PREDICTOR)
-  --cvec FILE.gguf[:SCALE]     a control vector, repeatable (TUNDRA_CVEC, ';' between entries);
+  --cvec FILE.gguf[:SCALE]     or FILE.ncb for Nano SM86, repeatable (TUNDRA_CVEC, ';' between entries);
                                a negative scale steers away from the direction
   --cvec-scale SCALE           the scale of the --cvec before it
   --cvec-layers FIRST:LAST     the layers of the --cvec before it (TUNDRA_CVEC_LAYERS)
   --specdec auto|dflash2|dfly|dspark|mtp|off
                                speculative decoding (TUNDRA_SPECDEC, default auto)
   --router-plugin NAME[:ARG]   a custom expert router hook (TUNDRA_ROUTER_PLUGIN)
-  --looped-adapter FILE.gguf   a recurrent depth-looping adapter (TUNDRA_LOOPED_ADAPTER)
+  --looped-adapter FILE.gguf   or FILE.safetensors for recurrent depth (TUNDRA_LOOPED_ADAPTER)
   --max-context N              the context in tokens (TUNDRA_MAX_CONTEXT); --context N is
                                the same. 0 or not given: the context the profile sets
   --no-vision --no-prompt-cache --no-tools --no-thinking
@@ -263,16 +263,15 @@ FAMILY_SUPPORT = {
         cvec_shared_layers=True, looped_adapter=True, context=("--max-context", "--max-ctx"),
         multi_gpu='it serves on one GPU; more cards are a layer split set in the profile ("gpu": [0, 1])'),
     "glimmer": FamilySupport(
-        "Glimmer", specdec=("auto", "dflash2", "off"), context=("--max-context", "--ctx", "--capacity", "--max-ctx"),
+        "Glimmer", cvec=1, specdec=("auto", "dflash2", "off"), context=("--max-context", "--ctx", "--capacity", "--max-ctx"),
         multi_gpu="it is a dense model; two cards are a layer split set in the profile (--gpus 2)",
         notes={"offload": "a dense model has no experts to move"}),
     "nano": FamilySupport(
-        "Nano", offload=("vram", "ram"), specdec=("auto", "mtp", "off"), prompt_cache_switch=False, context=("--ctx",),
+        "Nano", cvec=1, offload=("vram", "ram"), specdec=("auto", "mtp", "off"), prompt_cache_switch=False, context=("--ctx",),
         multi_gpu="it serves on one or two cards set in the profile (--gpus 2)",
         notes={"offload": "the experts the card cannot hold stay in RAM; there is no NVMe tier"}),
     "inkling": FamilySupport(
-        "Inkling", offload=OFFLOAD_TIERS, specdec=("auto", "dspark", "off"), cvec=1, cvec_scale=False,
-        cvec_layers=False, prompt_cache_switch=False, context=("--max-context", "--ctx"),
+        "Inkling", offload=OFFLOAD_TIERS, specdec=("auto", "dspark", "off"), cvec=1, prompt_cache_switch=False, context=("--max-context", "--ctx"),
         multi_gpu='more cards are a layer split set in the profile ("gpu": [0, 1])'),
     "dsv41": FamilySupport(
         "DeepSeek V4.1", tp=(1, 2, 4), offload=OFFLOAD_TIERS, specdec=("auto", "dspark", "dfly", "off"),
@@ -429,9 +428,10 @@ class _Reader:
             return None
         return low
 
-    def gguf(self, origin: str, text: str, check_files: bool):
-        if not text.lower().endswith(".gguf"):
-            self.fail(origin, f"a .gguf file is expected, got '{text}'")
+    def artifact(self, origin: str, text: str, check_files: bool, *, loop=False):
+        if not text.lower().endswith((".gguf", ".safetensors") if loop else ".gguf"):
+            kind = ".gguf or .safetensors" if loop else ".gguf"
+            self.fail(origin, f"a {kind} file is expected, got '{text}'")
             return None
         full = self.path(text)
         if check_files and not Path(full).is_file():
@@ -567,10 +567,10 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
                                      "auto, dflash2, dfly, dspark, mtp or off") or config.specdec
     origin, text = setting("--expert-predictor", "EXPERT_PREDICTOR")
     if text is not None:
-        config.expert_predictor = read.gguf(origin, text, check_files) or ""
+        config.expert_predictor = read.artifact(origin, text, check_files) or ""
     origin, text = setting("--looped-adapter", "LOOPED_ADAPTER")
     if text is not None:
-        config.looped_adapter = read.gguf(origin, text, check_files) or ""
+        config.looped_adapter = read.artifact(origin, text, check_files, loop=True) or ""
     origin, text = setting("--router-plugin", "ROUTER_PLUGIN")
     if text is not None:
         config.router_plugin = read.plugin(origin, text) or ""

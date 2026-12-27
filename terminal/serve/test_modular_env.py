@@ -260,10 +260,17 @@ class OtherFamilies(unittest.TestCase):
                          (["--draft", "dspark"], ["--control-bank", at("bank.gguf")], False))
         off = modular_env.apply({**INKLING, "args": INKLING["args"][:-1]}, asked("--offload", "nvme", "--specdec", "off"))
         self.assertEqual((pair(off["args"], "--draft"), "--ssd-experts" in off["args"], off["drafting"]), (["--draft", "off"], True, "off"))
-        for words in (("--tp", "2"), ("--cvec", "a.gguf:0.5"), ("--cvec", "a.gguf", "--cvec-layers", "1:9"), ("--cvec", "a.gguf", "--cvec", "b.gguf"),
+        for words in (("--tp", "2"), ("--cvec", "a.gguf", "--cvec", "b.gguf"),
                       ("--specdec", "mtp"), ("--no-prompt-cache",), ("--expert-predictor", "net.gguf")):
             errors = refused(INKLING, *words)
             self.assertTrue(errors and "Inkling does not take it" in errors[0], (words, errors))
+
+    def test_native_projection_ranges(self):
+        for base, exe in ((GLIMMER, "tundra-glimmer-sm86"), (NANO, "tundra-nemochonk-sm86.exe"),
+                          (INKLING, "tundra-inkling")):
+            cfg = dict(base, exe=exe)
+            args = modular_env.apply(cfg, asked("--cvec", "a.gguf:0.7", "--cvec-layers", "1:9"))["args"]
+            self.assertEqual(args[-6:], ["--cvec", at("a.gguf"), "--cvec-scale", "0.7", "--cvec-layers", "1:9"])
 
     def test_dsv41(self):
         out = modular_env.apply(DSV41, asked("--tp", "2", "--offload", "nvme", "--specdec", "off", "--no-prompt-cache"))

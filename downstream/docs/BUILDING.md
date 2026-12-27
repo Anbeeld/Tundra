@@ -136,6 +136,101 @@ names, component IDs and engine protocol identifiers retain the upstream
 spelling. Existing run configs can use either filename. When both exist
 in the same folder, the launcher prefers the tundra program.
 
+## Model profiles
+
+Start in the extracted release directory with the [model commands](../../README.md#models).
+On Windows use Command Prompt and replace `bin/tundra` with `bin\tundra.cmd`.
+The setup command writes a JSON profile with absolute paths. Run it again if you move the folder.
+Use a fresh model directory for each quant. Add `--plan` to a serve command to see the launch without loading weights.
+Run one server at a time. Stop it with Ctrl+C before changing modes.
+
+### Qwen4 and Flash-Next
+
+For [Qwen4 GSQ-RCO](https://huggingface.co/alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF), setup splits the 40-layer trunk and builds the native pack and tokenizer.
+Keep the original GGUF, n-gram table, projector, expert profile and DFlash-2 pack together.
+The generated profile uses `"--cvec-mode", "project", "--cvec-dir", "per-layer"`.
+With a unit refusal direction, this subtracts `scale * (h dot r) * r` from the residual.
+Use scale 1 and layers 1:39 on Qwen4 or 1:47 on [Flash-Next](https://huggingface.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF).
+Without `--cvec`, no projection is applied. Generic profiles default to additive steering.
+
+For [Unsloth Dynamic](https://huggingface.co/alesha-pro/Qwen4-35B-A3B-Uncensored-GGUF) use both shards. This repository has no projector.
+
+```sh
+hf download alesha-pro/Qwen4-35B-A3B-Uncensored-GGUF --include "UD-IQ4_XS/*.gguf" --include "qwen4-35b-a3b-cvec-nht.gguf" --local-dir models/ud
+python configs/prepare.py ud
+bin/tundra serve --config ud.json
+bin/tundra serve --config ud.json --cvec models/ud/qwen4-35b-a3b-cvec-nht.gguf:1.0 --cvec-layers 1:39
+```
+
+Use the Linux flash_next archive for Flash-Next. To build a separate package from source
+on Windows, run these commands from the repository root in a Visual Studio developer shell
+after installing the Windows build dependencies. Extract the resulting ZIP in a new folder.
+
+```sh
+cmake -S engine --preset ampere-first -B engine/build/flash_next -DSTRATA_GEOMETRY=flash_next -DSTRATA_NANO_SM86=ON
+cmake --build engine/build/flash_next -j 4
+python downstream/ci/package.py engine/build/flash_next --version 0.1.0 --arch 86 --out dist-flash
+```
+
+For [Looped Flash-Next](https://huggingface.co/alesha-pro/Looped-Qwen3.8-Flash-Next), first prepare the full IQ3_S profile from the README.
+Keep the JSON beside the safetensors file. The CUDA loader reads it directly.
+
+```sh
+hf download alesha-pro/Looped-Qwen3.8-Flash-Next --include "ckpt_final.json" --include "ckpt_final.safetensors" --local-dir models/loop
+bin/tundra serve --config flash.json --looped-adapter models/loop/ckpt_final.safetensors
+```
+
+For [pruned Coder](https://huggingface.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Coder-Strata-GGUF), use the IQ1_M folder and its matching vector.
+
+```sh
+hf download alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Coder-Strata-GGUF --include "IQ1_M/*.gguf" --include "mmproj-Qwen3.8-Flash-Next-BF16.gguf" --include "Huihui-Qwen3.8-Flash-Next-refusal-direction-r.gguf" --local-dir models/coder
+python configs/prepare.py coder
+bin/tundra serve --config coder.json
+bin/tundra serve --config coder.json --cvec models/coder/Huihui-Qwen3.8-Flash-Next-refusal-direction-r.gguf:1.0 --cvec-layers 1:47
+```
+
+### Muse-Glimmer and Nano
+
+The Linux [Glimmer](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-Uncensored-Strata) profile uses the SM86 chat completions API at
+`http://127.0.0.1:8080/v1/chat/completions`. It reads the tokenizer, template and image encoder
+from `packed-int4/` even for GGUF. Use the supplied vector or the [standalone download](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction).
+The layer range is 1:51. The standard Windows runner uses the GGUF projector and has no steering.
+For packed INT4, download both packed directories, remove `--gguf` and `--draft-gguf`
+and their values from the Linux JSON, and keep `--model-dir`.
+
+[Nano MXFP4](https://huggingface.co/alesha-pro/Mistral-5-Nano-95B-A7B-Uncensored-Strata) uses `tundra-nemochonk-sm86` on both platforms.
+The NCV1 file uses scale 0.7. The same runner accepts a compatible GGUF bank
+on a GGUF model with MTP off. Its layer range is 0:39. For [UD-Q4_K_XL](https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF)
+with external MTP and Vision use the standard runner without steering.
+Download the Tekken tokenizer alongside the GGUF files.
+
+```sh
+hf download unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF --include "UD-Q4_K_XL/*.gguf" --include "mmproj-BF16.gguf" --include "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf" --local-dir models/nano-gguf
+hf download alesha-pro/Mistral-5-Nano-95B-A7B-Uncensored-Strata tekken.json --local-dir models/nano-gguf
+python configs/prepare.py nano-gguf
+bin/tundra serve --config nano-gguf.json
+```
+
+### Hy4.1, Inkling and DeepSeek
+
+For [Hy4.1-Flash](https://huggingface.co/alesha-pro/Hy4.1-Flash-Uncensored) use Maya-S with its Engram scales. Change the first argument to
+`configs/launch.py` and the tensor-parallel degree together. Here are both multi-GPU starts
+after the README download. The same `--cvec` option works with either GPU count.
+
+```sh
+python configs/launch.py 2 --weights models/hy41 --print-config > hy41.json
+bin/tundra serve --config hy41.json --cvec models/hy41/refusal-directions/Hy4.1-Flash-refusal-direction.gguf:1.0 --tp 2
+python configs/launch.py 4 --weights models/hy41 --print-config > hy41.json
+bin/tundra serve --config hy41.json --cvec models/hy41/refusal-directions/Hy4.1-Flash-refusal-direction.gguf:1.0 --tp 4
+```
+
+On [Inkling 2 Mini](https://huggingface.co/alesha-pro/Inkling-2-Mini-GSQ-RCO-Uncensored-GGUF), use the bank fitted to your quant on one CUDA GPU.
+The default scale uses the native bank. For a visit/stream_moe bank,
+`--cvec-scale 0.8 --cvec-layers 1:23` after the vector changes the strength and physical layer range.
+
+[DeepSeek V4.1-Flash](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) runs with its Engram sidecar. The executable rejects
+`--cvec` on both platforms. Use the standard launch.
+
 ## Serve a model with a run config
 
 Use a trusted configuration file with an `exe` matching your binary.

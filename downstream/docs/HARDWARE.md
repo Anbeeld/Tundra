@@ -16,7 +16,18 @@ the card. The measured speeds here cover one RTX 3090.
 | RTX A6000 | 48 GB | `sm_86` | Use `ampere-first`. |
 | A100 | 40 or 80 GB | `sm_80` | Use `ampere-80` or `ampere-pair`. |
 
-The optional SM86 versions of Nano and Glimmer are Linux targets.
+## Choosing weights
+
+Start with the [model commands](../../README.md#models). Use one folder per pack.
+
+- [Qwen4 GSQ-RCO](https://huggingface.co/alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF) and [Qwen4 Unsloth Dynamic](https://huggingface.co/alesha-pro/Qwen4-35B-A3B-Uncensored-GGUF) use the standard build. Allow extra disk space for the trunk and pack.
+- [Flash-Next](https://huggingface.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF) and [Coder](https://huggingface.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Coder-Strata-GGUF) use the flash_next build. Put the second shard on fast storage. The [Looped checkpoint](https://huggingface.co/alesha-pro/Looped-Qwen3.8-Flash-Next) goes with the full model.
+- [Hy4.1-Flash](https://huggingface.co/alesha-pro/Hy4.1-Flash-Uncensored) supports one, two or four cards. Keep Maya-S and Engram together.
+- [Nano MXFP4](https://huggingface.co/alesha-pro/Mistral-5-Nano-95B-A7B-Uncensored-Strata) includes Pixtral and MTP. Its SM86 runner ships on both platforms.
+- [Muse-Glimmer](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-Uncensored-Strata) supports [runtime projection](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction) with the Linux SM86 runner. The Windows ZIP supports standard Glimmer.
+- [DeepSeek V4.1](https://huggingface.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1214-GSQ-RCO-GGUF) uses a separate Engram table. Its runner has no control-vector option.
+
+
 Glimmer accepts one, two or four GPUs. Multi-GPU capacity depends on
 the runner and weight layout. One card's result does not predict scaling.
 
@@ -91,10 +102,11 @@ reference actually used in each test.
 
 | Provider | Choices |
 | --- | --- |
+| **[alesha-pro](https://huggingface.co/alesha-pro/Inkling-2-Mini-GSQ-RCO-Uncensored-GGUF)** | IQ3_XXS, IQ3_S, IQ2_S and Q2_K_XL with matching refusal banks |
 | **Strata** | SQ-20 (19.37 GB), SQ-15 (14.35 GB), SQ-10 (10.47 GB) |
 | **GSQ-RCO** | IQ3\_S (11.43 GB) |
 | **Unsloth** | UD-Q4\_K\_XL (17.63 GB) |
 
 SQ-20 is made for a 24 GiB graphics card, SQ-15 for 16 GiB and SQ-10 for 12 GiB. A 4 GiB card is enough to start.
 
-[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata) · [GSQ-RCO GGUF file](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF) · [Unsloth GGUF files](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)
+[Weights, DSpark, Vision and vectors](https://huggingface.co/alesha-pro/Inkling-2-Mini-GSQ-RCO-Uncensored-GGUF) · [Strata packs on Hugging Face](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata) · [GSQ-RCO GGUF file](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF) · [Unsloth GGUF files](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)

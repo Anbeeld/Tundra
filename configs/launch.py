@@ -82,7 +82,7 @@ def configure(a):
             if not vector:
                 raise ValueError(f"{key} requires --cvec")
             args.extend([key, str(value)])
-    return dict(arch="hy4-flash", backend="cuda", model_name="hy4-flash", parallel=1,
+    return dict(arch="hy4-flash", backend="cuda", model_name="hy4-flash", port=8080, parallel=1,
                 exe=str(engine()), cwd=str(root), tokenizer=str(root / "tokenizer"), args=args, env=env)
 
 

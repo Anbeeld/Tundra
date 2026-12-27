@@ -216,7 +216,7 @@ class GrammarTests(unittest.TestCase):
         self.assertRefused(["--offload", "disk"], "--offload: vram, ram or nvme is expected, got 'disk'")
         self.assertRefused(["--specdec", "dflash"], "--specdec: auto, dflash2, dfly, dspark, mtp or off is expected")
         self.assertRefused(["--expert-predictor", "net.bin"], "--expert-predictor: a .gguf file is expected")
-        self.assertRefused(["--looped-adapter", "loop.safetensors"], "--looped-adapter: a .gguf file is expected")
+        self.assertEqual(parse(["--looped-adapter", "loop.safetensors"])[0].looped_adapter, at("loop.safetensors"))
         self.assertEqual(parse(["--expert-predictor", "NET.GGUF"])[0].expert_predictor, at("NET.GGUF"))
         for flag in ("--tp", "--ep", "--offload", "--specdec", "--expert-predictor", "--cvec", "--cvec-scale", "--cvec-layers",
                      "--router-plugin", "--looped-adapter"):
@@ -486,7 +486,7 @@ class FamilyTests(unittest.TestCase):
         self.assertTrue(all(rules.context and rules.context[0].startswith("--") for rules in table.values()))   # every engine has a context flag
         self.assertEqual({name: rules.context[0] for name, rules in table.items() if rules.context[0] != "--max-context"},
                          {"hy41": "--context", "nano": "--ctx", "ling32": "--ctx"})
-        self.assertEqual({name for name, rules in table.items() if rules.cvec}, {"hy41", "qwen4", "inkling"})
+        self.assertEqual({name for name, rules in table.items() if rules.cvec}, {"hy41", "qwen4", "inkling", "glimmer", "nano"})
         self.assertEqual({name for name, rules in table.items() if rules.looped_adapter}, {"qwen4"})
         self.assertFalse(any(rules.expert_predictor or rules.router_plugin for rules in table.values()))
         for name, rules in table.items():
@@ -561,6 +561,26 @@ class CliTests(unittest.TestCase):
             except SystemExit as exc:
                 code = exc.code
         return code, out.getvalue(), err.getvalue()
+
+    @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
+    def test_glimmer_sm86_uses_the_dedicated_frontend(self):
+        cfg = json.loads(self.config.read_text())
+        runner = self.root / "tundra-glimmer-sm86"
+        Path(cfg["exe"]).rename(runner)
+        cfg.update(exe=str(runner), arch="muse-glimmer", args=["--model-dir", str(self.root)])
+        self.config.write_text(json.dumps(cfg))
+        vec = str(self.root / "steer.gguf")
+        words = ["serve", "--config", str(self.config), "--cvec", vec]
+        code, out, err = self.run_cli(*words, "--plan", "--output", "json")
+        self.assertEqual(code, 0, err)
+        cmd = json.loads(out)["plan"]["server_argv"]
+        self.assertEqual(Path(cmd[0]).name, "glimmer_serve.py")
+        self.assertEqual(cmd[cmd.index("--cvec") + 1], vec)
+        self.assertEqual(self.run_cli(*words, "--plan", "--host", "0.0.0.0")[0], 2)
+        with mock.patch("subprocess.call", return_value=0) as start:
+            self.assertEqual(self.run_cli(*words)[0], 0)
+            self.assertEqual(start.call_args.args[0][1:], cmd)
+            self.assertNotIn("TUNDRA_CVEC", start.call_args.kwargs["env"])
 
     def test_serve_help_lists_the_flags(self):
         code, out, _ = self.run_cli("serve", "--help")

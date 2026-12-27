@@ -46,7 +46,10 @@ def test_readme_mirror():
 
     assert LINK.sub(relative, source) == mirror
     assert len(source.splitlines()) <= 150
-    assert source.count("<details>") == source.count("</details>") == 6
+    assert source.count("<details>") == source.count("</details>") == 1
+    assert len(re.findall(r"^### <(?:img|picture)", source, re.MULTILINE)) == 7
+    assert "modular" not in source.lower() and not re.search(r"^\|", source, re.MULTILINE)
+    assert source.count("bin/tundra serve --config ") >= 13
     assert "](engine/src/glimmer/sm86/README.md)" in source
     for theme in ("dark", "light"):
         assert f"downstream/brand/assets/tundra-wordmark-{theme}.svg" in source

@@ -1013,6 +1013,25 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
             "ready_file": ready_path,
             "engine_exe": cfg["exe"], "engine_argv": _redact_argv(engine_argv),
             "notes": [line for line in (moved_notes.getvalue() + notes.getvalue()).splitlines() if line]}
+    # The SM86 Glimmer runner speaks ATEM. Only its dedicated frontend can drive it.
+    if Path(cfg["exe"]).name == "tundra-glimmer-sm86" and getattr(cli, "engine", "strata") == "strata":
+        if effective_cfg.get(modular_env.MARK, {}).get("disable") or getattr(cli, "output", None) == "jsonl":
+            raise ProfileError("Glimmer SM86 does not support capability switches or lifecycle events", 2)
+        if host != "127.0.0.1" or (raw_key and not explicit_no_key(raw_key)) or values["offline"] or ready_path:
+            raise ProfileError("Glimmer SM86 requires loopback without API keys, --offline or --ready-file", 2)
+        if any(values[k] for k in ("parallel", "batch_groups", "max_queue", "queue_timeout", "batch_telemetry")):
+            raise ProfileError("Glimmer SM86 serves one request at a time without queue options", 2)
+        frontend = Path(__file__).resolve().parents[2] / "glimmer_serve.py"
+        if not frontend.exists():
+            frontend = frontend.parent / "engine/src/glimmer/sm86/glimmer_serve.py"
+        words = list(engine_argv)
+        allowed = {"--model-dir", "--gguf", "--draft-gguf", "--capacity", "--vision-device",
+                   "--cvec", "--cvec-scale", "--cvec-layers"}
+        if len(words) % 2 or any(w not in allowed for w in words[::2]):
+            raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
+        server_args = [str(frontend), "serve", "--runner", cfg["exe"], *words,
+                       "--host", host, "--port", str(values["port"])]
+        plan["server_argv"] = server_args
     return plan, server_args
 
 
@@ -1129,6 +1148,9 @@ def _serve(a: argparse.Namespace) -> int:
         raise
     if a.plan:
         return _success({"plan": plan}, machine=a.output == "json")
+    if Path(plan["engine_exe"]).name == "tundra-glimmer-sm86" and a.engine == "strata":
+        from serve import modular_env
+        return subprocess.call([sys.executable, *args], env=modular_env.scrub(os.environ.copy()))
     # (#7418) `serve` starts the server in this process, not through the runtime start that points a run config's paths at the current Control / engine folder
     # after an update removed the old one: llama-swap and every other `strata serve --profile` start failed with FileNotFoundError until one `strata launch`.
     from strata_control import cfg_paths

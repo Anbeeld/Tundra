@@ -10,9 +10,9 @@ family's engine cannot take stops the start with a ModularFlagError (exit code 2
               --ep N                                                                                      (one group for each vector, in order)
     qwen4     -           --ple-io ram | --ple-io direct               "drafting": dflash2 | mtp | off    --control-vector-scaled FILE:S,...
                           --mmap-experts                                                                  --control-vector-layer-range A B
-    glimmer   -           -                                            --draft FILE kept | left out       -
-    nano      -           ram is the engine's own rule                 --mtp 1 | --mtp 0                  -
-    inkling   -           --ssd-experts left out | added               --draft dspark | --draft off       --control-bank FILE
+    glimmer   -           -                                            --draft FILE kept | left out       --cvec FILE (SM86)
+    nano      -           ram is the engine's own rule                 --mtp 1 | --mtp 0                  --cvec FILE (SM86)
+    inkling   -           --ssd-experts left out | added               --draft dspark | --draft off       --control-bank FILE or --cvec FILE
     dsv41     --tp N      --mmap-experts off | on                      "drafting": auto | off             -
 
     --looped-adapter FILE     qwen4: --loop-adapter FILE
@@ -255,7 +255,34 @@ def _qwen4(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
         args.put("--prompt-cache", "0")
 
 
+def _native_vector(args, config, label, last, runner=None):
+    if not config.cvec:
+        return
+    exe = str(args.cfg.get("exe", "")).replace("\\", "/").split("/")[-1].lower().removesuffix(".exe")
+    if runner and exe != runner:
+        _refuse("--cvec", label + " does not take it", "use " + runner)
+    vec = config.cvec[0]
+    if vec.layer_begin > last or vec.layer_end > last:
+        _refuse("--cvec-layers", label, f"last layer is {last}")
+    for flag in ("--control-bank", "--cvec", "--cvec-scale", "--cvec-layers"):
+        args.drop(flag, 2 if flag == "--cvec-layers" else 1)
+    if not runner and not vec.ranged() and vec.scale == 1:
+        args.put("--control-bank", vec.path)
+        return
+    args.put("--cvec", vec.path)
+    args.put("--cvec-scale", _number(vec.scale))
+    if vec.ranged():
+        args.put("--cvec-layers", f"{vec.layer_begin}:{last if vec.layer_end < 0 else vec.layer_end}")
+
+
 def _glimmer(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
+    _native_vector(args, config, label, 51, "tundra-glimmer-sm86")
+    if args.has("--model-dir"):
+        if config.specdec == "off":
+            _refuse("--specdec off", label, "use the standard runner or the SM86 frontend with --no-draft")
+        if config.specdec == "dflash2" and args.has("--gguf") and not args.has("--draft-gguf"):
+            _refuse("--specdec dflash2", label, "set --draft-gguf in the profile")
+        return
     if config.specdec == "off":
         args.drop("--draft")
     elif config.specdec == "dflash2" and args.value("--draft") is None:
@@ -263,6 +290,7 @@ def _glimmer(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
 
 
 def _nano(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
+    _native_vector(args, config, label, 39, "tundra-nemochonk-sm86")
     if config.specdec == "off":
         cfg.pop("nemochonk_dmtp5", None)             # the drafter's key: a key that is gone means off (serve/nemochonk_kind.py)
         for flag in ("--dmtp5", "--spec-pack", "--mtp-dir", "--mtp-gguf"):
@@ -283,8 +311,7 @@ def _inkling(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
     elif config.specdec == "dspark":
         cfg["drafting"] = "dspark"
         args.put("--draft", "dspark")
-    if config.cvec:
-        args.put("--control-bank", config.cvec[0].path)
+    _native_vector(args, config, label, 23)
 
 
 def _dsv41(args: _Args, config, cfg: dict, env: dict, label: str) -> None:

@@ -5,7 +5,9 @@
 #include <string>
 #include <vector>
 #ifdef STRATA_BRAND_PREFIX
-#ifndef _WIN32
+#if defined(__APPLE__)
+#include <crt_externs.h>
+#elif !defined(_WIN32)
 #include <unistd.h>
 #endif
 namespace strata::platform {
@@ -27,6 +29,8 @@ inline void import_brand_env() {
     std::vector<std::string> suffixes;
 #ifdef _WIN32
     auto env = _environ;
+#elif defined(__APPLE__)
+    auto env = *_NSGetEnviron();
 #else
     auto env = ::environ;
 #endif
@@ -51,5 +55,10 @@ inline void import_brand_env() {
 #endif
     }
 }
+#if defined(__APPLE__)
+// Mach-O orders constructors by object file. Import before this header's
+// consumers snapshot settings, even when env_alias.cpp is linked last.
+inline const bool brand_env_ready = (import_brand_env(), true);
+#endif
 }
 #endif
