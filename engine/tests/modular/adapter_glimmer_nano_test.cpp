@@ -85,13 +85,12 @@ void contracts() {
 #ifdef SM_GN_CORE
     auto& registry = core::AdapterRegistry::instance();
     check(registry.find_by_family("glimmer") && registry.find_by_family("nano"), "missing registrar");
-    const char* argv[] = {"test", "--tp", "2", "--parallel", "tp", "--offload", "ram", "--specdec", "auto"};
+    const char* argv[] = {"test", "--tp", "2", "--parallel", "tp", "--offload", "vram", "--specdec", "auto"};
     const auto parsed = core::parse_cli(9, argv, {.check_files=false, .read_environment=false});
     check(parsed.ok() && parsed.passthrough.empty(), "modular CLI parse");
-    auto g2 = glimmer.plan({&parsed.config}), n2 = nano.plan({&parsed.config});
-    check(g2.ranks.size() == 2 && g2.ranks[1].query_begin == 16 && g2.ranks[1].kv_begin == 1 &&
-          n2.ranks.size() == 2 && n2.ranks[1].query_begin == 8 && n2.ranks[1].kv_begin == 0 &&
-          n2.config.offload_tier == core::OffloadTier::RAM, "CLI --tp 2");
+    auto g2 = glimmer.plan({&parsed.config});
+    check(g2.ranks.size() == 2 && g2.ranks[1].query_begin == 16 && g2.ranks[1].kv_begin == 1, "CLI --tp 2");
+    invalid([&]{ nano.plan({&parsed.config}); });
 #endif
 #ifdef SM_GN_PLUGINS
     hooks();
@@ -99,36 +98,50 @@ void contracts() {
     check(c.defaults.vision && c.defaults.prompt_cache && c.defaults.tools && c.defaults.thinking, "defaults");
     for (auto cap : {glimmer.capabilities(), nano.capabilities()})
         check(cap.supports_vision && cap.supports_prompt_cache && cap.supports_tools &&
-              cap.supports_thinking && cap.supports_tp && cap.supports_hybrid_parallel, "capability");
-    check(glimmer.capabilities().family_id == "glimmer" && !glimmer.capabilities().is_moe, "dense Glimmer");
+              cap.supports_thinking && cap.supports_tp && !cap.supports_hybrid_parallel, "capability");
+    check(glimmer.capabilities().family_id == "glimmer" && !glimmer.capabilities().is_moe &&
+          !glimmer.capabilities().supports_ep, "dense Glimmer");
     check(nano.capabilities().family_id == "nano" && nano.capabilities().is_moe, "Nano MoE");
     check(glimmer.probe_gguf("muse-glimmer", "") && !glimmer.probe_gguf("dflash", "Muse-Glimmer-1.5"), "arch");
     check(nano.probe_gguf("nemochonk", "") && !nano.probe_gguf("nemochonk", "NemoChonk-Flash-422B"), "arch");
     for (int tp : {1, 2, 4}) for (int ep : {1, 2, 4}) {
         c.tp_degree = tp;
         c.ep_degree = ep;
-        const auto g = glimmer.plan(ctx), n = nano.plan(ctx);
-        check(int(g.ranks.size()) == (tp*ep <= 4 ? tp*ep : std::max(tp,ep)), "world size");
-        check(g.ranks.size() == n.ranks.size(), "different topology");
-        for (std::size_t i = 0; i < n.ranks.size(); ++i) {
-            const auto a = g.ranks[i], b = n.ranks[i];
+        if (ep > 1) invalid([&]{ glimmer.plan(ctx); });
+        else {
+          const auto g = glimmer.plan(ctx);
+          check(int(g.ranks.size()) == tp, "world size");
+          for (std::size_t i = 0; i < g.ranks.size(); ++i) {
+            const auto a = g.ranks[i];
             check(a.query_count * tp == 32 && a.query_begin == int(i%tp)*a.query_count, "Glimmer heads");
             check(a.ffn_begin == int(i)*a.ffn_count && a.ffn_count*g.ranks.size() == 19968, "SwiGLU");
             check(a.kv_begin == int(i%tp)*2/tp && a.kv_count == std::max(1,2/tp), "GQA replication");
+          }
+        }
+        if (tp == 2 || ep == 4 || (tp > 1 && ep > 1)) {
+            invalid([&]{ nano.plan(ctx); });
+            continue;
+        }
+        const auto n = nano.plan(ctx);
+        check(n.config.specdec_kind == (tp*ep == 1 ? core::SpecDecKind::Off : core::SpecDecKind::MTP), "Nano auto");
+        for (std::size_t i = 0; i < n.ranks.size(); ++i) {
+            const auto b = n.ranks[i];
             check(b.kv_count == 1 && !b.kv_begin && b.query_count * tp == 16, "MQA replication");
             check(b.expert_count*ep == 512 && b.expert_begin == int(i*ep/n.ranks.size())*b.expert_count, "EP");
         }
     }
     c = {};
-    c.tp_degree = 2;
+    c.ep_degree = 2;
     c.device_ids = {2, 3};
     check(nano.plan(ctx).ranks[1].device == 3, "device ordering");
-    check(nano.plan(ctx).layout == NativeLayout::Split, "TP2 is not the four-way butterfly");
     c.device_ids = {2, 2};
     invalid([&]{ nano.plan(ctx); });
     c = {};
     c.ep_degree = 2;
     check(nano.plan(ctx).layout == NativeLayout::PeerExperts, "peer expert dispatch");
+    c.offload_tier = core::OffloadTier::RAM;
+    invalid([&]{ nano.plan(ctx); });
+    invalid([&]{ glimmer.plan(ctx); });
     c = {};
     c.tp_degree = 4;
     check(nano.plan(ctx).layout == NativeLayout::TensorFour, "TP4 dispatch");
@@ -151,7 +164,10 @@ void contracts() {
         c.offload_tier = tier;
         auto p = nano.plan(ctx).config;
         check(p.offload_tier == tier && p.expert_profile_path == "heat" && p.vram_hot_slots == 203, "prior");
-        check(p.specdec_kind == core::SpecDecKind::MTP && p.specdec_max_draft == 3, "MTP-3");
+        check(p.specdec_kind == core::SpecDecKind::Off, "split defaults to base");
+        c.specdec_kind = core::SpecDecKind::MTP;
+        check(nano.plan(ctx).config.specdec_max_draft == 3, "explicit MTP-3");
+        c.specdec_kind = core::SpecDecKind::Auto;
     }
     Trace s;
     std::vector<int> out{5};
@@ -163,11 +179,22 @@ void contracts() {
     check(s.prefill(ids,1) && s.input == std::vector<int>({1,2,3,7,1}), "partial reset");
     s.reset_kv();
     check(s.decode_step() == -1 && s.input.empty(), "full reset");
+    struct Failure : Trace {
+        int start(const std::vector<int>& v) override {
+            if (v.back() == 2) return -1;
+            if (v.back() == 3) throw std::invalid_argument("prefill failed");
+            return Trace::start(v);
+        }
+    } fail;
+    check(fail.prefill(ids,1) && !fail.prefill(ids+1,1), "negative start");
+    invalid([&]{ fail.prefill(ids+2,1); });
+    check(fail.prefill(ids,1) && fail.input == std::vector<int>({1,1}), "failed prefill mutated history");
 }
 
 // Optional hardware test: pass the model and the identical prompt to both
 // modes. Never manufacture tokens or compare a draft against itself.
-void live(bool glimmer, const std::string& model, const std::string& companion, const char* prompt) {
+void live(bool glimmer, const std::string& model, const std::string& companion, const char* prompt,
+          const char* cvec, const char* reference) {
     GlimmerAdapter g;
     NanoAdapter n;
     core::IModelAdapter* adapter = glimmer ? static_cast<core::IModelAdapter*>(&g) : &n;
@@ -188,8 +215,17 @@ void live(bool glimmer, const std::string& model, const std::string& companion, 
     for (int id; input >> id;) tokens.push_back(id);
     check(input.eof() && !tokens.empty(), "missing token fixture");
     const std::size_t count = glimmer ? 128 : 400;
-    for (auto mode : {core::SpecDecKind::Off, adapter->capabilities().native_specdec}) {
+    if (cvec) {
+        c.control_vectors.push_back({cvec});
+        std::ifstream native(reference);
+        for (int id; native >> id;) baseline.push_back(id);
+        check(native.eof() && baseline.size() == count, "expected native --cvec token IDs");
+    }
+    for (auto mode : {glimmer ? core::SpecDecKind::Off : core::SpecDecKind::Auto, adapter->capabilities().native_specdec}) {
+        if (cvec && mode == core::SpecDecKind::Off) continue; // compare graph to the supplied native graph
         c.specdec_kind = mode;
+        if (!glimmer && mode == core::SpecDecKind::Auto)
+            check(n.plan({&c}).config.specdec_kind == core::SpecDecKind::Off, "live split auto");
         auto session = adapter->create_session({&c});
         using Clock = std::chrono::steady_clock;
         auto start = Clock::now();
@@ -204,13 +240,13 @@ void live(bool glimmer, const std::string& model, const std::string& companion, 
         }
         auto end = Clock::now();
         ids.resize(count);
-        std::cout << (mode == core::SpecDecKind::Off ? "base" : "spec")
+        std::cout << (mode == adapter->capabilities().native_specdec ? "spec" : "base")
                   << " PP=" << tokens.size()/std::chrono::duration<double>(first-start).count()
                   << " TG=" << (count-1)/std::chrono::duration<double>(end-first).count() << "\nids:";
         for (int v : ids) std::cout << " " << v;
         std::cout << std::endl;
         if (baseline.empty()) baseline = ids;
-        else check(ids == baseline, "base/spec ID mismatch");
+        else check(ids == baseline, cvec ? "native --cvec ID mismatch" : "base/spec ID mismatch");
     }
     std::cout << count << "/" << count << " matching IDs\n";
 }
@@ -219,9 +255,10 @@ void live(bool glimmer, const std::string& model, const std::string& companion, 
 int main(int argc, char** argv) try {
     contracts();
     if (argc != 1) {
-        check(argc == 5 && (std::string(argv[1]) == "glimmer" || std::string(argv[1]) == "nano"),
-              "expected: glimmer|nano MODEL DRAFT_OR_PROFILE IDS");
-        live(std::string(argv[1]) == "glimmer", argv[2], argv[3], argv[4]);
+        const bool glimmer = std::string(argv[1]) == "glimmer";
+        check((argc == 5 && (glimmer || std::string(argv[1]) == "nano")) || (argc == 7 && glimmer),
+              "expected: glimmer|nano MODEL DRAFT_OR_PROFILE IDS [CVEC NATIVE_IDS]");
+        live(glimmer, argv[2], argv[3], argv[4], argc == 7 ? argv[5] : nullptr, argc == 7 ? argv[6] : nullptr);
     }
     std::cout << "adapter_glimmer_nano_test PASS\n";
     return 0;

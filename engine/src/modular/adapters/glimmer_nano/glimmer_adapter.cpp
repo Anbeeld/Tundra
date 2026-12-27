@@ -7,6 +7,7 @@
 #ifdef SM_GN_CORE
 #include "shuntmod/core/adapter_registry.hpp"
 SHUNTMOD_REGISTER_ADAPTER(glimmer, shuntmod::adapters::GlimmerAdapter)
+SHUNTMOD_ADAPTER_ANCHOR(glimmer)
 #endif
 #ifdef SM_GN_PARALLEL
 #include "shuntmod/parallel/parallel_engine.hpp"
@@ -31,6 +32,14 @@ AdapterPlan detail::make_plan(const core::RuntimeContext& ctx, core::ModelCapabi
         c.parallel_mode = tp > 1 ? (ep > 1 ? Mode::Hybrid : Mode::TP) : ep > 1 ? Mode::EP : Mode::Single;
     if ((c.parallel_mode == Mode::TP && ep != 1) || (c.parallel_mode == Mode::EP && tp != 1))
         throw std::invalid_argument("parallel mode and degrees disagree");
+    if (c.parallel_mode == Mode::Hybrid || (tp > 1 && ep > 1))
+        throw std::invalid_argument("native runner does not support --parallel hybrid");
+    if (!caps.supports_ep && (ep > 1 || c.parallel_mode == Mode::EP))
+        throw std::invalid_argument("dense Glimmer does not support --ep");
+    if (!caps.is_moe && c.offload_tier != core::OffloadTier::VRAM)
+        throw std::invalid_argument("dense Glimmer has no experts to offload");
+    if (!c.router_plugin_spec.empty() || !c.looped_adapter_path.empty())
+        throw std::invalid_argument("native runner has fixed routing and layer order");
     if (c.specdec_kind != Kind::Auto && c.specdec_kind != Kind::Off && c.specdec_kind != caps.native_specdec)
         throw std::invalid_argument("incompatible speculative decoder");
     if (c.specdec_max_draft < 0 || c.cpu_lane_threads < 0)
@@ -87,6 +96,7 @@ AdapterPlan detail::make_plan(const core::RuntimeContext& ctx, core::ModelCapabi
 core::ModelCapabilities GlimmerAdapter::capabilities() const noexcept {
     core::ModelCapabilities result{"glimmer"};
     result.is_moe = false;
+    result.supports_ep = result.supports_hybrid_parallel = false;
     result.supports_vision = true;
     result.native_specdec = Kind::DFlash2;
     return result;

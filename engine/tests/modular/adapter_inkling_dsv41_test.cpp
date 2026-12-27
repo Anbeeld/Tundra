@@ -16,6 +16,7 @@
 #endif
 #ifdef SHUNTMOD_LOOPED_CUDA
 #include "../../../downstream/looped/identity.hpp"
+#include "strata/kernels/control_bank.hpp"
 #endif
 #if defined(SHUNTMOD_LOOPED_CUDA) || defined(SHUNTMOD_MODEL_EXPERTS)
 #include <cuda_runtime_api.h>
@@ -95,6 +96,15 @@ void host() {
     ExecutionConfig c;
     c.model_path = "missing/base.gguf";
     RuntimeContext ctx{&c};
+    c.parallel_mode = ParallelMode::Hybrid;
+    rejects([&]{ adapters::detail::prepare(ctx, ink.capabilities()); });
+    c.parallel_mode = ParallelMode::Single;
+    c.tp_degree = 2;
+    rejects([&]{ adapters::detail::prepare(ctx, ink.capabilities()); });
+    c.tp_degree = 1;
+    c.ep_degree = 4;
+    rejects([&]{ adapters::detail::prepare(ctx, ink.capabilities()); });
+    c.ep_degree = 1;
     rejects([&]{ ink.create_session({}); });
     c.specdec_kind = SpecDecKind::DFly;
     rejects([&]{ ink.create_session(ctx); });
@@ -285,6 +295,32 @@ void live(const char* family, const char* path, const char* drafter) {
     }
 }
 #ifdef SHUNTMOD_LOOPED_CUDA
+void scaled_bank(const char* gguf) {
+    constexpr int width = 2304, layers = 24, visits = 48;
+    const auto bank = strata::kernels::ControlBank::load(gguf, width, layers, visits);
+    check(bank.points == visits, "expected a visit bank");
+    int visit = 0;
+    auto row = [&]{ return bank.directions.data() + visit * bank.k * width; };
+    while (visit < visits && std::all_of(row(), row()+width, [](float x){ return x == 0; })) ++visit;
+    check(visit < visits, "empty directions");
+    const int layer = visit < 6 ? visit : visit < 42 ? 6 + (visit-6)%12 : visit-24;
+    ExecutionConfig c;
+    c.control_vectors.push_back({gguf, .5f, layer, layer});
+    c.device_ids = {0};
+    adapters::detail::SessionHooks hooks({&c}, c, InklingAdapter{}.capabilities(), false);
+    float* x = nullptr;
+    check(cudaMallocManaged(reinterpret_cast<void**>(&x), width*sizeof(float)) == cudaSuccess, "bank allocation");
+    std::copy_n(row(), width, x);
+    hooks.after_layer((layer+1)%layers, visit, x, 1, width, nullptr);
+    check(cudaDeviceSynchronize() == cudaSuccess && std::equal(row(), row()+width, x), "slice leaked");
+    hooks.after_layer(layer, visit, x, 1, width, nullptr);
+    check(cudaDeviceSynchronize() == cudaSuccess, "visit projection");
+    for (int i=0; i<width; ++i)
+        check(std::abs(x[i] - row()[i]*(1.f-.5f*bank.scale)) < 1e-5f, "incorrect scaled projection");
+    cudaFree(x);
+    std::cout << "PASS Inkling scaled and sliced visit bank on GPU\n";
+}
+
 void looped(const char* gguf) {
     ModelGeometry base{"qwen4exp", 48, 32};
     PluginCreateInfo info{PluginKind::LoopedAdapter, "looped", gguf, {}, nullptr, &base};
@@ -320,6 +356,7 @@ int main(int argc, char** argv) try {
 #endif
 #ifdef SHUNTMOD_LOOPED_CUDA
     if (argc == 3 && std::string_view(argv[1]) == "looped") { looped(argv[2]); return 0; }
+    if (argc == 3 && std::string_view(argv[1]) == "scaled") { scaled_bank(argv[2]); return 0; }
 #endif
     if (argc != 4) throw std::invalid_argument("expected FAMILY MODEL DRAFTER|off or looped FIXTURE");
     live(argv[1], argv[2], argv[3]);

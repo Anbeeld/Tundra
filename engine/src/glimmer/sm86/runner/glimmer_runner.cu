@@ -1345,13 +1345,15 @@ int glimmer::runner_main(int argc,char** argv){
         string path=setting("GLIMMER_CVEC",""),scale=setting("GLIMMER_CVEC_SCALE","1.0");
         string layers=setting("GLIMMER_CVEC_LAYERS","1:51");
         string gguf_path,draft_path;
-        bool serve=false,no_draft=false;
+        bool serve=false,no_draft=false,vision=true,reuse=true,explicit_devices=false;
         double budget=0; // MiB for the whole process on each GPU
         int devices=1,capacity=12288;
         int pos=1;
         for(int i=1;i<argc;i++){
             string key=argv[i];
             if(key=="--serve-stdio")serve=true;
+            else if(key=="--no-vision")vision=false;
+            else if(key=="--no-prompt-cache")reuse=false;
 #ifdef GLIMMER_GGUF
             else if(key=="--gguf"||key=="--draft-gguf"){
                 require(++i<argc&&std::filesystem::path(argv[i]).extension()==".gguf","expected .gguf path");
@@ -1371,12 +1373,16 @@ int glimmer::runner_main(int argc,char** argv){
                 if(unit=="G")budget*=1024;
             }else if(key=="--gpu-embed")setenv("GLIMMER_GPU_EMBED","1",1);
 #endif
-            else if(key=="--gpus"||key=="--capacity"||key=="--max-context"||key=="--max-ctx"){
+            else if(key=="--gpus"||key=="--tensor-degree"||key=="--capacity"||key=="--max-context"||key=="--max-ctx"){
                 require(++i<argc,"missing "+key+" value");
                 size_t used=0;
                 int value=std::stoi(argv[i],&used);
                 require(used==strlen(argv[i]),"invalid "+key);
-                (key=="--gpus"?devices:capacity)=value;
+                (key=="--gpus"||key=="--tensor-degree"?devices:capacity)=value;
+                if(key=="--tensor-degree") {
+                    require(value==1||value==2||value==4,"invalid tensor degree");
+                    explicit_devices=true;
+                }
             }else if(key=="--cvec"||key=="--cvec-scale"||key=="--cvec-layers"){
                 require(++i<argc && *argv[i],"missing "+key+" value");
                 (key=="--cvec"?path:key=="--cvec-scale"?scale:layers)=argv[i];
@@ -1412,7 +1418,11 @@ int glimmer::runner_main(int argc,char** argv){
             }
         }else tests.push_back({argv[2],argv[3],argv[4],argv[5],argv[7],std::stoi(argv[6])});
         require(serve||!tests.empty(),"no tests");
-        for(auto& t:tests){t.load();cap=std::max(cap,int(t.ids.size())+t.tokens+16);}
+        for(auto& t:tests){
+            if(no_draft)t.mode="serial";
+            if(explicit_devices)t.topology=std::to_string(devices);
+            t.load();cap=std::max(cap,int(t.ids.size())+t.tokens+16);
+        }
         double started=now();
         bool need_draft=(serve&&!no_draft)||std::any_of(tests.begin(),tests.end(),[](const Case& t){
             return t.mode!="serial"&&!getenv("GLIMMER_TEACHER");
@@ -1436,6 +1446,11 @@ int glimmer::runner_main(int argc,char** argv){
                 Options options;
                 if(!parse_request(line,capacity,V,request.ids,request.tokens,&options)){
                     cout<<"{\"error\":\"invalid ids, output budget, capacity or sampling options\"}"<<std::endl;
+                    continue;
+                }
+                if(!reuse)options.reuse=false;
+                if(options.image_rows&&!vision){
+                    cout<<"{\"error\":\"vision is disabled\"}"<<std::endl;
                     continue;
                 }
                 if(options.image_rows){

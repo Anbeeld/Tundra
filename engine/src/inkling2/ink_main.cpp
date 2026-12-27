@@ -19,6 +19,11 @@
 #include "ink_serve.h"
 #include "ink_tail_kl.h"
 #include "ink_vision.h"
+#ifdef SHUNTMOD_NATIVE_ENTRY
+#include "inkling_adapter.hpp"
+#include "native_session.hpp"
+#include "shuntmod/experts/expert_profile.hpp"
+#endif
 #include "strata/core/device_error_exit.hpp"
 #include "strata/core/volta_forever.hpp"
 #if defined(__linux__) && defined(INKLING_ENABLE_HIP)
@@ -1048,7 +1053,11 @@ static int cmd_spec_check(const std::string& model_path, const BackendOpts& bopt
     return rc;
 }
 
+#ifdef SHUNTMOD_NATIVE_ENTRY
+int main(int argc, char** argv, const shuntmod::core::ExecutionConfig& modular) {
+#else
 int main(int argc, char** argv) {
+#endif
 #if defined(__linux__) && defined(INKLING_ENABLE_HIP)
     if (const std::string nb = strata::platform::numa_balancing::keep_scanner_off(); !nb.empty()) {
         std::fprintf(stderr, "%s\n", nb.c_str());
@@ -1342,6 +1351,27 @@ int main(int argc, char** argv) {
         if (const char* e = std::getenv("STRATA_INK_SLOT_CACHE_MIB"); e && *e) cfg.slot_cache_bytes = std::max<long long>(0, std::atoll(e)) * 1048576LL;
     }
 
+#ifdef SHUNTMOD_NATIVE_ENTRY
+    std::unique_ptr<shuntmod::adapters::detail::SessionHooks> steering;
+    if (!modular.control_vectors.empty()) {
+        using shuntmod::adapters::InklingAdapter;
+        if (cfg.bopts.gpus != 1 || !cfg.bopts.layer_split.empty() || cfg.force_cpu)
+            throw std::invalid_argument("--cvec requires one Inkling CUDA device");
+        if (InklingAdapter::native_bank(modular)) {
+            cfg.bopts.control_bank = modular.control_vectors.front().path;
+        } else {
+            auto controls = modular;
+            controls.device_ids = {cfg.bopts.gpu_index};
+            steering = std::make_unique<shuntmod::adapters::detail::SessionHooks>(
+                shuntmod::core::RuntimeContext{}, controls, InklingAdapter{}.capabilities(), false);
+            cfg.bopts.layer_hooks = steering->layers();
+        }
+    }
+    if (!modular.expert_profile_path.empty() && (mode_info || mode_export || mode_selfcheck || mode_bench ||
+            spec_check_n > 0 || batch_check_n > 0 || ring_check_stride > 0 || !tkl_calib.empty() ||
+            !tgen_in.empty() || !tkl_corpus.empty() || !kld_ref.empty() || !dump_ref.empty()))
+        throw std::invalid_argument("Inkling --expert-profile requires generation or --serve");
+#endif
     if (mode_serve) {
         strata::core::set_serve_error_line(true);
     }
@@ -1443,6 +1473,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+#ifdef SHUNTMOD_NATIVE_ENTRY
+    if (!modular.expert_profile_path.empty()) {
+        if (mf.is_native_strata()) throw std::invalid_argument("native packs have an embedded load order");
+        const shuntmod::experts::ExpertProfile prior(mf.m.c.n_phys, mf.m.c.n_experts, modular.expert_profile_path);
+        mf.vram_load_order.assign(prior.ranked().begin(), prior.ranked().end());
+    }
+#endif
     auto backend = make_default_backend(cfg.force_cpu, &cfg.bopts);
     if (!backend->init(mf, cfg.bopts, err)) {
         if (mode_serve) proto("ERR init: %s", err.c_str());

@@ -206,7 +206,7 @@ int run_info(const std::string& model_dir) {
     return 0;
 }
 
-int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
+int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
     const auto& cfg = eng.config();
     const auto& pl  = eng.placement();
     const int total_gpu_experts = pl.total_vram_experts + pl.total_peer_experts;
@@ -380,6 +380,7 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts) {
             const int step_chunk = std::max(1, eng.max_chunk());
             bool prefill_err = false;
             bool stopped_prefill = false;
+            if (!prompt_cache) eng.reset_state();
             int reused = 0;
             size_t effective_prompt_tokens = ids.size();
             double pp_ms = 0.0;
@@ -756,7 +757,7 @@ int main(int argc, char** argv) {
     int gen_n = 128;
     int bench_tg = 128;
     int bench_repeats = 1;
-    bool explicit_gpu_ids = false;
+    bool explicit_gpu_ids = false, prompt_cache = true;
     bool peer_auto = false;
     int num_gpus_flag = -1;
     float temp = 0.0f, top_p = 1.0f, min_p = 0.005f;
@@ -778,6 +779,7 @@ int main(int argc, char** argv) {
         else if (a == "--info") do_info = true;
         else if (a == "--bench") do_bench = true;
         else if (a == "--serve") do_serve = true;
+        else if (a == "--no-prompt-cache") prompt_cache = false;
         else if (a == "--port") http_port = std::atoi(nx().c_str());
         else if (a == "--host") http_cfg.host = nx();
         else if (a == "--served-model-name") http_cfg.served_model_name = nx();
@@ -908,7 +910,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (do_serve) return run_serve(eng, opts);
+    if (do_serve) return run_serve(eng, opts, prompt_cache);
     if (http_port > 0) {
         http_cfg.port = http_port;
         http_cfg.default_reasoning_effort = reasoning_effort;

@@ -337,14 +337,14 @@ struct ServeBatchSlot {
     std::chrono::steady_clock::time_point start_tp{};
 };
 
-int run_serve_line_proto(GlimmerEngine& engine, int capacity, int gpus) {
+int run_serve_line_proto(GlimmerEngine& engine, int capacity, int gpus, bool prompt_cache) {
     const auto& cfg = engine.config();
     const auto& ri = engine.runtime_info();
     const int n_slots = std::max(1, engine.batch_slots());
     std::vector<ServeBatchSlot> slots(static_cast<size_t>(n_slots));
 
     std::printf("INFO engine=%s arch=muse-glimmer backend=cuda gpus=%d vocab=%d batch_slots=%d "
-                "kv_global=%s kv_swa=%s mtp=%d images=%d prefix_cache=1\n",
+                "kv_global=%s kv_swa=%s mtp=%d images=%d prefix_cache=%d\n",
                 kStrataGlimmerVersion,
                 gpus,
                 cfg.vocab_size,
@@ -352,7 +352,7 @@ int run_serve_line_proto(GlimmerEngine& engine, int capacity, int gpus) {
                 ri.global_kv_name.empty() ? "auto" : ri.global_kv_name.c_str(),
                 ri.swa_kv_name.empty() ? "auto" : ri.swa_kv_name.c_str(),
                 ri.dflash_loaded ? 1 : 0,
-                engine.has_mmproj() ? 1 : 0);
+                engine.has_mmproj() ? 1 : 0, int(prompt_cache));
     std::printf("READY %d stop\n", capacity);
     std::fflush(stdout);
 
@@ -641,6 +641,7 @@ int run_serve_line_proto(GlimmerEngine& engine, int capacity, int gpus) {
             std::fflush(stdout);
             continue;
         }
+        if (!prompt_cache) r.cache_prompt = false;
         bool bad = false;
         for (int32_t id : r.ids) bad = bad || id < 0 || id >= cfg.vocab_size;
         if (bad) {
@@ -1570,6 +1571,7 @@ void print_usage() {
 int main(int argc, char** argv) {
     try {
         bool serve_line_proto = false;
+        bool prompt_cache = true;
         bool serve_stdio = false;
         bool info_mode = false;
         bool info_kv = false;
@@ -1601,6 +1603,8 @@ int main(int argc, char** argv) {
                 info_path = argv[++i];
             } else if (a == "--export-tokenizer" && i + 2 < argc) {
                 return export_tokenizer(argv[i + 1], argv[i + 2]);
+            } else if (a == "--no-prompt-cache") {
+                prompt_cache = false;
             } else if (a == "--model" && i + 1 < argc) {
                 opts.target_gguf = argv[++i];
             } else if (a == "--draft" && i + 1 < argc) {
@@ -1794,7 +1798,7 @@ int main(int argc, char** argv) {
         }
 
         if (serve_line_proto) {
-            return run_serve_line_proto(engine, opts.max_context, opts.gpus);
+            return run_serve_line_proto(engine, opts.max_context, opts.gpus, prompt_cache);
         }
 
         if (serve_stdio) {

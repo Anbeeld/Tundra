@@ -6,8 +6,31 @@ endif()
 add_library(glimmer_nano_objects OBJECT glimmer_adapter.cpp nano_adapter.cpp)
 set(_gn glimmer_nano_objects)
 add_library(shuntmod_adapter_glimmer_nano INTERFACE)
-# Keep both registrars when the host only references AdapterRegistry.
-target_link_libraries(shuntmod_adapter_glimmer_nano INTERFACE ${_gn} $<TARGET_OBJECTS:${_gn}>)
+# The legacy and SM86 NcEngine classes have the same mangled names but
+# incompatible layouts. Legacy executables use their own session backend
+# and link the very same plans/registrars without either SM86 runtime.
+if(SHUNTMOD_MODULAR_CUDA)
+  add_library(glimmer_nano_host OBJECT glimmer_adapter.cpp nano_adapter.cpp)
+  target_compile_features(glimmer_nano_host PUBLIC cxx_std_20)
+  target_compile_definitions(glimmer_nano_host PRIVATE SM_GN_CORE SM_GN_PLUGINS)
+  target_link_libraries(glimmer_nano_host PUBLIC shuntmod_core shuntmod_plugins)
+  set(_host "$<BOOL:$<TARGET_PROPERTY:SM_LEGACY_HOST>>")
+  target_link_libraries(shuntmod_adapter_glimmer_nano INTERFACE
+    "$<${_host}:glimmer_nano_host;$<TARGET_OBJECTS:glimmer_nano_host>>"
+    "$<$<NOT:${_host}>:${_gn};$<TARGET_OBJECTS:${_gn}>>")
+  include(native_entry.cmake)
+  foreach(target strata-glimmer strata-nemochonk)
+    if(TARGET ${target})
+      set_property(TARGET ${target} PROPERTY SM_LEGACY_HOST ON)
+    endif()
+  endforeach()
+  shuntmod_native_entry(strata-glimmer glimmer glimmer/glimmer_main.cpp shuntmod_adapter_glimmer_nano)
+  shuntmod_native_entry(strata-glimmer-sm86 glimmer glimmer/sm86/runner/glimmer_main.cpp shuntmod_adapter_glimmer_nano)
+  shuntmod_native_entry(strata-nemochonk nano nemochonk/nc_main.cpp shuntmod_adapter_glimmer_nano)
+  shuntmod_native_entry(strata-nemochonk-sm86 nano nemochonk/sm86/nc_main.cpp shuntmod_adapter_glimmer_nano)
+else()
+  target_link_libraries(shuntmod_adapter_glimmer_nano INTERFACE ${_gn} $<TARGET_OBJECTS:${_gn}>)
+endif()
 target_compile_features(${_gn} PUBLIC cxx_std_20)
 target_include_directories(${_gn} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${_gn_engine}/include")
 foreach(lib core parallel experts plugins gpu_plugins)

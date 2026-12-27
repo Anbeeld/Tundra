@@ -12,6 +12,9 @@
 #endif
 #ifdef SHUNTMOD_MODEL_GPU_PLUGINS
 #include "shuntmod/gpu_plugins/expert_predictor_gpu.hpp"
+#ifdef SHUNTMOD_INKLING_CUDA
+#include "strata/kernels/control_bank.hpp"
+#endif
 #endif
 
 namespace shuntmod::adapters::detail {
@@ -23,7 +26,13 @@ ExecutionConfig prepare(const RuntimeContext& ctx, ModelCapabilities model) {
     auto c = *ctx.config;
     const auto degree = [](int n){ return n == 1 || n == 2 || n == 4; };
     if (!degree(c.tp_degree) || !degree(c.ep_degree)) throw std::invalid_argument("invalid TP/EP degree");
-    c.parallel_mode = derive_parallel_mode(c.tp_degree, c.ep_degree);
+    const auto mode = derive_parallel_mode(c.tp_degree, c.ep_degree);
+    if (c.parallel_mode != ParallelMode::Single && c.parallel_mode != mode)
+        throw std::invalid_argument("parallel mode and degrees disagree");
+    c.parallel_mode = mode;
+    if (auto errors = capability_errors(c, model); !errors.empty()) throw std::invalid_argument(errors.front());
+    if (model.family_id == "inkling" && c.ep_degree > 2)
+        throw std::invalid_argument("Inkling supports at most --ep 2");
     if (c.cpu_lane_threads < 0 || c.specdec_max_draft < 0 || c.specdec_max_draft > 15)
         throw std::invalid_argument("invalid CPU lane or draft budget");
     if (!c.router_plugin_spec.empty() || !c.looped_adapter_path.empty())
@@ -60,9 +69,11 @@ ExecutionConfig prepare(const RuntimeContext& ctx, ModelCapabilities model) {
             const auto file = dir / (ink ? "dspark-Inkling-2-Mini-Q8_0.gguf" : "ds-v4.1-flash-dfly2-b6-mxfp4-q8.gguf");
             if (fs::is_regular_file(file)) c.drafter_path = file.string();
         }
-        c.specdec_kind = resolve_specdec(c.specdec_kind, model);
-        if (!ink && c.drafter_path.empty() && !(ctx.hooks && ctx.hooks->has_drafter()))
+        if (!ink && c.drafter_path.empty() && !(ctx.hooks && ctx.hooks->has_drafter())) {
+            if (c.specdec_kind == SpecDecKind::DFly)
+                throw std::invalid_argument("DFly needs a matching B6 drafter");
             c.specdec_kind = SpecDecKind::Off;
+        } else c.specdec_kind = resolve_specdec(c.specdec_kind, model);
     }
     return c;
 }
@@ -79,6 +90,8 @@ struct SessionHooks::Impl {
 #ifdef SHUNTMOD_MODEL_GPU_PLUGINS
     std::unique_ptr<gpu_plugins::ExpertPredictorGPU> predictor;
     std::unique_ptr<gpu_plugins::ControlBankGPU> controls;
+    int first = 0, last = -1;
+    bool by_visit = false;
 #endif
 };
 
@@ -98,10 +111,46 @@ SessionHooks::SessionHooks(const RuntimeContext& ctx, const ExecutionConfig& c, 
     if (predict || steer) {
 #ifdef SHUNTMOD_MODEL_GPU_PLUGINS
         if (c.device_ids.size() != 1) throw std::invalid_argument("multi-device hooks must be attached per rank");
+        int previous;
+        if (cudaGetDevice(&previous) != cudaSuccess) throw std::runtime_error("cannot query CUDA device");
+        struct Restore { int device; ~Restore() { cudaSetDevice(device); } } restore{previous};
         if (cudaSetDevice(c.device_ids.front()) != cudaSuccess) throw std::runtime_error("cannot select CUDA device");
         if (predict) p.predictor = std::make_unique<gpu_plugins::ExpertPredictorGPU>(c.expert_predictor_path,
             gpu_plugins::PredictorShape{shape.layer_count, shape.hidden_dim, shape.expert_count, shape.expert_used_count}, *p.store);
-        if (steer) p.controls = std::make_unique<gpu_plugins::ControlBankGPU>(
+#ifdef SHUNTMOD_INKLING_CUDA
+        if (ink && steer && c.control_vectors.size() == 1 &&
+            strata::GgufFile(c.control_vectors.front().path).find("directions")) {
+            // The official bank is applied after the MoE residual. Visits of
+            // a repeated block have different bases; layer limits are physical.
+            const auto& v = c.control_vectors.front();
+            constexpr int visits = 48;
+            const auto native = strata::kernels::ControlBank::load(v.path, shape.hidden_dim, shape.layer_count, visits);
+            if (native.scope != strata::kernels::BankScope::visit ||
+                native.site != strata::kernels::BankSite::stream_moe)
+                throw std::invalid_argument("scaled Inkling banks require visit/stream_moe directions");
+            p.first = v.layer_begin;
+            p.last = v.layer_end < 0 ? shape.layer_count - 1 : v.layer_end;
+            if (p.first < 0 || p.first > p.last || p.last >= shape.layer_count)
+                throw std::invalid_argument("Inkling control layer must be in 0..23");
+            ControlVector cv;
+            cv.mode = ControlMode::Ablate;
+            cv.hidden_dim = native.dim;
+            for (int point = 0; point < visits; ++point) {
+                for (int j = 0; j < native.k; ++j) {
+                    auto row = native.directions.begin() + (point * native.k + j) * native.dim;
+                    if (std::all_of(row, row + native.dim, [](float x){ return x == 0; })) continue;
+                    cv.layers.push_back(point);
+                    cv.rows.insert(cv.rows.end(), row, row + native.dim);
+                }
+            }
+            ControlBank bank(visits, native.dim);
+            std::string error;
+            if (!bank.add(std::move(cv), native.scale * v.scale, 0, -1, &error)) throw std::invalid_argument(error);
+            p.controls = std::make_unique<gpu_plugins::ControlBankGPU>(bank);
+            p.by_visit = true;
+        }
+#endif
+        if (steer && !p.controls) p.controls = std::make_unique<gpu_plugins::ControlBankGPU>(
             c.control_vectors, shape.layer_count, shape.hidden_dim);
         p.active = true;
 #else
@@ -157,10 +206,14 @@ void SessionHooks::before_route(int layer, int, float* input, int rows, int dim,
 #endif
 }
 
-void SessionHooks::after_layer(int layer, int, float* residual, int rows, int dim, void* stream) {
+void SessionHooks::after_layer(int layer, int visit, float* residual, int rows, int dim, void* stream) {
     auto& p = *impl_;
     if (p.chain) p.chain->layer_residual(layer, residual, rows, dim, kHiddenF32, stream);
 #ifdef SHUNTMOD_MODEL_GPU_PLUGINS
+    if (p.by_visit) {
+        if (layer < p.first || layer > p.last) return;
+        layer = visit;
+    }
     if (p.controls && p.controls->covers(layer) && p.controls->apply(layer, residual,
         gpu_plugins::HiddenType::FP32, rows, dim, static_cast<cudaStream_t>(stream)) != cudaSuccess)
         throw std::runtime_error("control vector launch failed");

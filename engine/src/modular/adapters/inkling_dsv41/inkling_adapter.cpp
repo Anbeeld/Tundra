@@ -31,6 +31,15 @@ bool InklingAdapter::probe_gguf(std::string_view arch, std::string_view) const {
 }
 
 #ifdef SHUNTMOD_INKLING_CUDA
+bool InklingAdapter::native_bank(const ExecutionConfig& c) {
+    if (c.control_vectors.size() != 1) return false;
+    const auto& v = c.control_vectors.front();
+    // Scaled and sliced visit banks use SessionHooks, where every repeated
+    // block receives its own direction and the physical layer range applies.
+    return v.scale == 1.f && !v.layer_begin && v.layer_end == -1 &&
+           strata::GgufFile(v.path).find("directions") != nullptr;
+}
+
 namespace {
 // The original loader shares its layout switches across model loads. Set and
 // restore them only around open/init; never set an environment variable here.
@@ -64,13 +73,6 @@ struct LoadPolicy {
         strata::ink::modular_dspark = spark;
     }
 };
-
-bool has_native_bank(const RuntimeContext& ctx, const ExecutionConfig& c) {
-    if ((ctx.hooks && ctx.hooks->has_control_vector()) || c.control_vectors.size() != 1) return false;
-    const auto& v = c.control_vectors.front();
-    if (v.scale != 1.f || v.layer_begin != 0 || v.layer_end != -1) return false;
-    return strata::GgufFile(v.path).find("directions") != nullptr;
-}
 
 class InklingSession final : public detail::NativeSession {
     ink2::InkModelFile model_;
@@ -198,7 +200,7 @@ public:
 std::unique_ptr<IModelSession> InklingAdapter::create_session(const RuntimeContext& ctx) {
     auto c = detail::prepare(ctx, capabilities());
 #ifdef SHUNTMOD_INKLING_CUDA
-    const bool bank = has_native_bank(ctx, c);
+    const bool bank = !(ctx.hooks && ctx.hooks->has_control_vector()) && native_bank(c);
     return std::make_unique<InklingSession>(ctx, std::move(c), capabilities(), bank);
 #else
     throw std::runtime_error("build the Inkling CUDA backend to open this session");

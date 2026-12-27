@@ -9,6 +9,7 @@
 #endif
 #ifdef SM_GN_EXPERTS
 #include "shuntmod/experts/tiered_expert_store.hpp"
+#include "nano_planes.hpp"
 #endif
 #ifdef SM_GN_GPU_PLUGINS
 #include "shuntmod/gpu_plugins/expert_predictor_gpu.hpp"
@@ -16,6 +17,7 @@
 #ifdef SM_GN_CORE
 #include "shuntmod/core/adapter_registry.hpp"
 SHUNTMOD_REGISTER_ADAPTER(nano, shuntmod::adapters::NanoAdapter)
+SHUNTMOD_ADAPTER_ANCHOR(nano)
 #endif
 #ifdef SM_GN_NANO
 #include "nc_engine.hpp"
@@ -28,6 +30,7 @@ using Kind = core::SpecDecKind;
 
 core::ModelCapabilities NanoAdapter::capabilities() const noexcept {
     core::ModelCapabilities result{"nano"};
+    result.supports_hybrid_parallel = false;
     result.supports_vision = true;
     result.native_specdec = Kind::MTP;
     return result;
@@ -47,10 +50,9 @@ AdapterPlan NanoAdapter::plan(const core::RuntimeContext& ctx) const {
     auto p = detail::make_plan(ctx, capabilities());
     auto& c = p.config;
     const bool gguf = fs::path(c.model_path).extension() == ".gguf";
-    if (c.specdec_kind == Kind::Auto) c.specdec_kind = gguf ? Kind::Off : Kind::MTP;
-    if (c.specdec_kind == Kind::MTP && (gguf || !c.drafter_path.empty()))
+    if ((c.specdec_kind == Kind::MTP && gguf) ||
+        (c.specdec_kind != Kind::Off && !c.drafter_path.empty()))
         throw std::invalid_argument("Nano MTP uses the embedded safetensors draft");
-    if (c.specdec_kind == Kind::MTP && !c.specdec_max_draft) c.specdec_max_draft = 3;
     if (c.specdec_max_draft > 3 || c.vram_hot_slots > 512 || c.vram_live_ring_slots > 512)
         throw std::invalid_argument("Nano supports MTP depth 1..3 and at most 512 experts per layer");
     if (!c.defaults.vision) c.vision_path.clear();
@@ -58,8 +60,7 @@ AdapterPlan NanoAdapter::plan(const core::RuntimeContext& ctx) const {
     else if (gguf && c.vision_path.empty()) c.vision_path = core::discover_vision_companion(c.model_path);
 #endif
     // nc_tp_probe and the fused butterfly operate on exactly four ranks.
-    // The smaller split engine places whole blocks. Keep this distinction
-    // explicit even when a host asks for a logical TP2 or hybrid plan.
+    // A split of whole blocks is neither tensor nor expert parallelism.
     p.layout = NativeLayout::Split;
     const bool resident = !gguf && c.offload_tier == core::OffloadTier::VRAM &&
         !c.vram_hot_slots && !c.vram_live_ring_slots && c.expert_profile_path.empty() &&
@@ -68,6 +69,11 @@ AdapterPlan NanoAdapter::plan(const core::RuntimeContext& ctx) const {
         p.layout = NativeLayout::TensorFour;
     if (resident && c.tp_degree == 1 && c.ep_degree == 2)
         p.layout = NativeLayout::PeerExperts;
+    if (p.layout == NativeLayout::Split && (c.tp_degree > 1 || c.ep_degree > 1))
+        throw std::invalid_argument("Nano parallelism requires resident safetensors with --tp 4 or --ep 2");
+    if (c.specdec_kind == Kind::Auto)
+        c.specdec_kind = p.layout == NativeLayout::Split ? Kind::Off : Kind::MTP;
+    if (c.specdec_kind == Kind::MTP && !c.specdec_max_draft) c.specdec_max_draft = 3;
     return p;
 }
 
@@ -113,9 +119,6 @@ NcEngineOpts native_options(const AdapterPlan& plan, bool have_bank) {
         return o;
     }
     o.placement = "split";
-    if (plan.ranks.size() > 1)
-        std::fprintf(stderr, "[nano] TP=%d EP=%d plan: SM86 uses block split on %zu devices, not tensor collectives\n",
-                     c.tp_degree, c.ep_degree, plan.ranks.size());
     o.split_fast = o.split_early_cpu = o.cpu_q8 = o.route_packet = true;
     o.tp_mx_q8 = 0;
     o.stage_min = c.offload_tier == core::OffloadTier::NVMe ? 0 : 128;
@@ -132,14 +135,10 @@ class NanoSession final : public detail::Session {
     plugins::HookChain* hooks_;
     experts::TieredExpertStore* store_;
 #ifdef SM_GN_EXPERTS
-    std::map<std::string,std::unique_ptr<experts::NvmeDirectStream>> files_;
+    detail::NanoPlanes planes_;
     static std::shared_ptr<const uint8_t> plane(void* user, const std::string& path,
                                                 uint64_t offset, std::size_t bytes) {
-        auto& file = static_cast<NanoSession*>(user)->files_[path];
-        // The asynchronous CPU groups retain four immutable, noncontiguous
-        // slices per expert. Use M05's mmap backend, not its two staging pages.
-        if (!file) file = std::make_unique<experts::NvmeDirectStream>(path, 2u<<20, false);
-        return file->read(offset, bytes);
+        return static_cast<NanoSession*>(user)->planes_.read(path, offset, bytes);
     }
     static void hint(void* user, const NcExpertHint& h) {
         auto& self = *static_cast<NanoSession*>(user);
@@ -188,7 +187,13 @@ public:
         : Session(262144, 8704), steering_(ctx.hooks, p.config, 40, 3072),
           hooks_(ctx.hooks), store_(ctx.expert_store), cache_(p.config.defaults.prompt_cache),
           depth_(p.config.specdec_kind == Kind::MTP ? p.config.specdec_max_draft : 0) {
+#ifdef SM_GN_GPU_PLUGINS
+        detail::DeviceGuard guard(p.config.device_ids.front());
+#endif
         auto opts = native_options(p, steering_.active());
+#ifdef SM_GN_EXPERTS
+        planes_.direct = p.config.offload_tier == core::OffloadTier::NVMe && p.config.nvme_direct_io;
+#endif
         if (bind(ctx, p.config)) { opts.load_mtp = false; depth_ = 0; }
         opts.hooks.user = this;
         if (steering_.active()) opts.hooks.residual = residual;
@@ -208,7 +213,6 @@ public:
 #if defined(SM_GN_GPU_PLUGINS) && defined(SM_GN_EXPERTS)
             if (!store_ || !opts.split_fast || opts.gpu_ids.size() != 1)
                 throw std::invalid_argument("Nano predictor needs a per-device expert store and split placement");
-            if (cudaSetDevice(opts.gpu_ids.front()) != cudaSuccess) throw std::runtime_error("predictor device");
             predictor_ = std::make_unique<gpu_plugins::ExpertPredictorGPU>(p.config.expert_predictor_path,
                 gpu_plugins::PredictorShape{28,3072,512,10}, *store_);
             opts.hooks.lookahead = predict;

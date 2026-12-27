@@ -16,6 +16,18 @@ namespace shuntmod::adapters::detail {
 
 AdapterPlan make_plan(const core::RuntimeContext&, core::ModelCapabilities);
 
+#ifdef SM_GN_GPU_PLUGINS
+class DeviceGuard {
+    int previous_;
+public:
+    explicit DeviceGuard(int id) {
+        if (cudaGetDevice(&previous_) != cudaSuccess || cudaSetDevice(id) != cudaSuccess)
+            throw std::runtime_error("cannot select CUDA device");
+    }
+    ~DeviceGuard() { cudaSetDevice(previous_); }
+};
+#endif
+
 inline bool hooked_draft(const core::RuntimeContext& ctx, core::SpecDecKind kind) {
 #ifdef SM_GN_PLUGINS
     if (kind != core::SpecDecKind::Off && ctx.hooks && ctx.hooks->has_drafter()) {
@@ -52,12 +64,29 @@ public:
 #ifdef SM_GN_GPU_PLUGINS
         if (c.control_vectors.empty() || (width == 3072 && c.control_vectors.size() == 1 &&
             !c.control_vectors.front().path.ends_with(".gguf"))) return;
-        int original;
-        if (cudaGetDevice(&original) != cudaSuccess) throw std::runtime_error("CUDA device unavailable");
-        struct Restore { int device; ~Restore() { cudaSetDevice(device); } } restore{original};
+        plugins::ControlBank host(layers, width);
+        for (const auto& v : c.control_vectors) {
+            plugins::ModuleManifest m;
+            const auto status = plugins::inspect_gguf_file(v.path, m);
+            if (!status) throw std::invalid_argument(status.message);
+            // The official Glimmer file predates the mode tag. Respect
+            // explicit additive vectors, even when they name the same model.
+            if (width == 6656 && m.architecture == "controlvector" &&
+                m.cvec_model_hint == "muse-glimmer" && !m.find("shuntmod.cvec.mode")) {
+                if (c.control_vectors.size() == 1 && v.scale == 1.f &&
+                    v.layer_begin <= 1 && (v.layer_end == -1 || v.layer_end == layers - 1))
+                    return; // native project_row, including its fused normalization
+                m.cvec_mode = "ablate";
+            }
+            plugins::ControlVector cv;
+            std::string error;
+            if (!plugins::load_control_vector(v.path, m, cv, &error) ||
+                !host.add(std::move(cv), v.scale, v.layer_begin, v.layer_end, &error))
+                throw std::invalid_argument(error);
+        }
         for (int id : c.device_ids) {
-            if (cudaSetDevice(id) != cudaSuccess) throw std::runtime_error("bad control bank device");
-            banks_[id] = std::make_unique<gpu_plugins::ControlBankGPU>(c.control_vectors, layers, width);
+            DeviceGuard guard(id);
+            banks_[id] = std::make_unique<gpu_plugins::ControlBankGPU>(host);
         }
 #endif
     }
@@ -157,11 +186,21 @@ public:
         if (!ids || !n || history_.size() >= std::size_t(capacity_) || n > capacity_ - history_.size() ||
             std::any_of(ids, ids+n, [this](int v){ return v < 0 || v >= vocab_; })) return false;
         ready_ = false;
+        const auto previous = history_.size();
         history_.insert(history_.end(), ids, ids+n);
-        const int first = start(history_);
-        pending_.assign(1, first);
+        try {
+            const int first = start(history_);
+            if (first < 0) {
+                history_.resize(previous);
+                return false;
+            }
+            pending_.assign(1, first);
+        } catch (...) {
+            history_.resize(previous);
+            throw;
+        }
         cursor_ = 0;
-        ready_ = first >= 0;
+        ready_ = true;
         return ready_;
     }
 
