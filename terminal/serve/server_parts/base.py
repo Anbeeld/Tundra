@@ -6,6 +6,7 @@ import collections
 import os
 import re
 import sys
+import threading
 from pathlib import Path
 
 
@@ -148,7 +149,24 @@ def check_service_tier(req) -> None:
 
 
 HOLD_KEY = "_strata_hold"
+HOLD_TOKEN_KEY = "_strata_hold_token"    # internal server key: one-shot hold lease token (hold_id=<u64>)
+HOLD_USE_KEY = "_strata_hold_use"        # internal server key: one-shot hold lease redemption (hold_use=<u64>)
+HOLD_GEN_KEY = "_strata_hold_gen"        # internal server key: expected child engine process generation for hold_use
+HOLD_ENGINE_KEY = "_strata_hold_engine"  # internal server key: exact child engine object owning the hold lease
+HOLD_BIND_KEY = "_strata_hold_bind"      # internal server key: mutable list populated with (child_engine, gen) on mint
+INTERNAL_HOLD_KEYS = (HOLD_KEY, HOLD_TOKEN_KEY, HOLD_USE_KEY, HOLD_GEN_KEY, HOLD_ENGINE_KEY, HOLD_BIND_KEY)
 KEEP_CKPT_KEY = "_strata_keep_ckpt"     # Inkling: a later pass of one request - the engine keeps the slot's prompt-end checkpoint (ckpt=0; the server sets it)
+
+_HOLD_TOKEN_LOCK = threading.Lock()
+_HOLD_TOKEN_NEXT = 0
+
+
+def next_hold_token() -> int:
+    """Process-wide strictly monotonic non-zero uint64 hold lease token shared across all engines and replicas."""
+    global _HOLD_TOKEN_NEXT
+    with _HOLD_TOKEN_LOCK:
+        _HOLD_TOKEN_NEXT += 1
+        return _HOLD_TOKEN_NEXT
 
 
 # #728: opt-in handling of reasoning that repeats whole passages (which the single-token guard above cannot see).

@@ -35,6 +35,27 @@ int main() {
     check(mapped[1] && mapped[2], "both followers mapped at launch despite slot resets");
     check(mapped[3] && mapped[5] && mapped[6] && !mapped[7], "unrelated idle mapping reclaimed, protected slots kept");
     check(slot_kv_reclaimable<Slot, Request>(slots[1], 1, 2, nullptr), "no reservation leaks after co-read");
+    {
+        // Private hold-protected slot (cached=false, hold_protected()=true) is excluded from both
+        // co-read follower selection and KV reclamation, and becomes eligible immediately on revoke/expiry.
+        struct HoldSlot {
+            bool active = false, cached = false, co_pending = false, partial = false, held = false;
+            bool hold_protected() const { return held; }
+        };
+        std::vector<HoldSlot> hslots(4);
+        hslots[1].held = true;   // private hold lease only (not ordinary cache)
+        const std::vector<Request> hreqs{{0}, {1}, {2}};
+        const auto hfol = co_read_followers(hreqs, hslots, 0);
+        check(hfol.size() == 1 && hfol[0] == &hreqs[2],
+              "co-read excludes hold-protected slot even when cached=false");
+        check(!slot_kv_reclaimable(hslots[1], 1, 2, &hfol),
+              "hold-protected slot KV is not reclaimed while lease is active");
+        check(slot_kv_reclaimable(hslots[3], 3, 2, &hfol),
+              "unheld idle slot remains reclaimable");
+        hslots[1].held = false;
+        check(slot_kv_reclaimable<HoldSlot, Request>(hslots[1], 1, 2, nullptr),
+              "slot becomes reclaimable immediately after hold lease expires or is revoked");
+    }
     int64_t init = -1;
     check(!slot_kv_elastic_parse(nullptr, init) && init == 0, "unset: off");
     check(!slot_kv_elastic_parse("", init) && init == 0, "empty: off");

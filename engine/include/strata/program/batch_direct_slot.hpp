@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "strata/core/serve_stop_bound.hpp"
+
 namespace strata::program::batch_direct_slot {
 
 /// Strict opt-in parser for STRATA_BATCH_DIRECT_SLOT: only the exact string "1" enables it.
@@ -296,12 +298,17 @@ struct EgressPlan {
     bool skip_copy_to_slot = false;
     bool skip_park_slot = false;
     bool keep_cached_on_end = false;
+    bool normal_cache_on_end = false;
+    bool mint_hold_lease_on_end = false;
+    bool hold_only_on_end = false;
     bool clear_slot_cache_on_end = false;
 };
 
 /// Computes egress actions at BADM or solo request end under direct-slot mode.
+/// Delegates cache vs one-shot hold lease classification to `strata::core::serve_slot_end_decision`.
 inline EgressPlan plan_egress(bool direct_active, bool is_badm, bool cont, bool cancelled, bool nonfinite,
-                              bool prompt_cache_on, bool req_ckpt, bool has_images) noexcept {
+                              bool prompt_cache_on, bool req_ckpt, bool has_images,
+                              bool hold_ended = false, uint64_t hold_token = 0) noexcept {
     EgressPlan e{};
     if (!direct_active) return e;
     if (is_badm && cont) {
@@ -313,7 +320,13 @@ inline EgressPlan plan_egress(bool direct_active, bool is_badm, bool cont, bool 
     // Solo GEN finished, or BADM ended at token 1 / cancelled / nonfinite.
     e.skip_copy_to_slot = true;
     e.skip_park_slot = true;
-    e.keep_cached_on_end = !cancelled && !nonfinite && prompt_cache_on && req_ckpt && !has_images;
+    const auto dec = (!cancelled && !nonfinite)
+        ? strata::core::serve_slot_end_decision(prompt_cache_on, req_ckpt, hold_ended, hold_token, has_images, false)
+        : strata::core::HoldEndDecision{};
+    e.keep_cached_on_end = dec.keep_cache;
+    e.normal_cache_on_end = dec.normal_cache;
+    e.mint_hold_lease_on_end = dec.mint_lease;
+    e.hold_only_on_end = dec.private_only;
     e.clear_slot_cache_on_end = !e.keep_cached_on_end;
     return e;
 }

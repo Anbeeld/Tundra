@@ -3,9 +3,20 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace strata::core {
+
+template<class Slot, class = void>
+struct SlotHoldProtected {
+    static bool get(const Slot&) { return false; }
+};
+template<class Slot>
+struct SlotHoldProtected<Slot, std::void_t<decltype(std::declval<const Slot&>().hold_protected())>> {
+    static bool get(const Slot& s) { return s.hold_protected(); }
+};
 
 /// Parse STRATA_COALESCE_COLD_DF2 (opt-in, default OFF: pauses DFlash2 prompt taps for the
 /// pre-tail prefix [q, min(r, max(0, prompt_len - 2047))) so sp.run_multi can batch cold prompts).
@@ -51,7 +62,9 @@ std::vector<const Request*> co_read_followers(const std::vector<Request>& reques
     std::vector<const Request*> followers;
     for (const Request& r : requests) {
         if (r.slot < 0 || r.slot >= (int) slots.size() || r.slot == lead ||
-            slots[r.slot].active || slots[r.slot].partial || co_read_contains(followers, r.slot))
+            slots[r.slot].active || slots[r.slot].partial ||
+            SlotHoldProtected<typename Slots::value_type>::get(slots[r.slot]) ||
+            co_read_contains(followers, r.slot))
             continue;
         followers.push_back(&r);
     }
@@ -61,6 +74,7 @@ std::vector<const Request*> co_read_followers(const std::vector<Request>& reques
 template<class Slot, class Request>
 bool slot_kv_reclaimable(const Slot& slot, int index, int skip, const std::vector<const Request*>* followers) {
     return index != skip && !slot.active && !slot.cached && !slot.co_pending &&
+           !SlotHoldProtected<Slot>::get(slot) &&
            (!followers || !co_read_contains(*followers, index));
 }
 

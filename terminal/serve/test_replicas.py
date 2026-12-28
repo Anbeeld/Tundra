@@ -727,5 +727,274 @@ class SharedArena(unittest.TestCase):
             self.assertFalse(f.exists())
 
 
+class HoldOwnerBinding(unittest.TestCase):
+    """P0 v3: one-shot hold leases bind to (child_engine, expected_gen, token) across ReplicaEngine."""
+
+    def _make_replica_stub(self, idx: int, batch: int = 2, reply_fn=None):
+        class StubReplica:
+            can_hold = True
+            can_hold_batch = True
+            can_hold_token = True
+            max_context = 4096
+
+            def __init__(self):
+                self.idx = idx
+                self.batch = batch
+                self.up = True
+                self.gen = 1
+                self.info = {"batch": str(batch), "hold": "1", "hold_batch": "1", "hold_token": "1"}
+                self.last = None
+                self.calls = []
+                self.unheld = []
+                self.restart_count = 0
+
+            def alive(self):
+                return self.up
+
+            def restart(self):
+                self.restart_count += 1
+                self.gen += 1
+                self.up = True
+
+            def close(self):
+                self.up = False
+
+            def unhold(self, token, born=None):
+                self.unheld.append((token, born, self.gen))
+
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+                from serve.server_parts.base import HOLD_BIND_KEY, HOLD_TOKEN_KEY
+                snap = dict(sampling or {})
+                self.calls.append((list(ids), snap, self.gen))
+                bind = snap.get(HOLD_BIND_KEY)
+                tok = snap.get(HOLD_TOKEN_KEY)
+                if isinstance(tok, int) and tok > 0 and isinstance(bind, list):
+                    bind.append((self, self.gen))
+                if reply_fn is not None:
+                    toks, fin = reply_fn(self, ids, snap)
+                else:
+                    toks, fin = ([10, 11, 12, 13], "hold" if tok else "stop")
+                for t in toks:
+                    yield t
+                self.last = {"generated": len(toks), "prompt": len(ids), "finish": fin,
+                             "prompt_ms": 1.0, "decode_ms": 1.0, "reused": 0}
+        return StubReplica()
+
+    def test_alloc_hold_token_is_explicit_and_never_collides(self):
+        e0, e1 = self._make_replica_stub(0), self._make_replica_stub(1)
+        r = ReplicaEngine([e0, e1])
+        self.assertTrue(r.can_hold_token)
+        # Explicit method on ReplicaEngine, never falling through __getattr__ to engines[0]
+        self.assertIn("alloc_hold_token", ReplicaEngine.__dict__)
+        toks = [r.alloc_hold_token() for _ in range(32)]
+        self.assertEqual(len(set(toks)), 32)
+        self.assertTrue(all(isinstance(t, int) and t > 0 for t in toks))
+
+    def test_pass2_pinned_to_owning_replica_despite_inflight_load_flip(self):
+        from serve.server_parts.base import HOLD_GEN_KEY, HOLD_KEY, HOLD_TOKEN_KEY, HOLD_USE_KEY
+        e0, e1 = self._make_replica_stub(0), self._make_replica_stub(1)
+        r = ReplicaEngine([e0, e1])
+        prompt = [42] * (BLOCK * 2)
+        # Pass 1 lands on replica 0 and mints tok.
+        tok = r.alloc_hold_token()
+        list(r.generate(prompt, 32, {HOLD_KEY: (4, 999), HOLD_TOKEN_KEY: tok}, threading.Event()))
+        self.assertEqual(len(e0.calls), 1)
+        self.assertEqual(len(e1.calls), 0)
+        self.assertEqual(e0.calls[0][1].get(HOLD_TOKEN_KEY), tok)
+
+        # Flip load so normal route() would route to replica 1.
+        r.inflight = [3, 0]
+        self.assertEqual(r.route(prompt + [10, 11, 12, 13]), 1)
+
+        # Pass 2 with hold_use MUST stay pinned on replica 0, never sending hold_use to replica 1.
+        list(r.generate(prompt + [10, 11, 12, 13], 32,
+                        {HOLD_USE_KEY: tok, HOLD_GEN_KEY: e0.gen}, threading.Event()))
+        self.assertEqual(len(e0.calls), 2)
+        self.assertEqual(len(e1.calls), 0)
+        self.assertEqual(e0.calls[1][1].get(HOLD_USE_KEY), tok)
+
+        # Replay of the consumed token must NOT send hold_use to any replica (cold fallback).
+        list(r.generate(prompt + [10, 11, 12, 13], 32,
+                        {HOLD_USE_KEY: tok, HOLD_GEN_KEY: e0.gen}, threading.Event()))
+        self.assertEqual(len(e1.calls), 1)
+        self.assertNotIn(HOLD_USE_KEY, e1.calls[0][1])
+
+    def test_two_parallel_identical_prefixes_simultaneous_holds(self):
+        from serve.server_parts.base import HOLD_BIND_KEY, HOLD_ENGINE_KEY, HOLD_GEN_KEY, HOLD_KEY, HOLD_TOKEN_KEY, HOLD_USE_KEY
+        barrier = threading.Barrier(2, timeout=5.0)
+
+        def reply_fn(eng, ids, snap):
+            if snap.get(HOLD_TOKEN_KEY):
+                barrier.wait()
+                return ([20 + eng.idx, 30 + eng.idx], "hold")
+            return ([99, 257], "stop")
+
+        e0 = self._make_replica_stub(0, batch=2, reply_fn=reply_fn)
+        e1 = self._make_replica_stub(1, batch=2, reply_fn=reply_fn)
+        r = ReplicaEngine([e0, e1])
+        shared_prompt = [7] * (BLOCK * 3)
+        results = {}
+
+        def worker(tag):
+            tok = r.alloc_hold_token()
+            bind = []
+            out1 = list(r.generate(shared_prompt, 32,
+                                   {HOLD_KEY: (2, 999), HOLD_TOKEN_KEY: tok, HOLD_BIND_KEY: bind},
+                                   threading.Event()))
+            results[tag] = (tok, bind[-1], out1)
+
+        t0 = threading.Thread(target=worker, args=("a",))
+        t1 = threading.Thread(target=worker, args=("b",))
+        t0.start()
+        t1.start()
+        t0.join(5.0)
+        t1.join(5.0)
+        tok_a, (eng_a, gen_a), out_a = results["a"]
+        tok_b, (eng_b, gen_b), out_b = results["b"]
+        self.assertNotEqual(tok_a, tok_b)
+        self.assertIsNot(eng_a, eng_b)
+
+        # Flip inflight against eng_a, run Pass 2 for a -> must still go to eng_a with tok_a.
+        r.inflight[eng_a.idx] = 4
+        r.inflight[eng_b.idx] = 0
+        list(r.generate(shared_prompt + out_a, 32,
+                        {HOLD_USE_KEY: tok_a, HOLD_GEN_KEY: gen_a, HOLD_ENGINE_KEY: eng_a},
+                        threading.Event()))
+        # Flip inflight against eng_b, run Pass 2 for b -> must still go to eng_b with tok_b.
+        r.inflight[eng_a.idx] = 0
+        r.inflight[eng_b.idx] = 4
+        list(r.generate(shared_prompt + out_b, 32,
+                        {HOLD_USE_KEY: tok_b, HOLD_GEN_KEY: gen_b, HOLD_ENGINE_KEY: eng_b},
+                        threading.Event()))
+        self.assertEqual(len(eng_a.calls), 2)
+        self.assertEqual(len(eng_b.calls), 2)
+        self.assertEqual(eng_a.calls[1][1].get(HOLD_USE_KEY), tok_a)
+        self.assertEqual(eng_b.calls[1][1].get(HOLD_USE_KEY), tok_b)
+
+    def test_unhold_routes_strictly_to_owning_replica(self):
+        from serve.server_parts.base import HOLD_KEY, HOLD_TOKEN_KEY
+        e0, e1 = self._make_replica_stub(0), self._make_replica_stub(1)
+        r = ReplicaEngine([e0, e1])
+        r.inflight = [2, 0]    # force Pass 1 onto replica 1
+        tok = r.alloc_hold_token()
+        list(r.generate([5] * 64, 32, {HOLD_KEY: (4, 999), HOLD_TOKEN_KEY: tok}, threading.Event()))
+        self.assertEqual(len(e1.calls), 1)
+        self.assertEqual(len(e0.calls), 0)
+
+        r.unhold(tok, e1.gen)
+        self.assertEqual(e0.unheld, [])
+        self.assertEqual(e1.unheld, [(tok, 1, 1)])
+        # Second unhold is a clean no-op (already popped from _hold_owners)
+        r.unhold(tok, e1.gen)
+        self.assertEqual(len(e1.unheld), 1)
+
+    def test_dead_or_restarted_owner_falls_back_cold_without_stale_hold_use(self):
+        from serve.server_parts.base import HOLD_ENGINE_KEY, HOLD_GEN_KEY, HOLD_KEY, HOLD_TOKEN_KEY, HOLD_USE_KEY
+        # Case 1: owner restarts (gen advances 1 -> 2) before Pass 2
+        e0, e1 = self._make_replica_stub(0), self._make_replica_stub(1)
+        r = ReplicaEngine([e0, e1])
+        r.inflight = [2, 0]
+        tok1 = r.alloc_hold_token()
+        list(r.generate([9] * 64, 32, {HOLD_KEY: (4, 999), HOLD_TOKEN_KEY: tok1}, threading.Event()))
+        self.assertEqual(len(e1.calls), 1)
+        r.inflight = [0, 0]
+        e1.gen = 2    # silent restart changed gen
+        list(r.generate([9] * 68, 32,
+                        {HOLD_USE_KEY: tok1, HOLD_GEN_KEY: 1, HOLD_ENGINE_KEY: e1},
+                        threading.Event()))
+        all_pass2 = e0.calls + e1.calls[1:]
+        self.assertEqual(len(all_pass2), 1)
+        self.assertNotIn(HOLD_USE_KEY, all_pass2[0][1])
+
+        # Case 2: owner dies (alive=False) before Pass 2 -> cold on surviving replica 0, no hold_use
+        e0, e1 = self._make_replica_stub(0), self._make_replica_stub(1)
+        r = ReplicaEngine([e0, e1])
+        r.inflight = [2, 0]
+        tok2 = r.alloc_hold_token()
+        list(r.generate([11] * 64, 32, {HOLD_KEY: (4, 999), HOLD_TOKEN_KEY: tok2}, threading.Event()))
+        r.inflight = [0, 0]
+        e1.up = False
+        list(r.generate([11] * 68, 32,
+                        {HOLD_USE_KEY: tok2, HOLD_GEN_KEY: 1, HOLD_ENGINE_KEY: e1},
+                        threading.Event()))
+        self.assertEqual(len(e0.calls), 1)
+        self.assertNotIn(HOLD_USE_KEY, e0.calls[0][1])
+
+        # Case 3: caller passes mismatched expected gen while old owner is still alive -> revokes old token, cold Pass 2
+        e0, e1 = self._make_replica_stub(0), self._make_replica_stub(1)
+        r = ReplicaEngine([e0, e1])
+        r.inflight = [2, 0]
+        tok3 = r.alloc_hold_token()
+        list(r.generate([13] * 64, 32, {HOLD_KEY: (4, 999), HOLD_TOKEN_KEY: tok3}, threading.Event()))
+        r.inflight = [0, 0]
+        list(r.generate([13] * 68, 32,
+                        {HOLD_USE_KEY: tok3, HOLD_GEN_KEY: 99, HOLD_ENGINE_KEY: e1},
+                        threading.Event()))
+        self.assertEqual(e1.unheld, [(tok3, 1, 1)])
+        all_p2 = e0.calls + e1.calls[1:]
+        self.assertEqual(len(all_p2), 1)
+        self.assertNotIn(HOLD_USE_KEY, all_p2[0][1])
+
+    def test_service_two_pass_budget_over_replicas_with_load_flip_and_restart(self):
+        from serve.server_parts.base import HOLD_TOKEN_KEY, HOLD_USE_KEY
+        from serve.test_thinking_hold import ROOT, ThinkTokenizer
+        tok = ThinkTokenizer()
+        tpl = ChatTemplate(ROOT / "serve/chat_template.jinja")
+
+        # Subtest A: load flips between Pass 1 and Pass 2 -> Pass 2 stays pinned to Pass 1 owner
+        flip_done = {"done": False}
+        def reply_flip(eng, ids, snap):
+            if snap.get(HOLD_TOKEN_KEY):
+                if not flip_done["done"]:
+                    flip_done["done"] = True
+                    r.inflight[eng.idx] = 5
+                    r.inflight[1 - eng.idx] = 0
+                return (list(b"aaaa"), "hold")
+            return (list(b"answer.") + [257], "stop")
+
+        e0 = self._make_replica_stub(0, batch=2, reply_fn=reply_flip)
+        e1 = self._make_replica_stub(1, batch=2, reply_fn=reply_flip)
+        r = ReplicaEngine([e0, e1])
+        r.inflight = [2, 0]   # force Pass 1 onto replica 1
+        svc = Service(r, tok, tpl)
+        list(svc._run(list(b"prompt"), True, None, 128,
+                      {"temperature": 0.0, "reasoning_budget_tokens": 4}, threading.Event()))
+        self.assertEqual(len(e1.calls), 2)
+        self.assertEqual(len(e0.calls), 0)
+        minted = e1.calls[0][1].get(HOLD_TOKEN_KEY)
+        self.assertIsInstance(minted, int)
+        self.assertEqual(e1.calls[1][1].get(HOLD_USE_KEY), minted)
+        self.assertEqual(e0.unheld, [])
+        self.assertEqual(e1.unheld, [])
+
+        # Subtest B: owner restarts right after Pass 1 -> Service falls back to honest cold Pass 2 without hold_use
+        def reply_restart(eng, ids, snap):
+            if snap.get(HOLD_TOKEN_KEY):
+                return (list(b"aaaa"), "hold")
+            return (list(b"cold.") + [257], "stop")
+
+        e0b = self._make_replica_stub(0, batch=2, reply_fn=reply_restart)
+        e1b = self._make_replica_stub(1, batch=2, reply_fn=reply_restart)
+        rb = ReplicaEngine([e0b, e1b])
+        rb.inflight = [2, 0]
+        svcb = Service(rb, tok, tpl)
+        orig_encode = svcb.tok.encode
+        bumped = {"done": False}
+        def bump_on_wrap(text, *args, **kwargs):
+            if not bumped["done"] and len(e1b.calls) >= 1 and "</think>" in text:
+                bumped["done"] = True
+                e1b.gen += 1
+                rb.inflight = [0, 0]
+            return orig_encode(text, *args, **kwargs)
+        svcb.tok.encode = bump_on_wrap
+        list(svcb._run(list(b"prompt"), True, None, 128,
+                       {"temperature": 0.0, "reasoning_budget_tokens": 4}, threading.Event()))
+        p2_calls = e0b.calls + e1b.calls[1:]
+        self.assertEqual(len(p2_calls), 1)
+        self.assertNotIn(HOLD_USE_KEY, p2_calls[0][1])
+        self.assertEqual(rb._hold_owners, {})
+        self.assertEqual(e1b.unheld, [])
+
+
 if __name__ == "__main__":
     unittest.main()

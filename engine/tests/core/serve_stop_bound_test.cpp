@@ -208,4 +208,295 @@ int main() {
                     }
     }
     std::cout << "SUMMARY stop_skip decision cases=" << skip_cases << " ledger cases=" << ledger_cases << " passed\n";
+
+    // ---- One-shot owner-bound hold lease & end/reuse decisions (v2) --------------------------------------------------
+    {
+        assert(strata::core::parse_hold_token(nullptr) == 0);
+        assert(strata::core::parse_hold_token("") == 0);
+        assert(strata::core::parse_hold_token("0") == 0);
+        assert(strata::core::parse_hold_token("-1") == 0);
+        assert(strata::core::parse_hold_token("12a") == 0);
+        assert(strata::core::parse_hold_token(" 12") == 0);
+        assert(strata::core::parse_hold_token("18446744073709551616") == 0);   // uint64 overflow
+        assert(strata::core::parse_hold_token("1") == 1);
+        assert(strata::core::parse_hold_token("42") == 42);
+        assert(strata::core::parse_hold_token("18446744073709551615") == UINT64_MAX);
+    }
+
+    {
+        // HoldLease TTL: windows + wall-clock expiry, token matching, solo ttl_windows=0.
+        strata::core::HoldLease lease;
+        assert(!lease.active());
+        lease.arm(101, /*now_window=*/10, /*now_ms=*/1000, /*priv=*/true, /*ttl_windows=*/4, /*ttl_ms=*/500);
+        assert(lease.active() && lease.private_only);
+        assert(!lease.matches(0, 10, 1000));
+        assert(!lease.matches(102, 10, 1000));
+        assert(lease.matches(101, 10, 1000));
+        assert(lease.matches(101, 13, 1499));
+        assert(lease.expired(14, 1499));        // window TTL reached (10 + 4)
+        assert(!lease.matches(101, 14, 1499));
+        assert(lease.expired(10, 1500));        // wall-clock TTL reached (1000 + 500)
+        assert(!lease.matches(101, 10, 1500));
+        lease.clear();
+        assert(!lease.active() && !lease.private_only);
+
+        // Solo main session (ttl_windows == 0): only wall-clock TTL expires it.
+        lease.arm(202, /*now_window=*/0, /*now_ms=*/5000, /*priv=*/true, /*ttl_windows=*/0, /*ttl_ms=*/strata::core::kHoldTtlMs);
+        assert(!lease.expired(999999, 5000 + strata::core::kHoldTtlMs - 1));
+        assert(lease.matches(202, 999999, 5000 + strata::core::kHoldTtlMs - 1));
+        assert(lease.expired(0, 5000 + strata::core::kHoldTtlMs));
+        assert(!lease.matches(202, 0, 5000 + strata::core::kHoldTtlMs));
+    }
+
+    {
+        // serve_hold_finished: BGEN max_new=1, hold=1 must end as "length" (false), NOT "hold".
+        assert(!strata::core::serve_hold_finished(true, "length", 1, 1, 1));
+        assert(strata::core::serve_hold_finished(true, "length", 1, 1, 64));
+        assert(strata::core::serve_hold_finished(true, "cancel", 1, 1, 64));
+        assert(strata::core::serve_hold_finished(true, "length", 5, 5, 64));
+        assert(!strata::core::serve_hold_finished(true, "length", 64, 64, 64));
+        assert(!strata::core::serve_hold_finished(true, "stop", 5, 5, 64));
+        assert(!strata::core::serve_hold_finished(true, "nonfinite", 5, 5, 64));
+        assert(!strata::core::serve_hold_finished(false, "length", 5, 5, 64));
+        assert(!strata::core::serve_hold_finished(true, "length", 4, 5, 64));
+        assert(!strata::core::serve_hold_finished(true, nullptr, 5, 5, 64));
+
+        // slot_finish_reason: EOS > hold > cancel > length.
+        const auto h_on = strata::core::slot_hold_from(5, ID, true, 77);
+        const auto h_off = strata::core::SlotHold{};
+        assert(std::string(strata::core::slot_finish_reason(true, true, h_on, 5, 64, false)) == "stop");
+        assert(std::string(strata::core::slot_finish_reason(true, true, h_off, 5, 64, false)) == "stop");    // EOS > cancel!
+        assert(std::string(strata::core::slot_finish_reason(false, true, h_on, 5, 64, false)) == "hold");    // hold > racing BSTOP
+        assert(std::string(strata::core::slot_finish_reason(false, true, h_on, 4, 64, false)) == "cancel");  // hold not reached -> cancel
+        assert(std::string(strata::core::slot_finish_reason(false, true, h_off, 64, 64, false)) == "cancel"); // cancel > length
+        assert(std::string(strata::core::slot_finish_reason(false, false, h_on, 5, 5, false)) == "length");  // max_new reached -> length
+        assert(std::string(strata::core::slot_finish_reason(false, false, h_off, 3, 64, true)) == "length"); // context_full -> length
+        assert(strata::core::slot_finish_reason(false, false, h_off, 3, 64, false) == nullptr);
+    }
+
+    {
+        // Exhaustive matrix for serve_live_end_decision & serve_slot_end_decision.
+        int dec_cases = 0;
+        for (int pc = 0; pc <= 1; ++pc)
+            for (int ckpt = 0; ckpt <= 1; ++ckpt)
+                for (int hold_end = 0; hold_end <= 1; ++hold_end)
+                    for (uint64_t tok : {uint64_t{0}, uint64_t{55}})
+                        for (int imgs = 0; imgs <= 1; ++imgs)
+                            for (int tainted = 0; tainted <= 1; ++tainted) {
+                                const auto sd = strata::core::serve_slot_end_decision(
+                                    pc != 0, ckpt != 0, hold_end != 0, tok, imgs != 0, tainted != 0);
+                                const bool ok = !imgs && !tainted;
+                                const bool want_norm = ok && pc && ckpt;
+                                const bool want_lease = ok && hold_end && tok != 0;
+                                assert(sd.normal_cache == want_norm);
+                                assert(sd.mint_lease == want_lease);
+                                assert(sd.private_only == (!want_norm && want_lease));
+                                assert(sd.keep_cache == (want_norm || want_lease));
+                                if (!imgs) {
+                                    const auto ld = strata::core::serve_live_end_decision(
+                                        pc != 0, ckpt != 0, hold_end != 0, tok, !tainted);
+                                    assert(ld.normal_cache == want_norm);
+                                    assert(ld.mint_lease == want_lease);
+                                    assert(ld.private_only == (!want_norm && want_lease));
+                                    assert(ld.keep_cache == (want_norm || want_lease));
+                                }
+                                ++dec_cases;
+                            }
+        std::cout << "SUMMARY hold end decision cases=" << dec_cases << " passed\n";
+    }
+
+    {
+        // Owner-token reuse isolation (live and slot): foreign request without token -> 0% reuse.
+        strata::core::HoldLease lease;
+        lease.arm(777, /*now_window=*/100, /*now_ms=*/2000, /*priv=*/true, /*ttl_windows=*/16, /*ttl_ms=*/5000);
+
+        // cache_prompt=0 cannot read ordinary prefixes, even with a matching public lease.
+        for (bool priv : {false, true}) {
+            auto candidate = lease;
+            candidate.private_only = priv;
+            for (uint64_t use : {0ULL, 777ULL, 888ULL})
+                for (int64_t now : {6999, 7000}) {
+                    const auto* match = candidate.matches(use, 100, now) ? &candidate : nullptr;
+                    assert(strata::core::serve_can_match_prefix(false, match) == (priv && use == 777 && now < 7000));
+                    assert(strata::core::serve_can_match_prefix(true, match));
+                }
+        }
+        assert(!strata::core::serve_can_match_prefix(false));
+
+        // Live session under pc=0 with private hold lease (777): live_ok is false (ldec.normal_cache=false)!
+        assert(!strata::core::serve_can_reuse_live(false, false, lease, 0, 100, 2000));      // foreign without token
+        assert(!strata::core::serve_can_reuse_live(false, false, lease, 888, 100, 2000));    // wrong owner token
+        assert(strata::core::serve_can_reuse_live(false, false, lease, 777, 100, 2000));     // right owner (private hold!)
+        assert(!strata::core::serve_can_reuse_live(false, false, strata::core::HoldLease{}, 777, 100, 2000)); // cleared lease
+        assert(!strata::core::serve_can_reuse_live(false, false, lease, 777, 116, 2000));    // window TTL expired
+        assert(!strata::core::serve_can_reuse_live(false, false, lease, 777, 100, 7000));    // wall-clock TTL expired
+        // Live session under pc=1 with ckpt=0 private hold lease (live_ok=false): foreign still blocked, owner hits!
+        assert(!strata::core::serve_can_reuse_live(true, false, lease, 0, 100, 2000));
+        assert(strata::core::serve_can_reuse_live(true, false, lease, 777, 100, 2000));
+        // Live session with ordinary prompt cache enabled (pc=1, live_ok=true, non-private): reusable without token.
+        assert(strata::core::serve_can_reuse_live(true, true, strata::core::HoldLease{}, 0, 100, 2000));
+        assert(!strata::core::serve_can_reuse_live(true, false, strata::core::HoldLease{}, 0, 100, 2000));
+
+        // Batch slot under pc=0 (normal_cache=false, private hold lease 777):
+        assert(!strata::core::serve_can_reuse_slot(false, false, true, false, false, lease, 0, 100, 2000));     // foreign without token
+        assert(!strata::core::serve_can_reuse_slot(false, false, true, false, false, lease, 888, 100, 2000));   // wrong owner token
+        assert(strata::core::serve_can_reuse_slot(false, false, true, false, false, lease, 777, 100, 2000));    // right owner
+        assert(!strata::core::serve_can_reuse_slot(false, true, true, false, false, lease, 777, 100, 2000));    // active slot rejected
+        assert(!strata::core::serve_can_reuse_slot(false, false, false, false, false, lease, 777, 100, 2000));  // !cached rejected
+        assert(!strata::core::serve_can_reuse_slot(false, false, true, true, false, lease, 777, 100, 2000));    // tainted slot rejected!
+        assert(!strata::core::serve_can_reuse_slot(false, false, true, false, false, lease, 777, 116, 2000));   // expired window TTL
+        assert(!strata::core::serve_can_reuse_slot(false, false, true, false, false, lease, 777, 100, 7000));   // expired ms TTL
+        // Slot under pc=1 with ckpt=0 private hold lease: foreign request still blocked!
+        assert(!strata::core::serve_can_reuse_slot(true, false, true, false, false, lease, 0, 100, 2000));
+        // Ordinary cached slot (normal_cache=true): reusable without token, still blocked if tainted.
+        assert(strata::core::serve_can_reuse_slot(true, false, true, false, true, strata::core::HoldLease{}, 0, 100, 2000));
+        assert(!strata::core::serve_can_reuse_slot(true, false, true, true, true, strata::core::HoldLease{}, 0, 100, 2000));
+    }
+
+    {
+        // non_pmtp_group_needs_compact: protect interior hold_protected slot without stalling active slots.
+        bool active[4] = {true, false, false, false};
+        bool held[4]   = {false, true, false, false};
+        auto is_act = [&](int b) { return active[b]; };
+        auto is_hld = [&](int b) { return held[b]; };
+        // S = last_active + 1 = 1: held slot 1 is outside [0, 1) -> no compact needed.
+        assert(!strata::core::non_pmtp_group_needs_compact(0, 1, is_act, is_hld));
+        // Activate slot 2 -> S = 3: held slot 1 is strictly inside [0, 3) -> compact!
+        active[2] = true;
+        assert(strata::core::non_pmtp_group_needs_compact(0, 3, is_act, is_hld));
+        // Once slot 1 hold expires/revokes -> no compact needed.
+        held[1] = false;
+        assert(!strata::core::non_pmtp_group_needs_compact(0, 3, is_act, is_hld));
+    }
+    // 6) v3: TTL boundary crossing between private slot selection and KV handoff (slot_read & non-CoW copy_from_slot).
+    {
+        struct SimSlot {
+            bool active = false;
+            bool cached = false;
+            bool normal_cache = false;
+            bool hold_only = false;
+            bool tainted = false;
+            bool shared_kv_release_pending = false;
+            std::vector<int32_t> ids;
+            strata::core::HoldLease hold_lease{};
+            void clear_cache() { cached = false; normal_cache = false; hold_only = false; hold_lease.clear(); }
+        };
+        auto run_ttl_handoff_sim = [](bool is_slot_read, bool fail_copy) {
+            SimSlot sl;
+            sl.ids = {11, 12, 13, 14};
+            sl.cached = true;
+            sl.normal_cache = false;
+            sl.hold_only = true;
+            sl.hold_lease.arm(81, /*now_window=*/10, /*now_ms=*/0, /*priv=*/true);
+
+            int release_calls = 0;
+            auto drop_private = [&](bool allow_sync) {
+                sl.clear_cache();
+                sl.ids.clear();
+                if (!allow_sync) sl.shared_kv_release_pending = true;
+                else ++release_calls;
+            };
+            auto reap = [&](int64_t now_win, int64_t now_ms, int skip_slot, bool allow_sync) {
+                if (skip_slot != 0 && sl.hold_lease.active() && !sl.hold_lease.handoff_pinned &&
+                    (sl.active || !sl.cached || sl.tainted || sl.hold_lease.expired(now_win, now_ms))) {
+                    if (sl.hold_only) drop_private(allow_sync);
+                    else sl.hold_lease.clear();
+                }
+                if (allow_sync && skip_slot != 0 && !sl.active && !sl.cached &&
+                    !sl.hold_lease.handoff_pinned && sl.shared_kv_release_pending) {
+                    sl.shared_kv_release_pending = false;
+                    ++release_calls;
+                }
+            };
+
+            // At t = 29,999 ms: tokens 0 and 80 rejected, owner token 81 accepted.
+            assert(!strata::core::serve_can_reuse_slot(false, sl.active, sl.cached, sl.tainted, sl.normal_cache, sl.hold_lease, 0, 10, 29999));
+            assert(!strata::core::serve_can_reuse_slot(false, sl.active, sl.cached, sl.tainted, sl.normal_cache, sl.hold_lease, 80, 10, 29999));
+            assert(strata::core::serve_can_reuse_slot(false, sl.active, sl.cached, sl.tainted, sl.normal_cache, sl.hold_lease, 81, 10, 29999));
+            const int64_t selected_len = static_cast<int64_t>(sl.ids.size());
+            assert(selected_len == 4);
+
+            // Pin handoff immediately upon selection (before preflight evict / reap).
+            sl.hold_lease.pin_handoff();
+
+            // Clock crosses BOTH wall-clock TTL (30,000 ms) and window TTL (266) before preflight eviction runs!
+            const int64_t post_ms = 30000;
+            const int64_t post_win = 10 + strata::core::kHoldTtlWindows;
+            assert(!sl.hold_lease.reapable(post_win, post_ms));
+            // Preflight evict passes skip_slot=0 AND pin also protects even if another path calls reap(skip_slot=-1).
+            reap(post_win, post_ms, /*skip_slot=*/0, /*allow_sync=*/true);
+            reap(post_win, post_ms, /*skip_slot=*/-1, /*allow_sync=*/true);
+            assert(release_calls == 0);
+            assert(sl.cached);
+            assert(sl.ids == std::vector<int32_t>({11, 12, 13, 14}));
+            assert(strata::core::serve_slot_handoff_valid(sl.tainted, sl.cached, static_cast<int64_t>(sl.ids.size()), selected_len));
+
+            if (is_slot_read) {
+                std::vector<int32_t> held = std::move(sl.ids);
+                held.resize(static_cast<size_t>(selected_len));
+                assert(held == std::vector<int32_t>({11, 12, 13, 14}));
+            } else if (fail_copy) {
+                // Failed non-CoW copy_from_slot: unpin, drop private slot cache via fence, fall back to resume=0.
+                sl.hold_lease.unpin_handoff();
+                if (sl.hold_only) drop_private(/*allow_sync=*/true);
+                assert(release_calls == 1);
+                assert(!sl.cached && sl.ids.empty() && !sl.hold_lease.active());
+            } else {
+                // Successful non-CoW copy_from_slot: copy prefix intact, then consume lease and release private slot.
+                std::vector<int32_t> copied = sl.ids;
+                assert(copied == std::vector<int32_t>({11, 12, 13, 14}));
+                sl.hold_lease.unpin_handoff();
+                drop_private(/*allow_sync=*/true);
+                assert(release_calls == 1);
+            }
+        };
+        run_ttl_handoff_sim(/*is_slot_read=*/true, /*fail_copy=*/false);
+        run_ttl_handoff_sim(/*is_slot_read=*/false, /*fail_copy=*/false);
+        run_ttl_handoff_sim(/*is_slot_read=*/false, /*fail_copy=*/true);
+
+        // Unpinned expired private lease IS reapable at t = 30,000 ms, and deferred shared_kv_release_pending drains once sync is allowed.
+        SimSlot unpinned;
+        unpinned.ids = {1, 2, 3};
+        unpinned.cached = true;
+        unpinned.hold_only = true;
+        unpinned.hold_lease.arm(91, 0, 0, true);
+        assert(unpinned.hold_lease.reapable(0, 30000));
+        assert(!strata::core::serve_slot_handoff_valid(false, false, 0, 4));
+        assert(!strata::core::serve_slot_handoff_valid(true, true, 4, 4));
+        assert(!strata::core::serve_slot_handoff_valid(false, true, 3, 4));
+        assert(strata::core::serve_slot_handoff_valid(false, true, 4, 4));
+    }
+    // 7) v3: BYIELD and BCO must never publish ckpt=0 (or prompt_cache=0) into normal_cache, nor clobber a held slot.
+    {
+        // pc=6, req_ckpt=false -> BYIELD refused!
+        assert(!strata::core::serve_can_byield(/*pc=*/true, /*req_ckpt=*/false, /*slot_valid=*/true,
+                                               /*active=*/false, /*hold_prot=*/false, /*admit_ok=*/true,
+                                               /*has_imgs=*/false, /*rem_gt_chunk=*/true));
+        // pc=6, req_ckpt=true, target slot has active hold lease -> BYIELD refused!
+        assert(!strata::core::serve_can_byield(true, true, true, false, /*hold_prot=*/true, true, false, true));
+        // pc=0 -> BYIELD refused!
+        assert(!strata::core::serve_can_byield(false, true, true, false, false, true, false, true));
+        // invalid slot index -> BYIELD refused!
+        assert(!strata::core::serve_can_byield(true, true, false, false, false, true, false, true));
+        // pc=6, req_ckpt=true, unheld idle slot -> BYIELD allowed.
+        assert(strata::core::serve_can_byield(true, true, true, false, false, true, false, true));
+
+        // BCO publication: allowed ONLY when prompt_cache_on && lead_req_ckpt && follower_req_ckpt.
+        for (int pc = 0; pc < 2; ++pc)
+            for (int lc = 0; lc < 2; ++lc)
+                for (int fc = 0; fc < 2; ++fc)
+                    assert(strata::core::serve_can_bco_publish(pc != 0, lc != 0, fc != 0) == (pc && lc && fc));
+    }
+    // 8) v3: parse_hold_use_in_tail for early BGEN refusal.
+    {
+        assert(strata::core::parse_hold_use_in_tail(" temperature=0 hold_use=42 1,2,3") == 42ULL);
+        assert(strata::core::parse_hold_use_in_tail("ckpt=0 hold_use=18446744073709551615 11,12") == UINT64_MAX);
+        assert(strata::core::parse_hold_use_in_tail("temperature=0 1,2,3 hold_use=99") == 0ULL);  // after prompt IDs -> ignored
+        assert(strata::core::parse_hold_use_in_tail("hold_use=0 1,2") == 0ULL);
+        assert(strata::core::parse_hold_use_in_tail("hold_use=-1 1,2") == 0ULL);
+        assert(strata::core::parse_hold_use_in_tail("hold_use=18446744073709551616 1,2") == 0ULL);  // overflow
+        assert(strata::core::parse_hold_use_in_tail("hold_use=12abc 1,2") == 0ULL);
+        assert(strata::core::parse_hold_use_in_tail(nullptr) == 0ULL);
+    }
+    std::cout << "SUMMARY v3 hold lease + TTL handoff + BYIELD/BCO + compact checks passed\n";
 }

@@ -989,6 +989,43 @@ void test_v4_single_slot_eviction_and_drop_lifecycle() {
     CHECK(dropped == 2 && live.empty());
 }
 
+void test_egress_hold_lease_separation() {
+    // Verify plan_egress separates ordinary cacheability (normal_cache_on_end) from
+    // private one-shot hold lease (mint_hold_lease_on_end / hold_only_on_end).
+    for (int pc = 0; pc <= 1; ++pc) {
+        for (int ckpt = 0; ckpt <= 1; ++ckpt) {
+            for (int nf = 0; nf <= 1; ++nf) {
+                for (int imgs = 0; imgs <= 1; ++imgs) {
+                    for (int hold_end = 0; hold_end <= 1; ++hold_end) {
+                        for (uint64_t tok : {uint64_t{0}, uint64_t{77}}) {
+                            const auto p = bds::plan_egress(
+                                /*direct_active=*/true,
+                                /*is_badm=*/false,
+                                /*cont=*/false,
+                                /*cancelled=*/false,
+                                /*nonfinite=*/nf != 0,
+                                /*prompt_cache_on=*/pc != 0,
+                                /*req_ckpt=*/ckpt != 0,
+                                /*has_images=*/imgs != 0,
+                                /*hold_ended=*/hold_end != 0,
+                                /*hold_token=*/tok);
+                            const bool ok = (nf == 0) && (imgs == 0);
+                            const bool want_norm = ok && (pc != 0) && (ckpt != 0);
+                            const bool want_lease = ok && (hold_end != 0) && (tok != 0);
+                            CHECK(p.normal_cache_on_end == want_norm);
+                            CHECK(p.mint_hold_lease_on_end == want_lease);
+                            CHECK(p.hold_only_on_end == (!want_norm && want_lease));
+                            CHECK(p.keep_cached_on_end == (want_norm || want_lease));
+                            CHECK(p.clear_slot_cache_on_end == !p.keep_cached_on_end);
+                            CHECK(p.skip_copy_to_slot);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1009,6 +1046,7 @@ int main() {
     test_v4_single_slot_graph_reuse_policy();
     test_v4_single_slot_graph_state_machine_and_leaks();
     test_v4_single_slot_eviction_and_drop_lifecycle();
+    test_egress_hold_lease_separation();
     std::printf("batch_direct_slot_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

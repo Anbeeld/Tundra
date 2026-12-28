@@ -359,6 +359,7 @@ class ReplicaEngine:
         d["gen_seen"] = [getattr(e, "gen", 0) for e in engines]
         d["prefill_ewma"] = [None] * len(engines)
         d["decode_ewma"] = [None] * len(engines)
+        d["_hold_owners"] = {}                                  # hold_token -> (replica_index, expected_gen)
 
     # ---- attribute plumbing
     @property
@@ -469,6 +470,38 @@ class ReplicaEngine:
         c = getattr(self.tl, "cur", None)
         return c.gen if c is not None else None
 
+    @property
+    def can_hold_token(self) -> bool:
+        living = [e for e in self.engines if e.alive()]
+        return bool(living) and all(getattr(e, "can_hold_token", False) is True for e in living)
+
+    def alloc_hold_token(self) -> int:
+        from serve.server_parts.base import next_hold_token
+        return next_hold_token()
+
+    def _drop_replica_holds(self, k: int) -> None:
+        with self.lock:
+            stale = [tok for tok, (rk, _g) in self._hold_owners.items() if rk == k]
+            for tok in stale:
+                self._hold_owners.pop(tok, None)
+
+    def unhold(self, token: int, expected_gen: int | None = None) -> None:
+        if not (isinstance(token, int) and not isinstance(token, bool) and token > 0):
+            return
+        with self.lock:
+            owner = self._hold_owners.pop(token, None)
+        if owner is None:
+            return
+        k, owner_gen = owner
+        if expected_gen is not None and owner_gen is not None and expected_gen != owner_gen:
+            return
+        e = self.engines[k]
+        cur_gen = getattr(e, "gen", None)
+        if e.alive() and (owner_gen is None or cur_gen == owner_gen):
+            fn = getattr(e, "unhold", None)
+            if callable(fn):
+                fn(token, owner_gen)
+
     def alive(self) -> bool:
         return any(e.alive() for e in self.engines)
 
@@ -502,6 +535,7 @@ class ReplicaEngine:
         def one(k):
             try:
                 self.engines[k].restart(tries)
+                self._drop_replica_holds(k)
                 self.router.forget(k)
             except BaseException as e:           # noqa: BLE001
                 errors[k] = e
@@ -519,11 +553,13 @@ class ReplicaEngine:
         for e in self.engines:
             e.unload()
         for k in range(len(self.engines)):
+            self._drop_replica_holds(k)
             self.router.forget(k)
 
     def close(self):
         err = None
-        for e in self.engines:
+        for k, e in enumerate(self.engines):
+            self._drop_replica_holds(k)
             try:
                 e.close()
             except BaseException as x:           # noqa: BLE001
@@ -619,6 +655,7 @@ class ReplicaEngine:
                 try:
                     print(f"[strata] replica {k} had stopped; starting it again", flush=True)
                     self.engines[k].restart()
+                    self._drop_replica_holds(k)
                     self.router.forget(k)
                     print(f"[strata] replica {k} is running again", flush=True)
                 except BaseException as x:       # noqa: BLE001
@@ -630,10 +667,86 @@ class ReplicaEngine:
     def generate(self, ids, max_new, sampling, cancel, embeddings=None):
         # imported here: serve.server imports this module
         from serve.server import EngineDied, EngineNonFinite
-        k = self.route(ids)
+        from serve.server_parts.base import (
+            HOLD_BIND_KEY,
+            HOLD_ENGINE_KEY,
+            HOLD_GEN_KEY,
+            HOLD_TOKEN_KEY,
+            HOLD_USE_KEY,
+        )
+        raw_use = (sampling or {}).get(HOLD_USE_KEY)
+        use_tok = raw_use if (isinstance(raw_use, int) and not isinstance(raw_use, bool) and raw_use > 0) else 0
+        raw_mint = (sampling or {}).get(HOLD_TOKEN_KEY)
+        mint_tok = raw_mint if (isinstance(raw_mint, int) and not isinstance(raw_mint, bool) and raw_mint > 0) else 0
+        has_hold_meta = isinstance(sampling, dict) and any(
+            key in sampling for key in (HOLD_USE_KEY, HOLD_TOKEN_KEY, HOLD_GEN_KEY, HOLD_ENGINE_KEY, HOLD_BIND_KEY)
+        )
+        child_sampling = dict(sampling) if has_hold_meta else sampling
+        pinned_k = -1
+        pinned_use_tok = 0
+        pinned_use_gen = None
+        stale_unhold = None
+        if isinstance(child_sampling, dict):
+            want_eng = child_sampling.pop(HOLD_ENGINE_KEY, None)
+            want_gen = child_sampling.get(HOLD_GEN_KEY)
+            if use_tok > 0:
+                with self.lock:
+                    owner = self._hold_owners.pop(use_tok, None)
+                    if owner is not None:
+                        ok_k, ok_gen = owner
+                        cand = self.engines[ok_k]
+                        cur_gen = getattr(cand, "gen", None)
+                        eng_ok = (want_eng is None or want_eng is cand)
+                        gen_ok = (want_gen is None or ok_gen is None or want_gen == ok_gen)
+                        alive_ok = (cand.alive() and (ok_gen is None or cur_gen == ok_gen)
+                                    and (want_gen is None or cur_gen == want_gen))
+                        cap_ok = getattr(cand, "can_hold_token", False) is True
+                        if eng_ok and gen_ok and alive_ok and cap_ok:
+                            pinned_k = ok_k
+                            self.inflight[pinned_k] += 1
+                            self.routed[pinned_k] += 1
+                            child_sampling[HOLD_GEN_KEY] = cur_gen
+                            pinned_use_tok = use_tok
+                            pinned_use_gen = cur_gen
+                        else:
+                            child_sampling.pop(HOLD_USE_KEY, None)
+                            child_sampling.pop(HOLD_GEN_KEY, None)
+                            if cand.alive() and (ok_gen is None or cur_gen == ok_gen):
+                                stale_unhold = (cand, use_tok, ok_gen)
+                    else:
+                        # Unknown, already consumed, or evicted token: fall back to honest cold Pass 2.
+                        child_sampling.pop(HOLD_USE_KEY, None)
+                        child_sampling.pop(HOLD_GEN_KEY, None)
+            elif HOLD_GEN_KEY in child_sampling:
+                child_sampling.pop(HOLD_GEN_KEY, None)
+        if stale_unhold is not None:
+            fn = getattr(stale_unhold[0], "unhold", None)
+            if callable(fn):
+                fn(stale_unhold[1], stale_unhold[2])
+        if pinned_k >= 0:
+            k = pinned_k
+            if sum(1 for eng in self.engines if eng.alive()) < len(self.engines):
+                self.heal()
+        else:
+            k = self.route(ids)
         if k < 0:
             raise EngineDied("no replica is running; this request was not sent")
         e = self.engines[k]
+        orig_bind = None
+        child_bind = None
+        pre_gen = getattr(e, "gen", None)
+        if mint_tok > 0 and isinstance(child_sampling, dict):
+            if getattr(e, "can_hold_token", False) is True:
+                raw_bind = child_sampling.get(HOLD_BIND_KEY)
+                orig_bind = raw_bind if isinstance(raw_bind, list) else None
+                child_bind = []
+                child_sampling[HOLD_BIND_KEY] = child_bind
+                with self.lock:
+                    self._hold_owners[mint_tok] = (k, pre_gen)
+            else:
+                child_sampling.pop(HOLD_TOKEN_KEY, None)
+                child_sampling.pop(HOLD_BIND_KEY, None)
+                mint_tok = 0
         self.tl.cur = e
         _ = self.last                                         # the caller's figures exist before this request (#2892)
         produced: list[int] = []
@@ -658,9 +771,9 @@ class ReplicaEngine:
                 held = True
             native_before = e.last
             if embeddings is not None:
-                gen = e.generate(ids, max_new, sampling, cancel, embeddings=embeddings)
+                gen = e.generate(ids, max_new, child_sampling, cancel, embeddings=embeddings)
             else:
-                gen = e.generate(ids, max_new, sampling, cancel)
+                gen = e.generate(ids, max_new, child_sampling, cancel)
             started = time.monotonic()
             for t in gen:
                 if t is not None:
@@ -695,19 +808,42 @@ class ReplicaEngine:
                 try:
                     # the figures of the DONE this caller's request read, copied while it still owns the replica; with
                     # no new DONE the caller's earlier object stays, so Service does not record an old result as new
-                    if gen is not None and e.last is not native_before:
+                    got_new_last = gen is not None and e.last is not native_before
+                    if got_new_last:
                         self.tl.last = dict(e.last)
                         # A frontend stop token can close the generator after the first token; its
                         # drained DONE still has valid prefill timing. Do not learn from a client cancellation.
                         client_cancelled = cancel is not None and cancel.is_set()
                         if drained and not failed and not nonfinite and not client_cancelled and (completed or (produced and first_s is not None)):
                             self._observe_speed(k, self.tl.last, len(ids), first_s, allow_cancel=not completed)
+                    if gen is None and pinned_use_tok > 0:
+                        # Cancelled/failed before child generate() ever started: revoke the pinned lease on owner e.
+                        cur_gen = getattr(e, "gen", None)
+                        if e.alive() and (pinned_use_gen is None or cur_gen == pinned_use_gen):
+                            fn = getattr(e, "unhold", None)
+                            if callable(fn):
+                                fn(pinned_use_tok, pinned_use_gen)
+                    if mint_tok > 0:
+                        actual_gen = child_bind[-1][1] if child_bind else getattr(e, "gen", pre_gen)
+                        if orig_bind is not None:
+                            orig_bind.append((e, actual_gen))
+                        got_last = self.tl.last if (got_new_last and isinstance(self.tl.last, dict)) else None
+                        confirmed_non_hold = got_last is not None and got_last.get("finish") not in (None, "hold")
+                        not_sent = gen is None or (failed and got_last is None and not child_bind)
+                        cur_gen = getattr(e, "gen", None)
+                        with self.lock:
+                            if (confirmed_non_hold or not_sent or nonfinite or not e.alive()
+                                    or (actual_gen is not None and cur_gen != actual_gen)):
+                                self._hold_owners.pop(mint_tok, None)
+                            else:
+                                self._hold_owners[mint_tok] = (k, actual_gen)
                 finally:
                     if held:
                         self.run_locks[k].release()
                     with self.lock:
                         self.inflight[k] -= 1
                     if nonfinite:                       # #879: the engine dropped every cached conversation
+                        self._drop_replica_holds(k)
                         self.router.forget(k)
                     elif produced:
                         self.router.note(k, list(ids) + produced)
@@ -715,6 +851,7 @@ class ReplicaEngine:
     def quarantine(self, k: int) -> None:
         """A replica whose pipe could not be drained is out of the routing until it has been started again: its process
         is ended (nothing it still prints can reach a later request) and heal() restarts it."""
+        self._drop_replica_holds(k)
         e = self.engines[k]
         try:
             e.ended = True
