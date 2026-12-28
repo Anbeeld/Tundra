@@ -1,4 +1,4 @@
-# Tundra v0.1.0
+# Tundra v0.2.0
 
 [alesha-pro/Tundra](https://github.com/alesha-pro/Tundra) is a private distribution
 for NVIDIA Ampere GPUs. Keep the repository private. Start with the

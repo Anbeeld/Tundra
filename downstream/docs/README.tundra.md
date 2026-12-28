@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/NVIDIA_Ampere-sm__86_%2F_sm__80-0369A1?labelColor=0F172A" alt="NVIDIA Ampere sm_86 / sm_80">
   <img src="https://img.shields.io/badge/CUDA-12.8-0284C7?labelColor=0F172A" alt="CUDA 12.8">
   <img src="https://img.shields.io/badge/Linux_%26_Windows-x86__64-0369A1?labelColor=0F172A" alt="Linux and Windows x86_64">
-  <a href="https://github.com/alesha-pro/Tundra/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/version-v0.1.0-0284C7?labelColor=0F172A" alt="v0.1.0"></a>
+  <a href="https://github.com/alesha-pro/Tundra/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/version-v0.2.0-0284C7?labelColor=0F172A" alt="v0.2.0"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-0369A1?labelColor=0F172A" alt="MIT License"></a>
 </p>
 
@@ -31,8 +31,8 @@ Start with a current NVIDIA driver and Python 3.10+ on an `sm_86` card. For A100
 
 Ubuntu 22.04+ or equivalent, glibc 2.34+ and CUDA 12.8 runtime libraries.
 ```sh
-curl -fLO https://github.com/alesha-pro/Tundra/releases/download/v0.1.0/tundra-0.1.0-linux-x86_64-cuda12.8.tar.gz
-mkdir tundra && tar -xzf tundra-0.1.0-linux-x86_64-cuda12.8.tar.gz -C tundra && cd tundra
+curl -fLO https://github.com/alesha-pro/Tundra/releases/download/v0.2.0/tundra-0.2.0-linux-x86_64-cuda12.8.tar.gz
+mkdir tundra && tar -xzf tundra-0.2.0-linux-x86_64-cuda12.8.tar.gz -C tundra && cd tundra
 python3 -m venv .venv && . .venv/bin/activate && python -m pip install -r requirements.txt huggingface_hub && bin/tundra --version
 ```
 
@@ -41,8 +41,8 @@ python3 -m venv .venv && . .venv/bin/activate && python -m pip install -r requir
 Run in Command Prompt (`cmd.exe`) with Python on your PATH.
 
 ```bat
-curl.exe -fLO https://github.com/alesha-pro/Tundra/releases/download/v0.1.0/tundra-0.1.0-windows-x86_64-cuda12.8.zip
-mkdir tundra && tar.exe -xf tundra-0.1.0-windows-x86_64-cuda12.8.zip -C tundra && cd tundra
+curl.exe -fLO https://github.com/alesha-pro/Tundra/releases/download/v0.2.0/tundra-0.2.0-windows-x86_64-cuda12.8.zip
+mkdir tundra && tar.exe -xf tundra-0.2.0-windows-x86_64-cuda12.8.zip -C tundra && cd tundra
 python -m venv .venv && call .venv\Scripts\activate.bat && python -m pip install -r requirements.txt huggingface_hub && bin\tundra.cmd --version
 ```
 
@@ -78,7 +78,7 @@ bin/tundra serve --config glimmer.json --cvec models/glimmer/Muse-Glimmer-1.5-30
 </details>
 <details><summary><img src="../../docs/media/models/qwen.svg" width="22" alt="" align="middle"> &nbsp;<b>Qwen3.8-Flash-Next</b></summary>
 
-[alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF](https://huggingface.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF) · [Pruned Coder](https://huggingface.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Coder-Strata-GGUF) · [Looped adapter](https://huggingface.co/alesha-pro/Looped-Qwen3.8-Flash-Next). Use the [Linux flash_next archive](https://github.com/alesha-pro/Tundra/releases/download/v0.1.0/tundra-0.1.0-flash_next-linux-x86_64-cuda12.8.tar.gz) in its own folder. Use `--looped-adapter` with the [setup below](BUILDING.md#model-profiles). On Windows [build flash_next](BUILDING.md#model-profiles).
+[alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF](https://huggingface.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF) · [Pruned Coder](https://huggingface.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Coder-Strata-GGUF) · [Looped adapter](https://huggingface.co/alesha-pro/Looped-Qwen3.8-Flash-Next). Use the [Linux flash_next archive](https://github.com/alesha-pro/Tundra/releases/download/v0.2.0/tundra-0.2.0-flash_next-linux-x86_64-cuda12.8.tar.gz) in its own folder. Use `--looped-adapter` with the [setup below](BUILDING.md#model-profiles). On Windows [build flash_next](BUILDING.md#model-profiles).
 
 ```sh
 hf download alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF --include "IQ3_S/*.gguf" --include "mmproj-Qwen3.8-Flash-Next-BF16.gguf" --include "Huihui-Qwen3.8-Flash-Next-refusal-direction-r.gguf" --local-dir models/flash
