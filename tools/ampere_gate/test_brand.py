@@ -131,10 +131,32 @@ def test_cpp(tmp_path, alias_first):
         cmd = ["c++", "-std=c++17", "-I", ROOT / "engine/include", "-D" + prefix, *sources, "-o", exe]
     subprocess.run(cmd, check=True, cwd=tmp_path)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("STRATA_", brand.ENV_PREFIX))}
+    env.pop("CUDA_MODULE_LOADING", None)
     env["STRATA_EARLY"] = "old"
     env[brand.ENV_PREFIX + "EARLY"] = "current"
+    env[brand.ENV_PREFIX + "RTX30_Q4_EXACT"] = "1"
     proc = subprocess.run([exe], env=env, capture_output=True, text=True, check=True)
     assert proc.stderr.count("deprecated") == 1
+
+
+def test_rtx30_lazy_not_clobbered_by_hy4_startup():
+    # Linking strata_hy4_flash into the unified binary must not pre-set CUDA_MODULE_LOADING=EAGER
+    # via a global constructor, and dedicated-engine dispatch must happen before Qwen4 LAZY setup.
+    for rel in ("engine/src/hy4flash_gguf/engine.cpp", "downstream/hy41/src/hy4flash_gguf/engine.cpp"):
+        src = (ROOT / rel).read_text()
+        assert "__attribute__((constructor" not in src, f"global constructor in {rel}"
+        assert "kEnsureEagerCudaModulesInit" not in src, f"Windows static init in {rel}"
+        entry = "int run_impl(int argc, char** argv, SessionPort* port) {" if rel.startswith("downstream/") else "int run(int argc, char** argv) {"
+        body = src.split(entry, 1)[1]
+        first_use = "LaunchSettings settings;" if rel.startswith("downstream/") else "return run_impl(argc, argv);"
+        assert body.index("ScopedEagerCudaModules modules;") < body.index(first_use)
+    adapter = (ROOT / "engine/src/modular/adapters/hy41/hy41_adapter.cpp").read_text()
+    assert adapter.index("NativeLease lease_;") < adapter.index("ScopedEagerCudaModules modules_;") < adapter.index("DeviceScope device(")
+    gen = (ROOT / "engine/src/program/generate.cpp").read_text()
+    lazy_pos = gen.index("strata::core::rtx30_apply_lazy_module_loading()")
+    for engine in ("hy41_flash", "hy4_flash", "qwen35"):
+        assert gen.rindex(f"strata::{engine}::run(") < lazy_pos
+    assert lazy_pos < gen.index("strata::core::apply_default_cuda_module_loading()")
 
 
 def test_old_cache(tmp_path):

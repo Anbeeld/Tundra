@@ -90,6 +90,25 @@ inline bool rtx30_nvml_may_have_sm86() noexcept {
 #endif
 }
 
+/// Applies CUDA_MODULE_LOADING=LAZY for an already-determined runtime/GPU eligibility (unit-tested without GPU).
+inline bool rtx30_apply_lazy_module_loading_for(bool cuda_runtime, bool sm86_present) noexcept {
+    const char* mode = std::getenv("CUDA_MODULE_LOADING");
+    if (!rtx30_want_lazy_modules_from(cuda_runtime,
+                                      std::getenv("STRATA_RTX30_Q4"),
+                                      std::getenv("STRATA_RTX30_Q4_EXACT"),
+                                      std::getenv("STRATA_RTX30_LAZY_MODULES"),
+                                      mode)) {
+        return false;
+    }
+    if (!sm86_present) return false;
+#if defined(_WIN32)
+    return _putenv_s("CUDA_MODULE_LOADING", "LAZY") == 0;
+#else
+    // The policy treats an empty value as unset, but setenv(..., 0) does not.
+    return setenv("CUDA_MODULE_LOADING", "LAZY", mode ? 1 : 0) == 0;
+#endif
+}
+
 /// Sets CUDA_MODULE_LOADING=LAZY before the first CUDA call when STRATA_RTX30_Q4 / _EXACT is requested and the
 /// caller did not explicitly set CUDA_MODULE_LOADING.  Returns true only if this helper actually set LAZY.
 inline bool rtx30_apply_lazy_module_loading() noexcept {
@@ -105,13 +124,7 @@ inline bool rtx30_apply_lazy_module_loading() noexcept {
                                       std::getenv("CUDA_MODULE_LOADING"))) {
         return false;
     }
-    if (!rtx30_nvml_may_have_sm86()) return false;
-#if defined(_WIN32)
-    _putenv_s("CUDA_MODULE_LOADING", "LAZY");
-#else
-    setenv("CUDA_MODULE_LOADING", "LAZY", 0);
-#endif
-    return true;
+    return rtx30_apply_lazy_module_loading_for(kCudaRt, rtx30_nvml_may_have_sm86());
 }
 
 /// Pure helper (unit-tested without GPU): extra late-allocation headroom (MiB) reserved for lazy kernel loads.

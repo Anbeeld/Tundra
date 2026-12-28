@@ -51,24 +51,6 @@ extern "C" cudaError_t cudaProfilerStop(void);
 namespace strata::hy4_flash {
 namespace {
 
-// Prevent CUDA 12.2+ lazy module loading from deadlocking async/window GPU doorbell waiters
-// when an unloaded masked/window kernel triggers cuModuleLoadData while a spin-wait kernel is live.
-#if !defined(_WIN32)
-__attribute__((constructor))
-#endif
-static void ensure_eager_cuda_modules() {
-    if (std::getenv("CUDA_MODULE_LOADING") == nullptr) {
-#if defined(_WIN32)
-        _putenv_s("CUDA_MODULE_LOADING", "EAGER");
-#else
-        setenv("CUDA_MODULE_LOADING", "EAGER", 0);
-#endif
-    }
-}
-#if defined(_WIN32)
-static const bool kEnsureEagerCudaModulesInit = (ensure_eager_cuda_modules(), true);
-#endif
-
 const char* model_path(int argc, char** argv) {
     for (int i = 1; i + 1 < argc; ++i)
         if (std::strcmp(argv[i], "--native") == 0 || std::strcmp(argv[i], "--model") == 0) return argv[i + 1];
@@ -585,6 +567,7 @@ int run(int argc, char** argv) {
     g_serving = has_flag(argc, argv, "--serve");
     std::set_terminate(on_terminate);   // exceptions that leave a worker thread end here too
     try {
+        ScopedEagerCudaModules modules;
         return run_impl(argc, argv);
     } catch (const std::exception& e) {
         fail_with(e.what());

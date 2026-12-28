@@ -4357,21 +4357,6 @@ int main(int argc, char** argv) {
         if (!kp.empty() && ::strata::program::RuntimeConfig::value("STRATA_TRACE") != nullptr) std::fprintf(stderr, "strata trace: ROCM_KPACK_PATH=%s\n", kp.c_str());
     }
 #endif
-#ifdef STRATA_RTX30_CUDA
-    // Opt-in sm_86 PR 2 (STRATA_RTX30_Q4=1 / _EXACT=1, off by default): use CUDA_MODULE_LOADING=LAZY before context
-    // creation to reclaim ~259-307 MiB of unused kernel VRAM (+127-151 resident experts on UD-Q4_K_XL).
-    const bool rtx30_lazy_mod = strata::core::rtx30_apply_lazy_module_loading();
-    if (rtx30_lazy_mod) {
-        std::fprintf(stderr, "strata: STRATA_RTX30_Q4: setting CUDA_MODULE_LOADING=LAZY (explicit CUDA_MODULE_LOADING or STRATA_RTX30_LAZY_MODULES=0 overrides)\n");
-    }
-#endif  // STRATA_RTX30_CUDA
-    // Load every CUDA kernel when the context is created, before the expert cache takes the free VRAM — EXCEPT when
-    // running on sm_70 (V100 / Titan V) through the volta-forever libcuda shim, where EAGER forces multi-minute JIT
-    // translation of unused sm_80+/sm_90+/sm_120 kernels (volta_forever.hpp switches the default to LAZY).
-    if (strata::core::apply_default_cuda_module_loading()) {
-        std::fprintf(stderr, "strata: volta-forever detected (%s): setting CUDA_MODULE_LOADING=LAZY\n",
-                     strata::core::volta_forever_version_str() ? strata::core::volta_forever_version_str() : "env");
-    }
     if (launch_blocking())
         std::fprintf(stderr, "warning: CUDA_LAUNCH_BLOCKING=1: the verify windows cannot run with blocking launches, so "
                              "the first one after a prompt hangs until the watchdog ends the engine (#1341). Unset it; "
@@ -4461,7 +4446,8 @@ int main(int argc, char** argv) {
         if (!std::strcmp(argv[i], "--pack")) hy_pack = true;
     }
 #endif
-    // Dispatch models with dedicated engines before entering the Flash-Next path.
+    // Dispatch models with dedicated engines before entering the Flash-Next path (and before
+    // applying Flash-Next/Qwen4 CUDA_MODULE_LOADING policy so each engine owns its setting).
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::strcmp(argv[i], "--native") != 0 && std::strcmp(argv[i], "--model") != 0) continue;
         strata::ModelFamily family = strata::ModelFamily::Unknown;
@@ -4501,6 +4487,21 @@ int main(int argc, char** argv) {
         }
 #endif
         break;   // the first model flag decides; Flash-Next and anything unknown go on into this engine
+    }
+#ifdef STRATA_RTX30_CUDA
+    // Opt-in sm_86 PR 2 (STRATA_RTX30_Q4=1 / _EXACT=1, off by default): use CUDA_MODULE_LOADING=LAZY before context
+    // creation to reclaim ~259-307 MiB of unused kernel VRAM (+127-151 resident experts on UD-Q4_K_XL).
+    const bool rtx30_lazy_mod = strata::core::rtx30_apply_lazy_module_loading();
+    if (rtx30_lazy_mod) {
+        std::fprintf(stderr, "strata: STRATA_RTX30_Q4: setting CUDA_MODULE_LOADING=LAZY (explicit CUDA_MODULE_LOADING or STRATA_RTX30_LAZY_MODULES=0 overrides)\n");
+    }
+#endif  // STRATA_RTX30_CUDA
+    // Load every CUDA kernel when the context is created, before the expert cache takes the free VRAM - EXCEPT when
+    // running on sm_70 (V100 / Titan V) through the volta-forever libcuda shim, where EAGER forces multi-minute JIT
+    // translation of unused sm_80+/sm_90+/sm_120 kernels (volta_forever.hpp switches the default to LAZY).
+    if (strata::core::apply_default_cuda_module_loading()) {
+        std::fprintf(stderr, "strata: volta-forever detected (%s): setting CUDA_MODULE_LOADING=LAZY\n",
+                     strata::core::volta_forever_version_str() ? strata::core::volta_forever_version_str() : "env");
     }
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     // #5162 / #5649 / #5718 / #6127: ROCm/TheRock dynamic queue assignment can colocate prompt H2D copy streams

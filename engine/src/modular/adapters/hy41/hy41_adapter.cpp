@@ -9,6 +9,7 @@
 #include "tundra/plugins/hook_chain.hpp"
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/hy41/session_channel.hpp"
+#include "strata/hy4flash_gguf/engine.hpp"
 #include <atomic>
 #include <thread>
 #ifdef HY41_GPU_PLUGINS
@@ -65,6 +66,8 @@ class Session final : public core::IModelSession, private native::IExpertPredict
                       private native::ResidualControl, private native::RouterOverride,
                       private native::SpecDrafter {
     NativeLease lease_;
+    // Control vectors can select a CUDA device before the worker enters run_session.
+    strata::hy4_flash::ScopedEagerCudaModules modules_;
     native::SessionChannel port_;
     int context_;
     plugins::HookChain* chain_;

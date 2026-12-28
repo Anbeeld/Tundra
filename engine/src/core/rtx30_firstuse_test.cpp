@@ -3,9 +3,11 @@
 //
 // src/core/rtx30_firstuse_test.cpp - CPU-only unit test for rtx30_firstuse.hpp (PR 2).
 #include "strata/core/rtx30_firstuse.hpp"
+#include "strata/hy4flash_gguf/engine.hpp"
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace {
 
@@ -16,6 +18,24 @@ void check(bool cond, const char* msg) {
         std::fprintf(stderr, "FAIL: %s\n", msg);
         ++g_fail;
     }
+}
+
+void set_env_var(const char* name, const char* value) {
+#if defined(_WIN32)
+    _putenv_s(name, value ? value : "");
+#else
+    if (value != nullptr) {
+        setenv(name, value, 1);
+    } else {
+        unsetenv(name);
+    }
+#endif
+}
+
+bool env_equals(const char* name, const char* expected) {
+    const char* got = std::getenv(name);
+    if (expected == nullptr) return got == nullptr;
+    return got != nullptr && std::strcmp(got, expected) == 0;
 }
 
 }  // namespace
@@ -57,6 +77,55 @@ int main() {
     check(!rtx30_apply_lazy_module_loading(), "cpu build apply_lazy returns false");
     check(rtx30_lazy_module_headroom_mib(0, true) == 0, "cpu build headroom returns 0");
     check(!rtx30_sync_gemm_warmup_on(0), "cpu build sync_warmup returns false");
+
+    // End-to-end env application helper (independent of host GPU presence).
+    set_env_var("STRATA_RTX30_Q4", nullptr);
+    set_env_var("STRATA_RTX30_Q4_EXACT", "1");
+    set_env_var("STRATA_RTX30_LAZY_MODULES", nullptr);
+    set_env_var("CUDA_MODULE_LOADING", nullptr);
+    using strata::hy4_flash::ScopedEagerCudaModules;
+    {
+        ScopedEagerCudaModules session;
+        check(env_equals("CUDA_MODULE_LOADING", "EAGER"), "Hy4 session sets EAGER");
+        { ScopedEagerCudaModules worker; }
+        check(env_equals("CUDA_MODULE_LOADING", "EAGER"), "nested worker preserves session EAGER");
+    }
+    check(env_equals("CUDA_MODULE_LOADING", nullptr), "Hy4 session restores unset mode");
+    check(rtx30_apply_lazy_module_loading_for(true, true), "exact=1 sets LAZY on sm_86");
+    check(env_equals("CUDA_MODULE_LOADING", "LAZY"), "CUDA_MODULE_LOADING becomes LAZY");
+    {
+        ScopedEagerCudaModules session;
+        check(env_equals("CUDA_MODULE_LOADING", "LAZY"), "Hy4 respects explicit LAZY");
+    }
+    check(env_equals("CUDA_MODULE_LOADING", "LAZY"), "Hy4 leaves LAZY intact");
+    set_env_var("CUDA_MODULE_LOADING", "");
+    {
+        ScopedEagerCudaModules session;
+        check(env_equals("CUDA_MODULE_LOADING", "EAGER"), "empty mode defaults to EAGER on Hy4");
+    }
+#if !defined(_WIN32)
+    check(env_equals("CUDA_MODULE_LOADING", ""), "Hy4 restores an empty POSIX value");
+#endif
+    check(rtx30_apply_lazy_module_loading_for(true, true), "empty mode allows LAZY on sm_86");
+    check(env_equals("CUDA_MODULE_LOADING", "LAZY"), "empty mode is replaced, not just reported");
+
+    // Pre-existing CUDA_MODULE_LOADING=EAGER (explicit user value or stray ctor) blocks LAZY.
+    set_env_var("CUDA_MODULE_LOADING", "EAGER");
+    { ScopedEagerCudaModules session; }
+    check(!rtx30_apply_lazy_module_loading_for(true, true), "pre-existing EAGER blocks LAZY");
+    check(env_equals("CUDA_MODULE_LOADING", "EAGER"), "pre-existing EAGER is preserved");
+
+    // Non-sm_86 host leaves CUDA_MODULE_LOADING unset.
+    set_env_var("CUDA_MODULE_LOADING", nullptr);
+    check(!rtx30_apply_lazy_module_loading_for(true, false), "non-sm_86 skips LAZY");
+    check(env_equals("CUDA_MODULE_LOADING", nullptr), "non-sm_86 leaves env unset");
+
+    // Sub-switch STRATA_RTX30_LAZY_MODULES=0 disables LAZY even with EXACT=1.
+    set_env_var("STRATA_RTX30_LAZY_MODULES", "0");
+    check(!rtx30_apply_lazy_module_loading_for(true, true), "sub-switch 0 skips LAZY");
+    check(env_equals("CUDA_MODULE_LOADING", nullptr), "sub-switch 0 leaves env unset");
+    set_env_var("STRATA_RTX30_LAZY_MODULES", nullptr);
+    set_env_var("STRATA_RTX30_Q4_EXACT", nullptr);
 
     if (g_fail != 0) {
         std::fprintf(stderr, "rtx30_firstuse_test: %d failure(s)\n", g_fail);

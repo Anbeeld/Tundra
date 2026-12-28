@@ -4,6 +4,7 @@
 #include "cvec_load.hpp"
 #include "cli_launch.hpp"
 #include "strata/hy41/engine.hpp"
+#include "strata/hy4flash_gguf/engine.hpp"
 
 #include "strata/artifact/gguf_reader.hpp"
 #include "strata/artifact/model_family.hpp"
@@ -631,6 +632,7 @@ struct LaunchSettings {
 };
 
 int run_impl(int argc, char** argv, SessionPort* port) {
+    strata::hy4_flash::ScopedEagerCudaModules modules;
     LaunchSettings settings;
     std::optional<CliLaunch> cli;
     if (!port) {
