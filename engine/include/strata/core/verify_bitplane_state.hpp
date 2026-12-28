@@ -12,12 +12,174 @@
 // graph), leaving head_logits_ stale after restoring full residency (#10774).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <vector>
 
 namespace strata::core {
+
+inline constexpr size_t kDefaultFullSoloGraphs = 8;
+inline constexpr size_t kMaxFullSoloGraphs = 64;
+
+inline size_t parse_full_solo_graph_limit(const char* raw) noexcept {
+    if (raw == nullptr || raw[0] == '\0') return kDefaultFullSoloGraphs;
+    char* end = nullptr;
+    const long long n = std::strtoll(raw, &end, 10);
+    if (end == raw) return kDefaultFullSoloGraphs;
+    if (n <= 0) return 0;
+    const size_t u = static_cast<size_t>(n);
+    return u > kMaxFullSoloGraphs ? kMaxFullSoloGraphs : u;
+}
+
+inline bool sampler_needs_full_logits(bool greedy, float temperature,
+                                      int penalty_last_n, float penalty_repeat,
+                                      float penalty_freq, float penalty_present,
+                                      bool has_logit_bias) noexcept {
+    const bool sampled = !greedy && temperature > 0.0f;
+    const bool pen = penalty_last_n > 0 &&
+                     (penalty_repeat != 1.0f || penalty_freq != 0.0f || penalty_present != 0.0f);
+    return sampled || pen || has_logit_bias;
+}
+
+inline bool solo_demand_full_logits(bool head_sampling, bool greedy, float temperature,
+                                    bool has_history, bool has_logit_bias,
+                                    bool head_logits_required, bool has_token_mask) noexcept {
+    const bool sampled = !greedy && temperature > 0.0f;
+    return head_logits_required || has_token_mask ||
+           (head_sampling && (sampled || has_history || has_logit_bias));
+}
+
+struct FullSoloGraphKey {
+    int visit = 0;
+    int bypass = 0;
+    int ar_off = 0;
+    int sel_long = 0;
+    int T = 0;
+
+    bool operator==(const FullSoloGraphKey& o) const noexcept {
+        return visit == o.visit && bypass == o.bypass && ar_off == o.ar_off &&
+               sel_long == o.sel_long && T == o.T;
+    }
+    bool operator!=(const FullSoloGraphKey& o) const noexcept { return !(*this == o); }
+    bool operator<(const FullSoloGraphKey& o) const noexcept {
+        if (visit != o.visit) return visit < o.visit;
+        if (bypass != o.bypass) return bypass < o.bypass;
+        if (ar_off != o.ar_off) return ar_off < o.ar_off;
+        if (sel_long != o.sel_long) return sel_long < o.sel_long;
+        return T < o.T;
+    }
+};
+
+template <typename ExecHandle>
+struct FullSoloGraphEntry {
+    ExecHandle exec{};
+    bool launched = false;
+    uint64_t used = 0;
+};
+
+template <typename ExecHandle>
+struct FullSoloGraphCache {
+    static constexpr size_t kDefaultLimit = kDefaultFullSoloGraphs;
+    size_t limit = kDefaultLimit;
+    bool oom_latched = false;
+    uint64_t tick = 0;
+    std::map<FullSoloGraphKey, FullSoloGraphEntry<ExecHandle>> entries;
+
+    bool enabled() const noexcept { return limit > 0 && !oom_latched; }
+    bool empty() const noexcept { return entries.empty(); }
+    size_t size() const noexcept { return entries.size(); }
+    void latch_oom() noexcept { oom_latched = true; }
+    void clear_oom() noexcept { oom_latched = false; }
+
+    bool contains(const FullSoloGraphKey& key) const {
+        const auto it = entries.find(key);
+        return it != entries.end() && it->second.exec != ExecHandle{};
+    }
+
+    FullSoloGraphEntry<ExecHandle>* find_and_touch(const FullSoloGraphKey& key) {
+        const auto it = entries.find(key);
+        if (it == entries.end() || it->second.exec == ExecHandle{}) return nullptr;
+        it->second.used = ++tick;
+        return &it->second;
+    }
+
+    bool pick_lru_victim(const FullSoloGraphKey* keep, const FullSoloGraphKey* keep2,
+                         FullSoloGraphKey& victim) const {
+        bool found = false;
+        uint64_t oldest = (std::numeric_limits<uint64_t>::max)();
+        for (const auto& kv : entries) {
+            if (kv.second.exec == ExecHandle{}) continue;
+            if (keep != nullptr && kv.first == *keep) continue;
+            if (keep2 != nullptr && kv.first == *keep2) continue;
+            if (!found || kv.second.used < oldest) {
+                oldest = kv.second.used;
+                victim = kv.first;
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    bool erase_entry(const FullSoloGraphKey& key, ExecHandle& out_exec) {
+        out_exec = ExecHandle{};
+        const auto it = entries.find(key);
+        if (it == entries.end()) return false;
+        out_exec = it->second.exec;
+        entries.erase(it);
+        return true;
+    }
+
+    FullSoloGraphEntry<ExecHandle>* insert_and_touch(const FullSoloGraphKey& key, ExecHandle exec) {
+        FullSoloGraphEntry<ExecHandle>& e = entries[key];
+        e.exec = exec;
+        e.launched = false;
+        e.used = ++tick;
+        return &e;
+    }
+
+    std::vector<ExecHandle> take_sel(int sel_long) {
+        std::vector<ExecHandle> out;
+        for (auto it = entries.begin(); it != entries.end();) {
+            if (it->first.sel_long == sel_long) {
+                if (it->second.exec != ExecHandle{}) out.push_back(it->second.exec);
+                it = entries.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        return out;
+    }
+
+    std::vector<ExecHandle> take_all() {
+        std::vector<ExecHandle> out;
+        out.reserve(entries.size());
+        for (auto& kv : entries) {
+            if (kv.second.exec != ExecHandle{}) out.push_back(kv.second.exec);
+        }
+        entries.clear();
+        oom_latched = false;
+        return out;
+    }
+};
+
+// Mandatory-commit-before-optional-full ordering for Verifier::run() and overlap next_.
+// Ensures cold OOM during commit instantiation (which may evict optional full_solo_cache_
+// entries first) can never destroy an already-selected full-logits entry or leave next_
+// without a prepared window graph before prelaunch().
+template <typename ExecHandle, typename CaptureCommitFn, typename EnsureSoloFn>
+inline bool prepare_solo_run_graphs(bool prelaunched,
+                                    CaptureCommitFn&& capture_commit_fn,
+                                    EnsureSoloFn&& ensure_solo_fn,
+                                    FullSoloGraphEntry<ExecHandle>*& out_full) {
+    out_full = nullptr;
+    if (!capture_commit_fn()) return false;
+    if (!prelaunched && !ensure_solo_fn(out_full)) return false;
+    return true;
+}
 
 template <int MaxT>
 struct SoloBitplaneBank {
@@ -69,6 +231,11 @@ struct VerifyBitplaneState {
 
     void select_solo(bool is_tree, bool ar_off, int sel_long, int T) {
         last_used = is_tree ? tree.get(ar_off, sel_long, T) : solo.get(ar_off, sel_long, T);
+        materialized = false;
+    }
+
+    void select_full_solo() {
+        last_used = false;
         materialized = false;
     }
 

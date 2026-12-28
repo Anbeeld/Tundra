@@ -160,6 +160,10 @@ public:
     bool linear_graph_ready(int T) const {
 #if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
         if (T < 1 || T > strata::kernels::kVerifyLongT) return false;
+        if (solo_bitplane_eligible(T) && solo_needs_full_logits() && full_solo_cache_.enabled() &&
+            full_solo_cache_.contains(make_full_solo_key(ar_off_, sel_long_, T))) {
+            return true;
+        }
         return (ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T]) != nullptr;
 #else
         (void) T;
@@ -245,6 +249,18 @@ public:
     /// picks are discarded - a prompt read through windows commits every token - so they cost no sampler launch
     /// or sync and never read a history staged for another position.
     void set_head_sampling(bool on) { head_sampling_ = on; if (next_) next_->set_head_sampling(on); }
+    /// Caller requires full head_logits_ after solo decode windows (e.g. greedy logprobs).
+    void set_head_logits_required(bool on) {
+        head_logits_required_ = on;
+        if (next_) next_->set_head_logits_required(on);
+    }
+    bool head_logits_required() const { return head_logits_required_; }
+    /// Caller requires full head_logits_ after batch windows (e.g. STRATA_BGEN_LOGITS / STRATA_LOGPOS).
+    void set_batch_logits_required(bool on) {
+        batch_logits_required_ = on;
+        if (next_) next_->set_batch_logits_required(on);
+    }
+    bool batch_logits_required() const { return batch_logits_required_; }
     /// serve's constrained decoding (token_mask.hpp): the next run() sets every head logit of row t outside the
     /// mask row t (words + t * n_words, the MKN layout of token_mask.hpp) to kMaskedLogit BEFORE the request's
     /// own sampler runs, so plain sampling, the greedy argmax and the STRATA_SPEC_PROB rejection path all read the
@@ -672,7 +688,10 @@ private:
     };
     bool single_slot_reuse_ = false;
     bool last_batch_single_slot_ = false;
+    std::vector<int> last_batch_bkey_;
+    std::vector<int> last_batch_commit_bkey_;
     strata::program::batch_direct_slot::SingleSlotGraphKey last_batch_skey_{};
+    strata::program::batch_direct_slot::SingleSlotGraphKey last_batch_commit_skey_{};
     std::map<strata::program::batch_direct_slot::SingleSlotGraphKey, SingleSlotGraphEntry> single_slot_bm_;
     std::map<strata::program::batch_direct_slot::SingleSlotGraphKey, SingleSlotGraphEntry> single_slot_commit_bm_;
     std::map<strata::program::batch_direct_slot::SingleSlotGraphKey, uint64_t> single_slot_used_;
@@ -680,10 +699,12 @@ private:
         return strata::program::batch_direct_slot::use_single_slot_graph_cache(
             single_slot_reuse_, staging_deferred_, rows, S);
     }
-    bool record_batch_window_graph(const int* rows, int S, int hbase, cudaGraph_t& graph, std::string& err);
+    bool record_batch_window_graph(const int* rows, int S, int hbase, cudaGraph_t& graph, std::string& err,
+                                   bool force_full_logits = false);
     bool record_commit_batch_graph(const int* rows, int S, int hbase, cudaGraph_t& graph, std::string& err);
-    bool capture_batch_single_slot(const int* rows, int S, int hbase, std::string& err);
-    bool capture_commit_batch_single_slot(const int* rows, int S, int hbase, std::string& err);
+    bool capture_batch_single_slot(const int* rows, int S, int hbase, bool full_logits, std::string& err);
+    bool capture_commit_batch_single_slot(const int* rows, int S, int hbase, std::string& err,
+                                          const strata::program::batch_direct_slot::SingleSlotGraphKey* keep_single = nullptr);
     int* control_rows_ = nullptr;  // stable graph input, one allocation per verifier
     int control_mask_[strata::kernels::kWindowMaxT] = {};
     int control_count_ = 0;
@@ -699,6 +720,11 @@ private:
             k.push_back(int(uint32_t(control_profile_)));
         }
         strata::core::append_layer_ar_bkey(k, layer_ar_);
+        return k;
+    }
+    std::vector<int> bkey_exec(const int* rows, int S, int hbase, bool full_logits) const {
+        std::vector<int> k = bkey(rows, S, hbase);
+        k.push_back(full_logits ? 1 : 0);
         return k;
     }
     /// Key for deferred save/commit graphs (independent of per-layer MoE residency bitmask).
@@ -749,7 +775,7 @@ private:
     float* tail_snap_b_ = nullptr;         ///< per (slot, QSA layer) indexer tail snapshot
     void* arena_b_ = nullptr;
     int64_t last_pos_b_[strata::kernels::kWindowMaxT] = {};
-    bool capture_batch(const int* rows, int S, int hbase, std::string& err);
+    bool capture_batch(const int* rows, int S, int hbase, bool full_logits, std::string& err);
     // STRATA_PIPED_MTP (init_deferred_commit): the saved rows, laid out as the window scratch (global layer index) with
     // dc_rows_ rows per layer instead of max_t_; the slots' accepted prefixes (mapped and device, 2 + max_t_ per slot)
     int dc_rows_ = 0;
@@ -763,13 +789,15 @@ private:
     /// Free the graph pair of the least recently used batch layout other than `keep` (`evicted`: there was one).
     bool evict_batch_graph(const std::vector<int>& keep, bool& evicted, std::string& err,
                            const strata::program::batch_direct_slot::SingleSlotGraphKey* keep_single = nullptr);
-    /// cudaGraphInstantiate; out of VRAM, batch layouts other than `key` are evicted (LRU) until it fits, and then (a
-    /// single-request window, `keep_t` > 0) the graphs of the other window sizes, largest first (#3702): a window size
-    /// whose graph does not fit used to end the engine ("verify: instantiate: out of memory"); a freed size is captured
-    /// again when it is next used.
+    /// Free the least recently used optional full-logits solo graph other than `keep` (and any prelaunched full graph).
+    bool evict_full_solo_graph(const strata::core::FullSoloGraphKey* keep, bool& evicted, std::string& err);
+    /// cudaGraphInstantiate; out of VRAM, optional full-logits solo graphs are evicted first, then batch layouts other
+    /// than `key` (LRU), and then (when `allow_window_evict` and `keep_t` > 0) base window graphs (#3702).
     bool instantiate_evicting(cudaGraphExec_t& ex, cudaGraph_t graph, const std::vector<int>& key, const char* what,
                               std::string& err, int keep_t = -1, unsigned long long flags = 0,
-                              const strata::program::batch_direct_slot::SingleSlotGraphKey* keep_single = nullptr);
+                              const strata::program::batch_direct_slot::SingleSlotGraphKey* keep_single = nullptr,
+                              const strata::core::FullSoloGraphKey* keep_full = nullptr,
+                              bool allow_window_evict = true);
     static std::atomic<uint64_t>& graphs_made_counter() {   // graphs_made(): one count for the process
         static std::atomic<uint64_t> n{0};
         return n;
@@ -777,6 +805,7 @@ private:
     /// Free the graph of the largest window size other than `keep_t` (and the prelaunched one); `evicted`: there was one.
     bool evict_window_graph(int keep_t, bool& evicted, std::string& err);
     bool no_window_eviction_ = false;   ///< capture_all wants every size at once: it must not free one to capture another
+    bool pipeline_pinned_ = false;      ///< mandatory base graphs prepared by capture_all() must never be evicted
     // STRATA_GRAPH_PRIO (record_window / capture): the captured tails of the priority streams at their joins and the
     // main stream's tails at their forks, so that a capture that dropped the stream priorities can be repaired per
     // node (apply_node_priorities walks each tail back to its fork)
@@ -806,7 +835,8 @@ private:
     std::vector<uint32_t> pl_ple_rows_;   ///< the window's PLE rows (T x PLE_N_HEADS), gathered when layer 0 is served
     std::vector<uint32_t> batch_ple_rows_;  ///< deferred single-stage batch gather, owned until its graph reaches layer 1
     bool batch_ple_pending_ = false;
-    bool capture_commit_batch(const int* rows, int S, int hbase, std::string& err);
+    bool capture_commit_batch(const int* rows, int S, int hbase, std::string& err,
+                              const std::vector<int>* keep_exec = nullptr);
     bool stage_batch(const int* rows, int S, int hbase, const int32_t* tokens, const int64_t* pos, std::string& err,
                      bool allow_ple_overlap = false);
     strata::kernels::SamplerParams sampling_ = [] {
@@ -861,8 +891,22 @@ private:
     uint32_t* m_dev_skip_ = nullptr;
     size_t dev_skip_n_ = 0;
     strata::core::VerifyBitplaneState<strata::kernels::kVerifyLongT, strata::spec::TreePlan16::kMaxT> bp_state_;
-    int last_rec_bitplane_ = -1;                                        ///< transient capture result from record_window(): -1 no head, 0 full, 1 bitplane
-    void ensure_head_logits(int T, bool sync = false) const;            ///< materialize full head_logits_ from head_mixed_ on demand when the last launched graph used bit-plane head
+    strata::core::FullSoloGraphCache<cudaGraphExec_t> full_solo_cache_;  ///< bounded LRU cache of full-logits solo graphs (keeps bitplane exec_ intact for greedy)
+    bool force_full_logits_rec_ = false;                                 ///< transient record_window() override: skip bitplane and emit full head_logits_
+    bool head_logits_required_ = false;                                  ///< solo decode caller needs full head_logits_ (e.g. logprobs)
+    bool batch_logits_required_ = false;                                 ///< batch caller needs full head_logits_ (e.g. STRATA_BGEN_LOGITS)
+    int last_rec_bitplane_ = -1;                                         ///< transient capture result from record_window(): -1 no head, 0 full, 1 bitplane
+    bool solo_bitplane_eligible(int T) const;
+    bool solo_needs_full_logits() const;
+    bool slot_needs_full_logits(int slot) const;
+    bool batch_needs_full_logits(const int* rows, int S) const;
+    strata::core::FullSoloGraphKey make_full_solo_key(bool ar_off, int sel_long, int T) const;
+    bool record_solo_graph(int T, bool is_tree, bool force_full_logits, cudaGraph_t& graph, std::string& err);
+    bool capture_full_solo(int T, std::string& err);
+    bool ensure_solo_graph_for_run(int T, strata::core::FullSoloGraphEntry<cudaGraphExec_t>*& out_full,
+                                   std::string& err);
+    void clear_full_solo_graphs_unchecked();
+    void ensure_head_logits(int T, bool sync = false) const;             ///< materialize full head_logits_ from head_mixed_ on demand when the last launched graph used bit-plane head
     uint32_t* skip_ = nullptr;            ///< E-6: per group, the ring whose plan the device built (0: the host's)
     unsigned* qcnt_ = nullptr;             ///< S26 STRATA_QFUSE: the HC read's q8_1 group counters (n_embd / 32)
     unsigned long long* slot_off_d_ = nullptr;   ///< E-6: the slot offsets on the device
@@ -881,6 +925,8 @@ private:
     uint32_t* hdrop_d_ = nullptr;
     bool handoff_failed(std::string& err) const;   ///< the bounded hand-off wait timed out in the last window
     int prelaunched_ = 0;                ///< prelaunch ran for a window of this size: run skips staging + launch
+    bool prelaunched_full_ = false;      ///< prelaunch launched a full-logits graph from full_solo_cache_
+    strata::core::FullSoloGraphKey prelaunched_full_key_{};
     /// The overlapped split: stage this window's inputs and launch its graph now (the graph waits on the hand-off
     /// flag); `run` then only serves the host side.  Called on a helper thread while the previous stage runs.
     bool prelaunch(int T, const int32_t* tokens, int64_t pos0, std::string& err);
@@ -925,8 +971,8 @@ private:
     void stage_inputs(int T, const int32_t* tokens, int64_t pos0);
     bool staged_ = false;
     bool copy_used_ = false;
-    bool capture_commit(std::string& err);
-    bool capture_commit_tree(std::string& err);
+    bool capture_commit(std::string& err, const strata::core::FullSoloGraphKey* keep_full = nullptr);
+    bool capture_commit_tree(std::string& err, const strata::core::FullSoloGraphKey* keep_full = nullptr);
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
     const cuda_provider::DeviceProviders* providers_ = nullptr;
     const cuda_provider::Provider* provider_ = nullptr;

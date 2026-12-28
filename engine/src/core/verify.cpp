@@ -1015,6 +1015,9 @@ Verifier::~Verifier() {
     for (auto& row : exec_tree_nr_)
         for (auto& e : row)
             if (e) cudaGraphExecDestroy(e);
+    clear_full_solo_graphs_unchecked();
+    pipeline_pinned_ = false;
+    prelaunched_full_ = false;
     if (commit_tree_exec_) cudaGraphExecDestroy(commit_tree_exec_);
 #ifdef STRATA_WITH_LOOP
     for (size_t v = 0; v < cyc_graphs_.size(); ++v) {   // (the loaded visit's graphs are exec_ / exec_nr_ above)
@@ -1311,6 +1314,10 @@ bool Verifier::enable_taps_ready_event(std::string& err) {
     for (const auto& row : exec_nr_)
         for (cudaGraphExec_t e : row)
             if (e != nullptr) { err = "verify: taps_ready_event must be enabled before graph capture"; return false; }
+    if (!full_solo_cache_.empty()) {
+        err = "verify: taps_ready_event must be enabled before graph capture";
+        return false;
+    }
     const OnDevice on_device(device_);
     if (cudaEventCreateWithFlags(&taps_ready_ev_, cudaEventDisableTiming) != cudaSuccess) {
         err = std::string("verify: taps_ready_ev_ create: ") + cudaGetErrorString(cudaGetLastError());
@@ -1376,6 +1383,11 @@ int Verifier::select_graph(int64_t pos0, int T, bool trace) const {
 bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState& ss, const VerifyHits& hits,
                     const NativeHead* head, int max_t, std::string& err) {
     control_profile_ = strata::kernels::cvec().profile;
+    full_solo_cache_.limit =
+        strata::core::parse_full_solo_graph_limit(std::getenv("STRATA_VHEAD_FULL_GRAPH_LIMIT"));
+    full_solo_cache_.clear_oom();
+    pipeline_pinned_ = false;
+    prelaunched_full_ = false;
     g_diag_verifier.store(this);
     diag_verify_fn().store(&diag_active_verifier);
     for (auto& slot : g_live) {
@@ -5661,31 +5673,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         if (!hn || !hd || !hu) { err = "verify: an output_hc_* weight is missing"; return false; }
         static const bool logits_dump = std::getenv("STRATA_LOGITS_DUMP") != nullptr;
         const bool kqp_on = strata::core::kqp_cuda_active();
-        // Early head demand classification (STRATA_KQP_CUDA=1 / STRATA_KQP_R9700=1 / STRATA_KQP_STRIX=1):
-        // when sampling/penalties/bias require full logits, skip the bitplane argmax pass up front.
-        const bool kqp_demand_full = kqp_on && !batch_rec_ && head_sampling_ &&
-                                     ((!sampling_.greedy && sampling_.temperature > 0.0f) ||
-                                      hist_d_ != nullptr || sampling_.logit_bias != nullptr);
         const bool bitplane_type_ok = head_ != nullptr &&
                                       (head_->type() == 8 || head_->type() == 14 ||
                                        (kqp_on && head_->type() == 13 && T >= 2) || T >= 4);
-        bool need_full_logits = logits_dump || kqp_demand_full;
-        if (!need_full_logits && strata::core::kqp_amd_head()) {
-            auto sp_needs_logits = [](const strata::kernels::SamplerParams& s) {
-                const bool pen = s.penalty_last_n > 0 &&
-                    (s.penalty_repeat != 1.0f || s.penalty_freq != 0.0f || s.penalty_present != 0.0f);
-                return (!s.greedy && s.temperature > 0.0f) || pen || s.logit_bias != nullptr;
-            };
-            if (batch_rec_) {
-                for (int t = 0; t < T && !need_full_logits; ++t) {
-                    const int sl = brow_[t];
-                    if (sl >= 0 && (size_t) sl < slot_sp_.size() && sp_needs_logits(slot_sp_[(size_t) sl]))
-                        need_full_logits = true;
-                }
-            } else if (head_sampling_ && sp_needs_logits(sampling_)) {
-                need_full_logits = true;
-            }
-        }
+        const bool need_full_logits = logits_dump || force_full_logits_rec_;
         const bool use_bitplane = head_ != nullptr && head_->loaded() && head_->bitplane() != nullptr &&
                                   T <= kVerifyMaxT && bitplane_type_ok && !need_full_logits;
         // Single-pass wide LM head + output_hc: read output_hc & output.weight ONCE for all T <= kVerifyMaxT rows!
@@ -5950,6 +5941,9 @@ void Verifier::invalidate_solo_graphs() {
             launched_tree_[s][t] = launched_tree_nr_[s][t] = false;
         }
     }
+    clear_full_solo_graphs_unchecked();
+    pipeline_pinned_ = false;
+    prelaunched_full_ = false;
     bp_state_.clear_solo_all();
     solo_layer_ar_captured_ = false;
     solo_layer_ar_active_ = false;
@@ -6022,27 +6016,84 @@ void Verifier::refresh_ar() {
     }
 }
 
-bool Verifier::capture(int T, std::string& err) {
-    if (ss_ == nullptr || ss_->meta_only) {
-        err = "verify: solo capture cannot execute on a metadata-only session (use batch slot windows)";
+bool Verifier::solo_bitplane_eligible(int T) const {
+    if (head_ == nullptr || !head_->loaded() || head_->bitplane() == nullptr) return false;
+    if (T < 1 || T > strata::kernels::kVerifyMaxT) return false;
+    if (head_->is_split() && T <= head_->max_split_t()) return false;
+    const bool kqp_on = strata::core::kqp_cuda_active();
+    return head_->type() == 8 || head_->type() == 14 ||
+           (kqp_on && head_->type() == 13 && T >= 2) || T >= 4;
+}
+
+bool Verifier::solo_needs_full_logits() const {
+    const bool tmask_on = tmask_ != nullptr && head_logits_ != nullptr && n_vocab_ > 0;
+    return strata::core::solo_demand_full_logits(
+        head_sampling_, sampling_.greedy, sampling_.temperature,
+        hist_d_ != nullptr, sampling_.logit_bias != nullptr,
+        head_logits_required_, tmask_on);
+}
+
+bool Verifier::slot_needs_full_logits(int slot) const {
+    if (slot < 0 || (size_t) slot >= slot_sp_.size()) return false;
+    const auto& sp = slot_sp_[(size_t) slot];
+    return strata::core::sampler_needs_full_logits(
+        sp.greedy, sp.temperature, sp.penalty_last_n,
+        sp.penalty_repeat, sp.penalty_freq, sp.penalty_present,
+        sp.logit_bias != nullptr);
+}
+
+bool Verifier::batch_needs_full_logits(const int* rows, int S) const {
+    if (!solo_bitplane_eligible(S)) return false;
+    if (batch_logits_required_) return true;
+    for (int t = 0; t < S; ++t)
+        if (slot_needs_full_logits(rows[t])) return true;
+    return false;
+}
+
+strata::core::FullSoloGraphKey Verifier::make_full_solo_key(bool ar_off, int sel_long, int T) const {
+    strata::core::FullSoloGraphKey k{};
+#ifdef STRATA_WITH_LOOP
+    k.visit = cyclic() ? cyc_loaded_ : 0;
+    k.bypass = bypass_loaded_ ? 1 : 0;
+#endif
+    k.ar_off = ar_off ? 1 : 0;
+    k.sel_long = sel_long;
+    k.T = T;
+    return k;
+}
+
+void Verifier::clear_full_solo_graphs_unchecked() {
+    for (cudaGraphExec_t e : full_solo_cache_.take_all()) {
+        if (e != nullptr) (void) cudaGraphExecDestroy(e);
+    }
+}
+
+bool Verifier::evict_full_solo_graph(const strata::core::FullSoloGraphKey* keep, bool& evicted, std::string& err) {
+    evicted = false;
+    const strata::core::FullSoloGraphKey* keep2 = prelaunched_full_ ? &prelaunched_full_key_ : nullptr;
+    strata::core::FullSoloGraphKey victim{};
+    if (!full_solo_cache_.pick_lru_victim(keep, keep2, victim)) return true;
+    const cudaError_t se = cudaStreamSynchronize(cs_);
+    if (se != cudaSuccess) {
+        err = std::string("verify: synchronizing before full-logits graph eviction failed: ") + cudaGetErrorString(se);
         return false;
     }
-    const auto cap_t0 = std::chrono::steady_clock::now();
-    const bool is_tree = has_active_tree();
-    cudaGraphExec_t& exec_t = is_tree
-        ? (ar_off_ ? exec_tree_nr_[sel_long_][T] : exec_tree_[sel_long_][T])
-        : (ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T]);
-    if (exec_t != nullptr) return true;
-    {   // said before the capture: a process that exits inside it (#1275: Windows, 313 MiB free) leaves this line as the trace
-        size_t free_b = 0, total_b = 0;
-        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess)
-            std::fprintf(stderr, "strata verify: capturing the %d-token window (%zu MiB of VRAM free)\n", T, free_b >> 20);
-        else
-            (void) cudaGetLastError();
+    cudaGraphExec_t victim_exec = nullptr;
+    if (!full_solo_cache_.erase_entry(victim, victim_exec)) return true;
+    if (victim_exec != nullptr) {
+        const cudaError_t de = cudaGraphExecDestroy(victim_exec);
+        if (de != cudaSuccess) {
+            err = std::string("verify: destroying evicted full-logits graph failed: ") + cudaGetErrorString(de);
+            return false;
+        }
     }
+    evicted = true;
+    return true;
+}
+
+bool Verifier::record_solo_graph(int T, bool is_tree, bool force_full_logits, cudaGraph_t& graph, std::string& err) {
+    graph = nullptr;
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
-    // #5636: an error an earlier unchecked call left in the thread's slot is said and cleared here; otherwise the first launch check of the capture
-    // (copy_i32_from_mapped: "invalid argument" on sm_70 / sm_75) reads it and ends the engine as if that launch had failed
     (void) strata::core::take_pending_cuda_error("the verify window's capture");
 #endif
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
@@ -6063,23 +6114,127 @@ bool Verifier::capture(int T, std::string& err) {
 #endif
     std::string rerr;
     tree_rec_ = is_tree;
+    force_full_logits_rec_ = force_full_logits;
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
     const bool ok = record_window(T, cs_, rerr, moe_plan);
 #else
     const bool ok = record_window(T, cs_, rerr);
 #endif
+    force_full_logits_rec_ = false;
     tree_rec_ = false;
-    cudaGraph_t graph = nullptr;
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
     if (!ok) {
-        if (graph) cudaGraphDestroy(graph);
+        if (graph) { cudaGraphDestroy(graph); graph = nullptr; }
         err = rerr;
         return false;
     }
     if (ce != cudaSuccess) {
+        if (graph) { cudaGraphDestroy(graph); graph = nullptr; }
         err = std::string("verify: end capture: ") + cudaGetErrorString(ce);
         return false;
     }
+    return true;
+}
+
+bool Verifier::capture_full_solo(int T, std::string& err) {
+    if (ss_ == nullptr || ss_->meta_only) {
+        err = "verify: solo capture cannot execute on a metadata-only session (use batch slot windows)";
+        return false;
+    }
+    const auto cap_t0 = std::chrono::steady_clock::now();
+    const strata::core::FullSoloGraphKey fkey = make_full_solo_key(ar_off_, sel_long_, T);
+    if (full_solo_cache_.find_and_touch(fkey) != nullptr) return true;
+    if (!full_solo_cache_.enabled()) {
+        capture_oom_ = true;
+        return false;
+    }
+    while (full_solo_cache_.size() >= full_solo_cache_.limit) {
+        bool evicted = false;
+        if (!evict_full_solo_graph(&fkey, evicted, err)) return false;
+        if (!evicted) {
+            capture_oom_ = true;
+            return false;
+        }
+    }
+    cudaGraph_t graph = nullptr;
+    if (!record_solo_graph(T, /*is_tree=*/false, /*force_full_logits=*/true, graph, err)) return false;
+    unsigned long long iflags = 0;
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
+    if (graph_prio_on()) {
+        apply_node_priorities(graph, T);
+        iflags = cudaGraphInstantiateFlagUseNodePriority;
+    }
+#endif
+    cudaGraphExec_t got = nullptr;
+    // Never evict mandatory base/pipeline window graphs for the optional full-logits side cache.
+    const bool made = instantiate_evicting(got, graph, {}, "verify: full-logits instantiate: ", err,
+                                           /*keep_t=*/-1, iflags, /*keep_single=*/nullptr,
+                                           /*keep_full=*/&fkey, /*allow_window_evict=*/false);
+    cudaGraphDestroy(graph);
+    if (!made) {
+        if (capture_oom_) full_solo_cache_.latch_oom();
+        return false;
+    }
+    full_solo_cache_.insert_and_touch(fkey, got);
+    solo_layer_ar_captured_ = true;
+    solo_layer_ar_active_ = layer_ar_.active;
+    solo_layer_ar_mask_ = layer_ar_.mask;
+    const cudaError_t ue = cudaGraphUpload(got, cs_);
+    const cudaError_t us = cudaStreamSynchronize(cs_);
+    std::fprintf(stderr, "strata verify: captured the %d-token full-logits window (upload %s, sync %s) in %.1f ms\n", T,
+                 cudaGetErrorString(ue), cudaGetErrorString(us),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cap_t0).count());
+    if (ue != cudaSuccess || us != cudaSuccess) {
+        (void) cudaGetLastError();
+        std::fprintf(stderr, "strata verify: the %d-token full-logits window's upload was skipped (the first launch does it)\n", T);
+    }
+    return true;
+}
+
+bool Verifier::ensure_solo_graph_for_run(int T, strata::core::FullSoloGraphEntry<cudaGraphExec_t>*& out_full,
+                                         std::string& err) {
+    out_full = nullptr;
+    const bool want_full = !has_active_tree() && solo_bitplane_eligible(T) && solo_needs_full_logits() &&
+                           full_solo_cache_.enabled();
+    if (want_full) {
+        const strata::core::FullSoloGraphKey fkey = make_full_solo_key(ar_off_, sel_long_, T);
+        out_full = full_solo_cache_.find_and_touch(fkey);
+        if (out_full != nullptr) return true;
+        capture_oom_ = false;
+        if (capture_full_solo(T, err)) {
+            out_full = full_solo_cache_.find_and_touch(fkey);
+            if (out_full != nullptr) return true;
+        } else if (!capture_oom_) {
+            return false;
+        }
+        // Tight VRAM / OOM: fall back gracefully to the base bit-plane graph + on-demand ensure_head_logits().
+        std::fprintf(stderr, "strata verify: no VRAM for the %d-token full-logits window: falling back to bit-plane + on-demand logits\n", T);
+        err.clear();
+        capture_oom_ = false;
+    }
+    return capture(T, err);
+}
+
+bool Verifier::capture(int T, std::string& err) {
+    if (ss_ == nullptr || ss_->meta_only) {
+        err = "verify: solo capture cannot execute on a metadata-only session (use batch slot windows)";
+        return false;
+    }
+    const auto cap_t0 = std::chrono::steady_clock::now();
+    const bool is_tree = has_active_tree();
+    cudaGraphExec_t& exec_t = is_tree
+        ? (ar_off_ ? exec_tree_nr_[sel_long_][T] : exec_tree_[sel_long_][T])
+        : (ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T]);
+    if (exec_t != nullptr) return true;
+    {   // said before the capture: a process that exits inside it (#1275: Windows, 313 MiB free) leaves this line as the trace
+        size_t free_b = 0, total_b = 0;
+        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess)
+            std::fprintf(stderr, "strata verify: capturing the %d-token window (%zu MiB of VRAM free)\n", T, free_b >> 20);
+        else
+            (void) cudaGetLastError();
+    }
+    cudaGraph_t graph = nullptr;
+    if (!record_solo_graph(T, is_tree, /*force_full_logits=*/false, graph, err)) return false;
 #if defined(STRATA_USE_HIP)   // 143-amdk: the same listing on HIP (kernel names by hipKernelNameRefByPtr); STRATA_VERIFY_NODES=2 also lists the first nodes in graph order
     if (std::getenv("STRATA_VERIFY_NODES") != nullptr) {
         size_t nn = 0;
@@ -6202,6 +6357,7 @@ bool Verifier::capture(int T, std::string& err) {
     if (!made && capture_oom_ && split_topk_at_ && sel_long_) {
         // Drop only the optional linear graphs. Retry once using the ordinary bank.
         std::fprintf(stderr, "strata verify: no VRAM for split top-k at T=%d, disabling adaptive top-k\n", T);
+        (void) cudaStreamSynchronize(cs_);
         for (int t = 1; t <= max_t_; ++t) {
             for (cudaGraphExec_t* e : {&exec_[1][t], &exec_nr_[1][t]})
                 if (*e != nullptr) {
@@ -6210,6 +6366,10 @@ bool Verifier::capture(int T, std::string& err) {
                 }
             launched_[1][t] = launched_nr_[1][t] = false;
         }
+        for (cudaGraphExec_t e : full_solo_cache_.take_sel(1)) {
+            if (e != nullptr) (void) cudaGraphExecDestroy(e);
+        }
+        if (prelaunched_full_ && prelaunched_full_key_.sel_long == 1) prelaunched_full_ = false;
         bp_state_.clear_solo_sel(1);
         split_topk_at_ = 0;
         sel_long_ = 0;
@@ -6237,7 +6397,7 @@ bool Verifier::capture(int T, std::string& err) {
     return true;
 }
 
-bool Verifier::capture_commit(std::string& err) {
+bool Verifier::capture_commit(std::string& err, const strata::core::FullSoloGraphKey* keep_full) {
     if (commit_exec_ != nullptr) return true;
     using namespace strata::kernels;
     const ModelGeometry& g = *g_;
@@ -6431,7 +6591,8 @@ bool Verifier::capture_commit(std::string& err) {
     }
     // (through the same path as the window graphs: on a full card it frees older batch layouts and retries, and the error
     // it reports is the instantiate's own)
-    const bool made = instantiate_evicting(commit_exec_, graph, {}, "verify: commit instantiate: ", err, 0);
+    const bool made = instantiate_evicting(commit_exec_, graph, {}, "verify: commit instantiate: ", err,
+                                           0, 0, nullptr, keep_full);
     cudaGraphDestroy(graph);
     return made;
 }
@@ -6639,8 +6800,14 @@ bool Verifier::chain_overlap() const {
 bool Verifier::prelaunch(int T, const int32_t* tokens, int64_t pos0, std::string& err) {
     const OnDevice on_device(device_);
     prelaunched_ = 0;
+    prelaunched_full_ = false;
     sel_long_ = select_long_on() && pos0 + T >= select_long_at() ? 1 : 0;   // the variant the previous stage captured
-    cudaGraphExec_t exec_t = ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T];   // #871: the variant the previous stage refreshed
+    const bool want_full = solo_bitplane_eligible(T) && solo_needs_full_logits() && full_solo_cache_.enabled();
+    const strata::core::FullSoloGraphKey fkey = make_full_solo_key(ar_off_, sel_long_, T);
+    auto* full_entry = want_full ? full_solo_cache_.find_and_touch(fkey) : nullptr;
+    cudaGraphExec_t exec_t = full_entry != nullptr
+        ? full_entry->exec
+        : (ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T]);   // #871: the variant the previous stage refreshed
     if (T < 1 || T > max_t_ || exec_t == nullptr) { err = "verify: prelaunch before the window was captured"; return false; }
     if (released_.load()) { err = "verify: an earlier window never finished on the GPU (#267); restart the engine"; return false; }
     if (pos0 + T > ss_->qsa_states[ss_->qsa_primary()].max_cells) { err = "verify: the window runs past the context"; return false; }
@@ -6657,12 +6824,19 @@ bool Verifier::prelaunch(int T, const int32_t* tokens, int64_t pos0, std::string
     if (adapt_gate_ != nullptr && adapt_gate_->active.load(std::memory_order_acquire) && (ar_on() || layer_ar_.active) &&
         !adapt_gate_wait((int32_t) g_->n_layers, err)) return false;
     strata::dispatch::Stats::get().graph_launch(T, ar_on() ? 0 : 1);
-    bp_state_.select_solo(/*is_tree=*/false, ar_off_, sel_long_, T);
+    if (full_entry != nullptr) {
+        bp_state_.select_full_solo();
+        full_entry->launched = true;
+    } else {
+        bp_state_.select_solo(/*is_tree=*/false, ar_off_, sel_long_, T);
+    }
     const cudaError_t le = cudaGraphLaunch(exec_t, cs_);
     trace_ev("LAUNCHED", -1, -1, (int64_t) le);
     if (le != cudaSuccess) { err = std::string("verify: launch: ") + cudaGetErrorString(le); return false; }
     (void) cudaStreamQuery(cs_);
     prelaunched_ = T;
+    prelaunched_full_ = full_entry != nullptr;
+    prelaunched_full_key_ = fkey;
     return true;
 }
 
@@ -6787,24 +6961,49 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
     // or this thread would serve the window as the other variant
     const bool pre = prelaunched_ == T;
     prelaunched_ = 0;
+    if (!pre) prelaunched_full_ = false;
     if (!pre && ss.shared_kv && !shared_kv_prepare_write(ss, pos0, T, (void*) cs_, err)) return false;
     if (!pre && pre_launch_ && !pre_launch_(cs_, err)) return false;   // (a prelaunched window's was served with the first stage's)
     if (!pre) refresh_ar();
     // Layer splits keep their existing STRATA_SELECT_LONG choice on every stage.
     sel_long_ = select_graph(pos0, T, true);
-    if (!capture(T, err)) return false;
-    if (has_active_tree()) {
-        if (!capture_commit_tree(err)) return false;
-    } else {
-        if (!capture_commit(err)) return false;
+    const strata::core::FullSoloGraphKey* pre_keep_full =
+        (pre && prelaunched_full_) ? &prelaunched_full_key_ : nullptr;
+    strata::core::FullSoloGraphEntry<cudaGraphExec_t>* run_full_entry = nullptr;
+    if (!strata::core::prepare_solo_run_graphs<cudaGraphExec_t>(
+            pre,
+            [&]() -> bool {
+                const bool ok = has_active_tree()
+                    ? capture_commit_tree(err, pre_keep_full)
+                    : capture_commit(err, pre_keep_full);
+                prelaunched_full_ = false;
+                return ok;
+            },
+            [&](strata::core::FullSoloGraphEntry<cudaGraphExec_t>*& out) -> bool {
+                return ensure_solo_graph_for_run(T, out, err);
+            },
+            run_full_entry)) {
+        return false;
     }
+    const bool run_has_full = run_full_entry != nullptr;
+    const strata::core::FullSoloGraphKey run_full_key = make_full_solo_key(ar_off_, sel_long_, T);
     const bool chain = chain_overlap();
     if (chain) {   // capture the next stage's window here, on this thread, so the helper only stages and launches
         const OnDevice on_next(next_->device_);
         next_->refresh_ar();                     // #871: the variant its prelaunch and its run() will both use
         next_->sel_long_ = sel_long_;
-        if (!next_->capture(T, err) || !next_->capture_commit(err)) return false;
+        strata::core::FullSoloGraphEntry<cudaGraphExec_t>* next_full_entry = nullptr;
+        if (!strata::core::prepare_solo_run_graphs<cudaGraphExec_t>(
+                /*prelaunched=*/false,
+                [&]() -> bool { return next_->capture_commit(err); },
+                [&](strata::core::FullSoloGraphEntry<cudaGraphExec_t>*& out) -> bool {
+                    return next_->ensure_solo_graph_for_run(T, out, err);
+                },
+                next_full_entry)) {
+            return false;
+        }
     }
+    if (run_has_full) run_full_entry = full_solo_cache_.find_and_touch(run_full_key);
     VDBG("captured; staging\n");
     const Clock::time_point t0 = Clock::now();
     if (!pre && !staged_) stage_inputs(T, tokens, pos0);
@@ -6847,9 +7046,11 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
 #endif
     const bool test_stall = g_test_stall > 0 && windows + 1 == g_test_stall;   // #267 test hook (off: false)
     bool flag_raised = false;   // the PLE flag went up before the launch (early_ple_flag_mode)
-    bool& graph_launched = has_active_tree()
-        ? (ar_off_ ? launched_tree_nr_[sel_long_][T] : launched_tree_[sel_long_][T])
-        : (ar_off_ ? launched_nr_[sel_long_][T] : launched_[sel_long_][T]);
+    bool& graph_launched = run_full_entry != nullptr
+        ? run_full_entry->launched
+        : (has_active_tree()
+            ? (ar_off_ ? launched_tree_nr_[sel_long_][T] : launched_tree_[sel_long_][T])
+            : (ar_off_ ? launched_nr_[sel_long_][T] : launched_[sel_long_][T]));
 #ifdef STRATA_WITH_LOOP
     const bool dev_pcie_run = device_pcie_fill_active(/*batch_rec=*/false, active_tree_ != nullptr,
                                                       loop_adapter().loaded() && !bypass_loaded_);
@@ -6928,10 +7129,13 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
                 return false;
             }
         }
-        cudaGraphExec_t run_exec = has_active_tree()
-            ? (ar_off_ ? exec_tree_nr_[sel_long_][T] : exec_tree_[sel_long_][T])
-            : (ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T]);
-        bp_state_.select_solo(has_active_tree(), ar_off_, sel_long_, T);
+        cudaGraphExec_t run_exec = run_full_entry != nullptr
+            ? run_full_entry->exec
+            : (has_active_tree()
+                ? (ar_off_ ? exec_tree_nr_[sel_long_][T] : exec_tree_[sel_long_][T])
+                : (ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T]));
+        if (run_full_entry != nullptr) bp_state_.select_full_solo();
+        else bp_state_.select_solo(has_active_tree(), ar_off_, sel_long_, T);
         launch_o.emplace(run_exec, cs_, device_, threaded_launch,
                          [this] { (void) release_gpu_waits(5000); });
         const cudaError_t le = launch_o->status();
@@ -6951,10 +7155,13 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
                 return false;
             }
         }
-        cudaGraphExec_t run_exec = has_active_tree()
-            ? (ar_off_ ? exec_tree_nr_[sel_long_][T] : exec_tree_[sel_long_][T])
-            : (ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T]);
-        bp_state_.select_solo(has_active_tree(), ar_off_, sel_long_, T);
+        cudaGraphExec_t run_exec = run_full_entry != nullptr
+            ? run_full_entry->exec
+            : (has_active_tree()
+                ? (ar_off_ ? exec_tree_nr_[sel_long_][T] : exec_tree_[sel_long_][T])
+                : (ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T]));
+        if (run_full_entry != nullptr) bp_state_.select_full_solo();
+        else bp_state_.select_solo(has_active_tree(), ar_off_, sel_long_, T);
         const cudaError_t le = cudaGraphLaunch(run_exec, cs_);
 #endif
         trace_ev("LAUNCHED", -1, -1, (int64_t) le);
@@ -7489,6 +7696,9 @@ void Verifier::megakernel_off() {
     for (auto& row : exec_nr_)
         for (auto& e : row)
             if (e != nullptr) { (void) cudaGraphExecDestroy(e); e = nullptr; }
+    clear_full_solo_graphs_unchecked();
+    pipeline_pinned_ = false;
+    prelaunched_full_ = false;
 #ifdef STRATA_WITH_LOOP
     for (size_t v = 0; v < cyc_graphs_.size(); ++v) {
         if ((int) v == cyc_loaded_) { cyc_graphs_[v] = CycGraphs{}; continue; }
@@ -7742,8 +7952,9 @@ bool Verifier::run_tree(int T, const strata::spec::TreePlan& tree, int64_t pos0,
 #endif
 }
 
-bool Verifier::capture_commit_tree(std::string& err) {
+bool Verifier::capture_commit_tree(std::string& err, const strata::core::FullSoloGraphKey* keep_full) {
 #if defined(STRATA_GPU_METAL)
+    (void) keep_full;
     err = "verify: capture_commit_tree is not supported on Metal";
     return false;
 #else
@@ -7836,7 +8047,8 @@ bool Verifier::capture_commit_tree(std::string& err) {
         err = std::string("verify: tree commit capture: ") + cudaGetErrorString(ce);
         return false;
     }
-    const bool made = instantiate_evicting(commit_tree_exec_, graph, {}, "verify: tree commit instantiate: ", err, 0);
+    const bool made = instantiate_evicting(commit_tree_exec_, graph, {}, "verify: tree commit instantiate: ", err,
+                                           0, 0, nullptr, keep_full);
     cudaGraphDestroy(graph);
     return made;
 #endif
@@ -8266,7 +8478,8 @@ static bool try_graph_exec_update(cudaGraphExec_t exec, cudaGraph_t graph) {
 #endif
 }
 
-bool Verifier::record_batch_window_graph(const int* rows, int S, int hbase, cudaGraph_t& graph, std::string& err) {
+bool Verifier::record_batch_window_graph(const int* rows, int S, int hbase, cudaGraph_t& graph, std::string& err,
+                                         bool force_full_logits) {
 #if defined(STRATA_PAIRED_Q8_BUILD) && STRATA_VERIFY_MAX_T == 32 && !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL)
     // Scope the choice to graph recording. Existing executables keep their
     // baked entry points for the lifetime of the immutable process policy.
@@ -8299,6 +8512,7 @@ bool Verifier::record_batch_window_graph(const int* rows, int S, int hbase, cuda
         return false;
     }
     batch_rec_ = true;
+    force_full_logits_rec_ = force_full_logits;
     row_base_ = hbase;
     for (int t = 0; t < S; ++t) brow_[t] = rows[t];
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
@@ -8316,6 +8530,7 @@ bool Verifier::record_batch_window_graph(const int* rows, int S, int hbase, cuda
     prio_forks_.clear();
     prio_tails_.clear();
 #endif
+    force_full_logits_rec_ = false;
     batch_rec_ = false;
     row_base_ = 0;
     const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
@@ -8330,27 +8545,33 @@ bool Verifier::record_batch_window_graph(const int* rows, int S, int hbase, cuda
     return true;
 }
 
-bool Verifier::capture_batch(const int* rows, int S, int hbase, std::string& err) {
-    const auto bk = bkey(rows, S, hbase);
-    cudaGraphExec_t& ex = exec_bm_[bk];
-    if (ex != nullptr) return true;
+bool Verifier::capture_batch(const int* rows, int S, int hbase, bool full_logits, std::string& err) {
+    const auto bk = bkey_exec(rows, S, hbase, full_logits);
+    const auto it = exec_bm_.find(bk);
+    if (it != exec_bm_.end() && it->second != nullptr) return true;
     cudaGraph_t graph = nullptr;
-    if (!record_batch_window_graph(rows, S, hbase, graph, err)) return false;
-    const bool made = instantiate_evicting(ex, graph, bk, "verify: batch instantiate: ", err);
+    if (!record_batch_window_graph(rows, S, hbase, graph, err, full_logits)) return false;
+    cudaGraphExec_t got = nullptr;
+    const bool made = instantiate_evicting(got, graph, bk, "verify: batch instantiate: ", err,
+                                           /*keep_t=*/-1, /*flags=*/0, /*keep_single=*/nullptr,
+                                           /*keep_full=*/nullptr, /*allow_window_evict=*/!full_logits);
     cudaGraphDestroy(graph);
     if (!made) return false;
+    exec_bm_[bk] = got;
     if (last_rec_bitplane_ >= 0)
         bp_state_.record_batch(bk, last_rec_bitplane_ != 0);
-    if (cudaGraphUpload(ex, cs_) != cudaSuccess || cudaStreamSynchronize(cs_) != cudaSuccess)
+    if (cudaGraphUpload(got, cs_) != cudaSuccess || cudaStreamSynchronize(cs_) != cudaSuccess)
         (void) cudaGetLastError();   // only a warm-up: the first launch uploads it (see capture)
     std::string list;
     for (int t = 0; t < S; ++t) list += (t ? "," : "") + std::to_string(rows[t]);
-    std::fprintf(stderr, "strata verify: captured the batch window over slots %s\n", list.c_str());
+    std::fprintf(stderr, "strata verify: captured the batch%s window over slots %s\n",
+                 full_logits ? " full-logits" : "", list.c_str());
     return true;
 }
 
-bool Verifier::capture_batch_single_slot(const int* rows, int S, int hbase, std::string& err) {
-    const auto skey = strata::program::batch_direct_slot::make_single_slot_graph_key(S, hbase, ar_off_, control_profile_);
+bool Verifier::capture_batch_single_slot(const int* rows, int S, int hbase, bool full_logits, std::string& err) {
+    const auto skey = strata::program::batch_direct_slot::make_single_slot_graph_key(
+        S, hbase, ar_off_, control_profile_, full_logits);
     SingleSlotGraphEntry& entry = single_slot_bm_[skey];
     if (entry.exec != nullptr &&
         (entry.layer_ar_active != layer_ar_.active ||
@@ -8359,10 +8580,14 @@ bool Verifier::capture_batch_single_slot(const int* rows, int S, int hbase, std:
             err = "verify: synchronizing before single-slot layer-AR graph refresh failed";
             return false;
         }
-        (void) cudaGraphExecDestroy(entry.exec);
+        const cudaError_t de = cudaGraphExecDestroy(entry.exec);
         entry.exec = nullptr;
         entry.slot = -1;
         entry.bitplane = -1;
+        if (de != cudaSuccess) {
+            err = std::string("verify: destroying single-slot graph failed: ") + cudaGetErrorString(de);
+            return false;
+        }
     }
     const int slot = rows[0];
     const std::vector<int> empty_keep;
@@ -8375,28 +8600,40 @@ bool Verifier::capture_batch_single_slot(const int* rows, int S, int hbase, std:
             }
             return true;
         },
-        [&](cudaGraph_t& graph) -> bool { return record_batch_window_graph(rows, S, hbase, graph, err); },
+        [&](cudaGraph_t& graph) -> bool { return record_batch_window_graph(rows, S, hbase, graph, err, full_logits); },
         [&](cudaGraph_t graph) { (void) cudaGraphDestroy(graph); },
         [&](cudaGraphExec_t exec, cudaGraph_t graph) -> bool { return try_graph_exec_update(exec, graph); },
-        [&](cudaGraphExec_t exec) { (void) cudaGraphExecDestroy(exec); },
+        [&](cudaGraphExec_t exec) -> bool {
+            const cudaError_t de = cudaGraphExecDestroy(exec);
+            if (de != cudaSuccess) {
+                err = std::string("verify: destroying single-slot graph after update mismatch failed: ") +
+                      cudaGetErrorString(de);
+                return false;
+            }
+            return true;
+        },
         [&](cudaGraphExec_t& exec, cudaGraph_t graph) -> bool {
             return instantiate_evicting(exec, graph, empty_keep, "verify: single-slot batch instantiate: ",
-                                        err, -1, 0, &skey);
+                                        err, -1, 0, &skey, nullptr, /*allow_window_evict=*/!full_logits);
         },
         [&]() { graphs_made_counter().fetch_add(1, std::memory_order_relaxed); },
         [&](cudaGraphExec_t exec) {
             if (cudaGraphUpload(exec, cs_) != cudaSuccess || cudaStreamSynchronize(cs_) != cudaSuccess)
                 (void) cudaGetLastError();
         });
-    if (!res.ok) return false;
+    if (!res.ok) {
+        if (entry.exec == nullptr) single_slot_bm_.erase(skey);
+        return false;
+    }
     if (!res.cache_hit) {
         entry.bitplane = (int8_t) last_rec_bitplane_;
         entry.layer_ar_active = layer_ar_.active;
         entry.layer_ar_mask = layer_ar_.mask;
     }
     if (res.instantiated_new) {
-        std::fprintf(stderr, "strata verify: captured reusable single-slot batch window (S=%d, slot %d%s)\n",
-                     S, slot, res.destroyed_prior ? ", replaced after update mismatch" : "");
+        std::fprintf(stderr, "strata verify: captured reusable single-slot batch%s window (S=%d, slot %d%s)\n",
+                     full_logits ? " full-logits" : "", S, slot,
+                     res.destroyed_prior ? ", replaced after update mismatch" : "");
     }
     return true;
 }
@@ -8668,20 +8905,29 @@ bool Verifier::record_commit_batch_graph(const int* rows, int S, int hbase, cuda
     return true;
 }
 
-bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::string& err) {
+bool Verifier::capture_commit_batch(const int* rows, int S, int hbase, std::string& err,
+                                    const std::vector<int>* keep_exec) {
     if (batch_self_commits(rows, S)) return true;   // the window keeps its rows: no commit graph
-    cudaGraphExec_t& cex = commit_bm_[bkey(rows, S, hbase)];
-    if (cex != nullptr) return true;
+    const auto ck = bkey(rows, S, hbase);
+    const auto it = commit_bm_.find(ck);
+    if (it != commit_bm_.end() && it->second != nullptr) return true;
     cudaGraph_t graph = nullptr;
     if (!record_commit_batch_graph(rows, S, hbase, graph, err)) return false;
-    const bool made = instantiate_evicting(cex, graph, bkey(rows, S, hbase), "verify: batch commit instantiate: ", err);
+    const std::vector<int> keep = keep_exec != nullptr ? *keep_exec : bkey_exec(rows, S, hbase, false);
+    cudaGraphExec_t got = nullptr;
+    const bool made = instantiate_evicting(got, graph, keep, "verify: batch commit instantiate: ", err);
     cudaGraphDestroy(graph);
-    return made;
+    if (!made) return false;
+    commit_bm_[ck] = got;
+    return true;
 }
 
-bool Verifier::capture_commit_batch_single_slot(const int* rows, int S, int hbase, std::string& err) {
+bool Verifier::capture_commit_batch_single_slot(const int* rows, int S, int hbase, std::string& err,
+                                                const strata::program::batch_direct_slot::SingleSlotGraphKey* keep_single) {
     if (batch_self_commits(rows, S)) return true;   // the window keeps its rows: no commit graph
-    const auto skey = strata::program::batch_direct_slot::make_single_slot_graph_key(S, hbase, ar_off_, control_profile_);
+    const auto skey = strata::program::batch_direct_slot::make_single_slot_graph_key(
+        S, hbase, ar_off_, control_profile_, /*full_logits=*/false);
+    const auto& protect = keep_single != nullptr ? *keep_single : skey;
     SingleSlotGraphEntry& entry = single_slot_commit_bm_[skey];
     const int slot = rows[0];
     const std::vector<int> empty_keep;
@@ -8697,14 +8943,26 @@ bool Verifier::capture_commit_batch_single_slot(const int* rows, int S, int hbas
         [&](cudaGraph_t& graph) -> bool { return record_commit_batch_graph(rows, S, hbase, graph, err); },
         [&](cudaGraph_t graph) { (void) cudaGraphDestroy(graph); },
         [&](cudaGraphExec_t exec, cudaGraph_t graph) -> bool { return try_graph_exec_update(exec, graph); },
-        [&](cudaGraphExec_t exec) { (void) cudaGraphExecDestroy(exec); },
+        [&](cudaGraphExec_t exec) -> bool {
+            const cudaError_t de = cudaGraphExecDestroy(exec);
+            if (de != cudaSuccess) {
+                err = std::string("verify: destroying single-slot commit graph after update mismatch failed: ") +
+                      cudaGetErrorString(de);
+                return false;
+            }
+            return true;
+        },
         [&](cudaGraphExec_t& exec, cudaGraph_t graph) -> bool {
             return instantiate_evicting(exec, graph, empty_keep, "verify: single-slot batch commit instantiate: ",
-                                        err, -1, 0, &skey);
+                                        err, -1, 0, &protect);
         },
         [&]() { graphs_made_counter().fetch_add(1, std::memory_order_relaxed); },
         [&](cudaGraphExec_t) {});
-    return res.ok;
+    if (!res.ok) {
+        if (entry.exec == nullptr) single_slot_commit_bm_.erase(skey);
+        return false;
+    }
+    return true;
 }
 
 // ---- STRATA_PIPED_MTP: commits after the verdict (see the header)
@@ -8746,7 +9004,7 @@ bool Verifier::init_deferred_commit(int rows, std::string& err) {
 
 bool Verifier::capture_deferred(const int* rows, int S, int hbase, std::string& err) {
     using namespace strata::kernels;
-    const auto key = bkey(rows, S, hbase);
+    const auto key = !last_batch_bkey_.empty() ? last_batch_bkey_ : bkey_exec(rows, S, hbase, false);
     const auto dkey = bkey_deferred(rows, S, hbase);
     cudaGraphExec_t& sex = save_bm_[dkey];
     cudaGraphExec_t& cex = dcommit_bm_[dkey];
@@ -8895,7 +9153,7 @@ bool Verifier::batch_launch_rows(const int* rows, int S, int hbase, const int32_
     const bool staged = stage_batch(rows, S, hbase, tokens, pos, err);
     staging_deferred_ = false;
     if (!staged || !capture_deferred(rows, S, hbase, err)) return false;
-    const auto key = bkey(rows, S, hbase);
+    const auto& key = last_batch_bkey_;
     const auto dkey = bkey_deferred(rows, S, hbase);
     bp_state_.select_batch(key);
     cudaError_t le = cudaGraphLaunch(exec_bm_[key], cs_);
@@ -8956,54 +9214,129 @@ bool Verifier::evict_batch_graph(const std::vector<int>& keep, bool& evicted, st
         if (t < oldest) { oldest = t; old = it; }
     }
     if (old == exec_bm_.end()) {
+        auto commit_of = [](strata::program::batch_direct_slot::SingleSlotGraphKey k) {
+            k.full_logits = false;
+            return k;
+        };
+        auto sibling_of = [](strata::program::batch_direct_slot::SingleSlotGraphKey k) {
+            k.full_logits = !k.full_logits;
+            return k;
+        };
         bool have_victim = false;
+        bool victim_is_exec = false;
         strata::program::batch_direct_slot::SingleSlotGraphKey old_skey{};
         uint64_t soldest = UINT64_MAX;
-        auto consider = [&](const strata::program::batch_direct_slot::SingleSlotGraphKey& k, cudaGraphExec_t ex) {
-            if (ex == nullptr) return;
-            if (keep_single != nullptr && k == *keep_single) return;
-            const auto u = single_slot_used_.find(k);
+        for (const auto& kv : single_slot_bm_) {
+            if (kv.second.exec == nullptr) continue;
+            if (keep_single != nullptr && kv.first == *keep_single) continue;
+            const auto u = single_slot_used_.find(kv.first);
             const uint64_t t = u == single_slot_used_.end() ? 0 : u->second;
             if (!have_victim || t < soldest) {
                 soldest = t;
-                old_skey = k;
+                old_skey = kv.first;
                 have_victim = true;
+                victim_is_exec = true;
             }
-        };
-        for (const auto& kv : single_slot_bm_) consider(kv.first, kv.second.exec);
-        for (const auto& kv : single_slot_commit_bm_) consider(kv.first, kv.second.exec);
+        }
+        if (!have_victim) {
+            for (const auto& kv : single_slot_commit_bm_) {
+                if (kv.second.exec == nullptr) continue;
+                if (keep_single != nullptr && kv.first == commit_of(*keep_single)) continue;
+                if (single_slot_bm_.find(kv.first) != single_slot_bm_.end() ||
+                    single_slot_bm_.find(sibling_of(kv.first)) != single_slot_bm_.end())
+                    continue;
+                const auto u = single_slot_used_.find(kv.first);
+                const uint64_t t = u == single_slot_used_.end() ? 0 : u->second;
+                if (!have_victim || t < soldest) {
+                    soldest = t;
+                    old_skey = kv.first;
+                    have_victim = true;
+                    victim_is_exec = false;
+                }
+            }
+        }
         if (!have_victim) return true;
-        if (cudaStreamSynchronize(cs_) != cudaSuccess) {
-            err = "verify: synchronizing before single-slot graph eviction failed";
+        const cudaError_t se = cudaStreamSynchronize(cs_);
+        if (se != cudaSuccess) {
+            err = std::string("verify: synchronizing before single-slot graph eviction failed: ") + cudaGetErrorString(se);
             return false;
         }
-        auto sb = single_slot_bm_.find(old_skey);
-        if (sb != single_slot_bm_.end()) {
-            if (sb->second.exec) cudaGraphExecDestroy(sb->second.exec);
-            single_slot_bm_.erase(sb);
+        cudaError_t first_err = cudaSuccess;
+        if (victim_is_exec) {
+            auto sb = single_slot_bm_.find(old_skey);
+            if (sb != single_slot_bm_.end()) {
+                if (sb->second.exec) {
+                    const cudaError_t de = cudaGraphExecDestroy(sb->second.exec);
+                    if (de != cudaSuccess && first_err == cudaSuccess) first_err = de;
+                }
+                single_slot_bm_.erase(sb);
+            }
+            single_slot_used_.erase(old_skey);
+            const auto sib = sibling_of(old_skey);
+            const auto ck = commit_of(old_skey);
+            if (single_slot_bm_.find(sib) == single_slot_bm_.end() &&
+                (keep_single == nullptr || ck != commit_of(*keep_single))) {
+                auto sc = single_slot_commit_bm_.find(ck);
+                if (sc != single_slot_commit_bm_.end()) {
+                    if (sc->second.exec) {
+                        const cudaError_t de = cudaGraphExecDestroy(sc->second.exec);
+                        if (de != cudaSuccess && first_err == cudaSuccess) first_err = de;
+                    }
+                    single_slot_commit_bm_.erase(sc);
+                }
+            }
+        } else {
+            auto sc = single_slot_commit_bm_.find(old_skey);
+            if (sc != single_slot_commit_bm_.end()) {
+                if (sc->second.exec) {
+                    const cudaError_t de = cudaGraphExecDestroy(sc->second.exec);
+                    if (de != cudaSuccess && first_err == cudaSuccess) first_err = de;
+                }
+                single_slot_commit_bm_.erase(sc);
+            }
+            single_slot_used_.erase(old_skey);
         }
-        auto sc = single_slot_commit_bm_.find(old_skey);
-        if (sc != single_slot_commit_bm_.end()) {
-            if (sc->second.exec) cudaGraphExecDestroy(sc->second.exec);
-            single_slot_commit_bm_.erase(sc);
+        if (first_err != cudaSuccess) {
+            err = std::string("verify: destroying evicted single-slot graph failed: ") + cudaGetErrorString(first_err);
+            return false;
         }
-        single_slot_used_.erase(old_skey);
         evicted = true;
         return true;
     }
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) {
-        err = "verify: synchronizing before batch graph eviction failed";
+    const cudaError_t se = cudaStreamSynchronize(cs_);
+    if (se != cudaSuccess) {
+        err = std::string("verify: synchronizing before batch graph eviction failed: ") + cudaGetErrorString(se);
         return false;
     }
     const auto old_key = old->first;
-    if (old->second) cudaGraphExecDestroy(old->second);
+    cudaError_t first_err = cudaSuccess;
+    if (old->second) {
+        const cudaError_t de = cudaGraphExecDestroy(old->second);
+        if (de != cudaSuccess && first_err == cudaSuccess) first_err = de;
+    }
     exec_bm_.erase(old);
     bm_used_.erase(old_key);
     bp_state_.erase_batch(old_key);
-    auto commit_old = commit_bm_.find(old_key);
-    if (commit_old != commit_bm_.end()) {
-        if (commit_old->second) cudaGraphExecDestroy(commit_old->second);
-        commit_bm_.erase(commit_old);
+    if (!old_key.empty()) {
+        std::vector<int> commit_key(old_key.begin(), old_key.end() - 1);
+        std::vector<int> sibling_key = old_key;
+        sibling_key.back() ^= 1;
+        const bool keep_uses_commit =
+            keep.size() == old_key.size() && std::equal(commit_key.begin(), commit_key.end(), keep.begin());
+        if (!keep_uses_commit && exec_bm_.find(sibling_key) == exec_bm_.end()) {
+            auto commit_old = commit_bm_.find(commit_key);
+            if (commit_old != commit_bm_.end()) {
+                if (commit_old->second) {
+                    const cudaError_t de = cudaGraphExecDestroy(commit_old->second);
+                    if (de != cudaSuccess && first_err == cudaSuccess) first_err = de;
+                }
+                commit_bm_.erase(commit_old);
+            }
+        }
+    }
+    if (first_err != cudaSuccess) {
+        err = std::string("verify: destroying evicted batch graph failed: ") + cudaGetErrorString(first_err);
+        return false;
     }
     evicted = true;
     return true;
@@ -9015,10 +9348,19 @@ bool Verifier::drop_window_graphs(int& dropped, std::string& err) {
         err = "verify: a prelaunched window is pending; its graph cannot be dropped";
         return false;
     }
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) {
-        err = "verify: synchronizing before dropping the window graphs failed";
+    const cudaError_t se = cudaStreamSynchronize(cs_);
+    if (se != cudaSuccess) {
+        err = std::string("verify: synchronizing before dropping the window graphs failed: ") + cudaGetErrorString(se);
         return false;
     }
+    cudaError_t first_err = cudaSuccess;
+    auto destroy_one = [&](cudaGraphExec_t& e) {
+        if (e == nullptr) return;
+        const cudaError_t de = cudaGraphExecDestroy(e);
+        if (de != cudaSuccess && first_err == cudaSuccess) first_err = de;
+        e = nullptr;
+        ++dropped;
+    };
 #ifdef STRATA_WITH_LOOP
     const bool was_bypass = bypass_loaded_;
     if (was_bypass) select_loop_bypass(false);
@@ -9026,12 +9368,7 @@ bool Verifier::drop_window_graphs(int& dropped, std::string& err) {
         for (int s = 0; s < 2; ++s)
             for (int t = 0; t <= strata::kernels::kVerifyLongT; ++t) {
                 if (destroy) {
-                    for (cudaGraphExec_t* e : {&bank.exec[s][t], &bank.exec_nr[s][t]})
-                        if (*e != nullptr) {
-                            (void) cudaGraphExecDestroy(*e);
-                            *e = nullptr;
-                            ++dropped;
-                        }
+                    for (cudaGraphExec_t* e : {&bank.exec[s][t], &bank.exec_nr[s][t]}) destroy_one(*e);
                 } else {
                     bank.exec[s][t] = bank.exec_nr[s][t] = nullptr;
                 }
@@ -9042,14 +9379,12 @@ bool Verifier::drop_window_graphs(int& dropped, std::string& err) {
 #endif
     for (int s = 0; s < 2; ++s)
         for (int t = 0; t <= strata::kernels::kVerifyLongT; ++t) {
-            for (cudaGraphExec_t* e : {&exec_[s][t], &exec_nr_[s][t]})
-                if (*e != nullptr) {
-                    (void) cudaGraphExecDestroy(*e);
-                    *e = nullptr;
-                    ++dropped;
-                }
+            for (cudaGraphExec_t* e : {&exec_[s][t], &exec_nr_[s][t]}) destroy_one(*e);
             launched_[s][t] = launched_nr_[s][t] = false;   // the next graph of that size is a cold first launch again
         }
+    for (cudaGraphExec_t e : full_solo_cache_.take_all()) destroy_one(e);
+    pipeline_pinned_ = false;
+    prelaunched_full_ = false;
     bp_state_.clear_solo_linear();
     {
         bool any_tree = false;
@@ -9067,41 +9402,40 @@ bool Verifier::drop_window_graphs(int& dropped, std::string& err) {
     drop_bank(bypass_graphs_, true);
     if (was_bypass) select_loop_bypass(true);
 #endif
-    for (auto& kv : single_slot_bm_) {
-        if (kv.second.exec != nullptr) {
-            (void) cudaGraphExecDestroy(kv.second.exec);
-            ++dropped;
-        }
-    }
+    for (auto& kv : single_slot_bm_) destroy_one(kv.second.exec);
     single_slot_bm_.clear();
-    for (auto& kv : single_slot_commit_bm_) {
-        if (kv.second.exec != nullptr) {
-            (void) cudaGraphExecDestroy(kv.second.exec);
-            ++dropped;
-        }
-    }
+    for (auto& kv : single_slot_commit_bm_) destroy_one(kv.second.exec);
     single_slot_commit_bm_.clear();
     single_slot_used_.clear();
+    if (first_err != cudaSuccess) {
+        err = std::string("verify: destroying dropped window graph failed: ") + cudaGetErrorString(first_err);
+        return false;
+    }
     return true;
 }
 
 bool Verifier::evict_window_graph(int keep_t, bool& evicted, std::string& err) {
     evicted = false;
-    if (no_window_eviction_ || keep_t < 1) return true;
+    if (no_window_eviction_ || pipeline_pinned_ || keep_t < 1) return true;
     bool have[strata::kernels::kWindowMaxT + 1] = {};
     const int top = std::min<int>(max_t_, strata::kernels::kWindowMaxT);
     for (int t = 1; t <= top; ++t) have[t] = (ar_off_ ? exec_nr_[sel_long_][t] : exec_[sel_long_][t]) != nullptr;
     const int victim = strata::core::pick_window_victim(have, top, keep_t, prelaunched_);
     if (victim == 0) return true;
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) {
-        err = "verify: synchronizing before window graph eviction failed";
+    const cudaError_t se = cudaStreamSynchronize(cs_);
+    if (se != cudaSuccess) {
+        err = std::string("verify: synchronizing before window graph eviction failed: ") + cudaGetErrorString(se);
         return false;
     }
     cudaGraphExec_t& e = ar_off_ ? exec_nr_[sel_long_][victim] : exec_[sel_long_][victim];
-    cudaGraphExecDestroy(e);
+    const cudaError_t de = cudaGraphExecDestroy(e);
     e = nullptr;
     (ar_off_ ? launched_nr_ : launched_)[sel_long_][victim] = false;   // the next graph of that size is a cold first launch again
     bp_state_.clear_solo_entry(ar_off_, sel_long_, victim);
+    if (de != cudaSuccess) {
+        err = std::string("verify: destroying evicted window graph failed: ") + cudaGetErrorString(de);
+        return false;
+    }
     evicted = true;
     return true;
 }
@@ -9204,7 +9538,8 @@ void Verifier::apply_node_priorities(cudaGraph_t graph, int T) {
 
 bool Verifier::instantiate_evicting(cudaGraphExec_t& ex, cudaGraph_t graph, const std::vector<int>& key,
                                    const char* what, std::string& err, int keep_t, unsigned long long flags,
-                                   const strata::program::batch_direct_slot::SingleSlotGraphKey* keep_single) {
+                                   const strata::program::batch_direct_slot::SingleSlotGraphKey* keep_single,
+                                   const strata::core::FullSoloGraphKey* keep_full, bool allow_window_evict) {
     // #997: every layout of active slots keeps its own graph pair (20-30 MiB each on an L40S), and with an expert cache
     // sized to the reserve the next window graph - a batch layout or a one-request window captured on first use - can
     // find no VRAM left: free the least recently used layouts until it fits (they are captured again when needed)
@@ -9220,6 +9555,19 @@ bool Verifier::instantiate_evicting(cudaGraphExec_t& ex, cudaGraph_t graph, cons
         (void) cudaGetLastError();
         return false;
     }
+    // Step 0: evict optional full-logits solo graphs first before touching batch or base window graphs.
+    int freed_full = 0;
+    for (bool evicted = true; ie == cudaErrorMemoryAllocation && evicted;) {
+        (void) cudaGetLastError();
+        if (!evict_full_solo_graph(keep_full, evicted, err)) return false;
+        if (evicted) {
+            ++freed_full;
+            ie = cudaGraphInstantiate(&got, graph, flags);
+        }
+    }
+    if (freed_full > 0)
+        std::fprintf(stderr, "strata verify: no VRAM for a new window graph: freed %d full-logits window graph(s), %zu kept\n",
+                     freed_full, full_solo_cache_.size());
     int freed = 0;
     for (bool evicted = true; ie == cudaErrorMemoryAllocation && evicted;) {
         (void) cudaGetLastError();
@@ -9235,7 +9583,7 @@ bool Verifier::instantiate_evicting(cudaGraphExec_t& ex, cudaGraph_t graph, cons
                      freed, exec_bm_.size() + single_slot_bm_.size());
     // #3702: a single-request window with nothing of a batch left to free: free the graphs of other window sizes
     int freed_sizes = 0;
-    for (bool evicted = true; ie == cudaErrorMemoryAllocation && evicted && keep_t > 0;) {
+    for (bool evicted = true; ie == cudaErrorMemoryAllocation && evicted && allow_window_evict && keep_t > 0;) {
         (void) cudaGetLastError();
         if (!evict_window_graph(keep_t, evicted, err)) return false;
         if (evicted) {
@@ -9272,6 +9620,18 @@ bool Verifier::prepare(int T, bool& no_vram, std::string& err, int64_t pos0) {
     refresh_ar();
     // A lookup can follow a window of another width or a different conversation.
     if (split_topk_at_) sel_long_ = select_graph(pos0, T, false);
+    const bool want_full = !has_active_tree() && solo_bitplane_eligible(T) && solo_needs_full_logits() &&
+                           full_solo_cache_.enabled();
+    if (want_full) {
+        const strata::core::FullSoloGraphKey fkey = make_full_solo_key(ar_off_, sel_long_, T);
+        if (full_solo_cache_.find_and_touch(fkey) != nullptr) return true;
+        capture_oom_ = false;
+        if (capture_full_solo(T, err)) return true;
+        if (!capture_oom_) return false;
+        // Tight VRAM: fall back gracefully to the base bit-plane graph rather than failing prepare().
+        err.clear();
+        capture_oom_ = false;
+    }
     if ((ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T]) != nullptr) return true;
     capture_oom_ = false;
     if (capture(T, err)) return true;
@@ -9308,21 +9668,63 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
     // --batch-mtp only (limit 0 = 0.1.39: no eviction): slot rotation creates new layouts; bound the captured graph
     // pairs, evicting the least recently used layout.  Without a limit the same eviction frees VRAM for a capture.
     const bool single_slot_cache = use_single_slot_cache(rows, S);
-    const auto single_slot_key = strata::program::batch_direct_slot::make_single_slot_graph_key(S, hbase, ar_off_, control_profile_);
+    bool batch_full = batch_needs_full_logits(rows, S) && full_solo_cache_.enabled();
+    auto single_slot_key = strata::program::batch_direct_slot::make_single_slot_graph_key(
+        S, hbase, ar_off_, control_profile_, batch_full);
+    const auto single_slot_commit_key = strata::program::batch_direct_slot::make_single_slot_graph_key(
+        S, hbase, ar_off_, control_profile_, /*full_logits=*/false);
+    std::vector<int> batch_exec_key;
+    std::vector<int> batch_commit_key;
     if (single_slot_cache) {
+        if (batch_full) {
+            capture_oom_ = false;
+            if (!capture_batch_single_slot(rows, S, hbase, /*full_logits=*/true, err)) {
+                if (!capture_oom_) return false;
+                full_solo_cache_.latch_oom();
+                std::fprintf(stderr, "strata verify: no VRAM for single-slot full-logits batch window (S=%d): falling back to bit-plane\n", S);
+                err.clear();
+                capture_oom_ = false;
+                batch_full = false;
+                single_slot_key = single_slot_commit_key;
+                if (!capture_batch_single_slot(rows, S, hbase, /*full_logits=*/false, err)) return false;
+            }
+        } else {
+            if (!capture_batch_single_slot(rows, S, hbase, /*full_logits=*/false, err)) return false;
+        }
         single_slot_used_[single_slot_key] = ++bm_tick_;
-        if (!capture_batch_single_slot(rows, S, hbase, err) ||
-            (!staging_deferred_ && !capture_commit_batch_single_slot(rows, S, hbase, err)))
+        if (!staging_deferred_ && !capture_commit_batch_single_slot(rows, S, hbase, err, &single_slot_key))
             return false;
     } else {
-        const auto key = bkey(rows, S, hbase);
-        bool evicted = false;
-        if (batch_graph_limit_ > 0 && exec_bm_.find(key) == exec_bm_.end() && exec_bm_.size() >= batch_graph_limit_ &&
-            !evict_batch_graph(key, evicted, err))
-            return false;
-        bm_used_[key] = ++bm_tick_;
+        batch_commit_key = bkey(rows, S, hbase);
+        batch_exec_key = bkey_exec(rows, S, hbase, batch_full);
+        auto ensure_batch_limit = [&](const std::vector<int>& k) -> bool {
+            bool evicted = false;
+            if (batch_graph_limit_ > 0 && exec_bm_.find(k) == exec_bm_.end() && exec_bm_.size() >= batch_graph_limit_ &&
+                !evict_batch_graph(k, evicted, err))
+                return false;
+            return true;
+        };
+        if (batch_full) {
+            if (!ensure_batch_limit(batch_exec_key)) return false;
+            capture_oom_ = false;
+            if (!capture_batch(rows, S, hbase, /*full_logits=*/true, err)) {
+                if (!capture_oom_) return false;
+                full_solo_cache_.latch_oom();
+                std::fprintf(stderr, "strata verify: no VRAM for full-logits batch window (S=%d): falling back to bit-plane\n", S);
+                err.clear();
+                capture_oom_ = false;
+                batch_full = false;
+                batch_exec_key = bkey_exec(rows, S, hbase, /*full_logits=*/false);
+                if (!ensure_batch_limit(batch_exec_key)) return false;
+                if (!capture_batch(rows, S, hbase, /*full_logits=*/false, err)) return false;
+            }
+        } else {
+            if (!ensure_batch_limit(batch_exec_key)) return false;
+            if (!capture_batch(rows, S, hbase, /*full_logits=*/false, err)) return false;
+        }
+        bm_used_[batch_exec_key] = ++bm_tick_;
         // (a pipelined window that commits after the verdict has its own commit graph: capture_deferred)
-        if (!capture_batch(rows, S, hbase, err) || (!staging_deferred_ && !capture_commit_batch(rows, S, hbase, err)))
+        if (!staging_deferred_ && !capture_commit_batch(rows, S, hbase, err, &batch_exec_key))
             return false;
     }
     if (control_rows_) {
@@ -9389,6 +9791,9 @@ bool Verifier::stage_batch(const int* rows, int S, int hbase, const int32_t* tok
     last_batch_ = true;
     last_batch_single_slot_ = single_slot_cache;
     last_batch_skey_ = single_slot_key;
+    last_batch_commit_skey_ = single_slot_commit_key;
+    last_batch_bkey_ = std::move(batch_exec_key);
+    last_batch_commit_bkey_ = std::move(batch_commit_key);
     for (int t = 0; t < S; ++t) { last_tokens_[t] = tokens[t]; last_pos_b_[t] = pos[t]; }
     ms_host += ms_since(t0);
     return true;
@@ -9465,7 +9870,7 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
         run_exec = it->second.exec;
         bp_state_.select_single_slot(it->second.bitplane);
     } else {
-        const auto bk = bkey(rows, S, 0);
+        const auto& bk = last_batch_bkey_;
         run_exec = exec_bm_[bk];
         bp_state_.select_batch(bk);
     }
@@ -9697,14 +10102,15 @@ bool Verifier::commit_slot_prefixes_async(const int* keep, std::string& err) {
     if (need_sync) {   // (else the window has kept its rows)
         cudaGraphExec_t commit_exec = nullptr;
         if (last_batch_single_slot_) {
-            const auto cit = single_slot_commit_bm_.find(last_batch_skey_);
+            const auto cit = single_slot_commit_bm_.find(last_batch_commit_skey_);
             if (cit == single_slot_commit_bm_.end() || cit->second.exec == nullptr || cit->second.slot != last_rows_[0]) {
                 err = "verify: single-slot batch commit graph missing for slot " + std::to_string(last_rows_[0]);
                 return false;
             }
             commit_exec = cit->second.exec;
         } else {
-            commit_exec = commit_bm_[bkey(last_rows_, S, row_base_)];
+            const auto& ck = !last_batch_commit_bkey_.empty() ? last_batch_commit_bkey_ : bkey(last_rows_, S, row_base_);
+            commit_exec = commit_bm_[ck];
         }
         const cudaError_t le = cudaGraphLaunch(commit_exec, cs_);
         if (le != cudaSuccess) { err = std::string("verify: batch commit launch: ") + cudaGetErrorString(le); return false; }
@@ -10013,7 +10419,7 @@ bool Verifier::batch_launch_selected(const int* rows, int S, int hbase, const in
         run_exec = it->second.exec;
         bp_state_.select_single_slot(it->second.bitplane);
         if (!batch_self_commits(rows, S)) {
-            const auto cit = single_slot_commit_bm_.find(last_batch_skey_);
+            const auto cit = single_slot_commit_bm_.find(last_batch_commit_skey_);
             if (cit == single_slot_commit_bm_.end() || cit->second.exec == nullptr || cit->second.slot != rows[0]) {
                 err = "verify: single-slot batch commit graph missing for slot " + std::to_string(rows[0]);
                 return false;
@@ -10021,10 +10427,13 @@ bool Verifier::batch_launch_selected(const int* rows, int S, int hbase, const in
             commit_exec = cit->second.exec;
         }
     } else {
-        const auto bk = bkey(rows, S, hbase);
+        const auto& bk = last_batch_bkey_;
         run_exec = exec_bm_[bk];
         bp_state_.select_batch(bk);
-        if (!batch_self_commits(rows, S)) commit_exec = commit_bm_[bk];
+        if (!batch_self_commits(rows, S)) {
+            const auto& ck = !last_batch_commit_bkey_.empty() ? last_batch_commit_bkey_ : bkey(rows, S, hbase);
+            commit_exec = commit_bm_[ck];
+        }
     }
     cudaError_t le = cudaGraphLaunch(run_exec, cs_);
     if (le == cudaSuccess && commit_exec != nullptr)   // (else the window has kept its rows itself)
@@ -10343,6 +10752,7 @@ bool Verifier::capture_all(std::string& err) {
         cudaGetLastError();
     }
     pl_ple_rows_.assign((size_t) strata::kernels::kVerifyMaxT * strata::kernels::PLE_N_HEADS, 0u);
+    pipeline_pinned_ = true;
     return true;
 }
 
@@ -10395,10 +10805,37 @@ bool Verifier::pl_launch(int T, const int32_t* tokens, int64_t pos0, std::string
     // doorbell graph and exec_nr_ stays empty, so the choice follows ar_off_ as in run() and prelaunch().)
     refresh_ar();
     const bool ar = ar_on();
-    cudaGraphExec_t exec_w = ar_off_ ? exec_nr_[sl][T] : exec_[sl][T];
-    if (exec_w == nullptr || commit_exec_ == nullptr || ev_done_ == nullptr || pl_ple_rows_.empty()) {
+    cudaGraphExec_t exec_base = ar_off_ ? exec_nr_[sl][T] : exec_[sl][T];
+    if (exec_base == nullptr || commit_exec_ == nullptr || ev_done_ == nullptr || pl_ple_rows_.empty()) {
         err = "verify: pipelined window not prepared (capture_all)";
         return false;
+    }
+    cudaGraphExec_t exec_w = exec_base;
+    bool using_full = false;
+    if (solo_bitplane_eligible(T) && solo_needs_full_logits() && full_solo_cache_.enabled()) {
+        const strata::core::FullSoloGraphKey fkey = make_full_solo_key(ar_off_, sl, T);
+        auto* full_entry = full_solo_cache_.find_and_touch(fkey);
+        if (full_entry == nullptr) {
+            const int prev_sl = sel_long_;
+            sel_long_ = sl;
+            capture_oom_ = false;
+            if (capture_full_solo(T, err)) {
+                full_entry = full_solo_cache_.find_and_touch(fkey);
+            } else if (!capture_oom_) {
+                sel_long_ = prev_sl;
+                return false;
+            } else {
+                // Tight VRAM / OOM: keep all pinned base pipeline graphs intact and fall back gracefully.
+                std::fprintf(stderr, "strata verify: no VRAM for pipelined %d-token full-logits window: falling back to bit-plane\n", T);
+                err.clear();
+                capture_oom_ = false;
+            }
+            sel_long_ = prev_sl;
+        }
+        if (full_entry != nullptr) {
+            exec_w = full_entry->exec;
+            using_full = true;
+        }
     }
     if (pre_launch_ && !pre_launch_(cs_, err)) return false;
     const Clock::time_point t0 = Clock::now();
@@ -10436,7 +10873,8 @@ bool Verifier::pl_launch(int T, const int32_t* tokens, int64_t pos0, std::string
         }
     }
     fl_ar_ = ar;
-    bp_state_.select_solo(/*is_tree=*/false, ar_off_, sl, T);
+    if (using_full) bp_state_.select_full_solo();
+    else bp_state_.select_solo(/*is_tree=*/false, ar_off_, sl, T);
     const cudaError_t le = cudaGraphLaunch(exec_w, cs_);
     trace_ev("LAUNCHED", -1, -1, (int64_t) le);
     if (le != cudaSuccess) { if (peer_autonomous_) (void) release_gpu_waits(1000); err = std::string("verify: launch: ") + cudaGetErrorString(le); return false; }

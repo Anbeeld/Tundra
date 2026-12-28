@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <type_traits>
 
 #include "strata/core/serve_stop_bound.hpp"
 
@@ -356,21 +357,25 @@ struct SingleSlotGraphKey {
     int hbase = 0;
     int ar_off = 0;
     uint64_t control_profile = 0;
+    int full_logits = 0;
 
     bool operator==(const SingleSlotGraphKey& o) const noexcept {
-        return rows == o.rows && hbase == o.hbase && ar_off == o.ar_off && control_profile == o.control_profile;
+        return rows == o.rows && hbase == o.hbase && ar_off == o.ar_off &&
+               control_profile == o.control_profile && full_logits == o.full_logits;
     }
     bool operator!=(const SingleSlotGraphKey& o) const noexcept { return !(*this == o); }
     bool operator<(const SingleSlotGraphKey& o) const noexcept {
         if (rows != o.rows) return rows < o.rows;
         if (hbase != o.hbase) return hbase < o.hbase;
         if (ar_off != o.ar_off) return ar_off < o.ar_off;
-        return control_profile < o.control_profile;
+        if (control_profile != o.control_profile) return control_profile < o.control_profile;
+        return full_logits < o.full_logits;
     }
 };
 
-inline SingleSlotGraphKey make_single_slot_graph_key(int S, int hbase, bool ar_off, uint64_t profile = 0) noexcept {
-    return SingleSlotGraphKey{S, hbase, ar_off ? 1 : 0, profile};
+inline SingleSlotGraphKey make_single_slot_graph_key(int S, int hbase, bool ar_off, uint64_t profile = 0,
+                                                     bool full_logits = false) noexcept {
+    return SingleSlotGraphKey{S, hbase, ar_off ? 1 : 0, profile, full_logits ? 1 : 0};
 }
 
 enum class SingleSlotGraphAction : int {
@@ -448,10 +453,18 @@ inline SingleSlotGraphTransitionResult execute_single_slot_graph_transition(
             r.updated_in_place = true;
             return r;
         }
-        destroy_exec(cached_exec);
-        cached_exec = ExecT{};
-        cached_slot = -1;
-        r.destroyed_prior = true;
+        if constexpr (std::is_same_v<decltype(destroy_exec(cached_exec)), bool>) {
+            const bool destroy_ok = destroy_exec(cached_exec);
+            cached_exec = ExecT{};
+            cached_slot = -1;
+            r.destroyed_prior = true;
+            if (!destroy_ok) return r;
+        } else {
+            destroy_exec(cached_exec);
+            cached_exec = ExecT{};
+            cached_slot = -1;
+            r.destroyed_prior = true;
+        }
     }
 
     if (!instantiate_exec(cached_exec, graph)) {

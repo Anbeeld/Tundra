@@ -30280,11 +30280,23 @@ int main(int argc, char** argv) {
 #endif
                 strata::core::progress_at("reading the prompt (verify windows), from token", a);   // #217: not "batched"
                 // every token is committed and the picks are discarded: no head sampling (see set_head_sampling)
+                static const bool logpos_env = ::strata::program::RuntimeConfig::value("STRATA_LOGPOS") != nullptr;
                 struct NoHeadSampling {
                     strata::core::Verifier& v;
-                    explicit NoHeadSampling(strata::core::Verifier& x) : v(x) { v.set_head_sampling(false); }
-                    ~NoHeadSampling() { v.set_head_sampling(true); }
-                } no_head_sampling(ver);
+                    bool prev_req;
+                    bool prev_batch_req;
+                    NoHeadSampling(strata::core::Verifier& x, bool req)
+                        : v(x), prev_req(x.head_logits_required()), prev_batch_req(x.batch_logits_required()) {
+                        v.set_head_sampling(false);
+                        v.set_head_logits_required(req);
+                        v.set_batch_logits_required(req);
+                    }
+                    ~NoHeadSampling() {
+                        v.set_head_sampling(true);
+                        v.set_head_logits_required(prev_req);
+                        v.set_batch_logits_required(prev_batch_req);
+                    }
+                } no_head_sampling(ver, logpos_env);
                 std::vector<int32_t> win((size_t) S), outw((size_t) S), nxt((size_t) S);
                 const int direct_win_cap = batch_direct_slot
                     ? strata::program::batch_direct_slot::direct_window_cap(
@@ -32166,7 +32178,11 @@ int main(int argc, char** argv) {
                 return 1;
             }
             ver.set_sampling(req_sp);
-            if (pipe) ver_b.set_sampling(req_sp);   // (reaches the later stage's odd verifier)
+            ver.set_head_logits_required(req_logprobs >= 0);
+            if (pipe) {
+                ver_b.set_sampling(req_sp);   // (reaches the later stage's odd verifier)
+                ver_b.set_head_logits_required(req_logprobs >= 0);
+            }
             struct DirectSlotDraftSamplingGuard {
                 strata::core::MtpDrafter* d = nullptr;
                 ~DirectSlotDraftSamplingGuard() {
@@ -33108,6 +33124,10 @@ int main(int argc, char** argv) {
                 if (!fol_keyed.empty()) fol = &fol_keyed;
             }
             const bool dump_on = dump_dir != nullptr && fol == nullptr;
+            if (fol != nullptr && fol_lp != nullptr) {
+                ver.set_head_logits_required(true);
+                if (pipe) ver_b.set_head_logits_required(true);
+            }
             // a forced replay scores the loop it runs through: the rows whose inputs were the forced text (row 0 and the
             // rows behind accepted drafts) and how many of their own picks were the forced token.  Two loops that
             // compute the same rows agree here up to rounding at near-ties; a loop that verified a row on a wrong
@@ -37920,6 +37940,7 @@ int main(int argc, char** argv) {
         const bool draft_on = use_mtp || use_df2;   // some drafter proposes (--draft-fallback none: DFlash2 alone, use_mtp false)
         mem_mark("the verifier and the drafter's binding");
         ver.set_sampling(sp);   // the CLI's own sampling (until 0.1.19 this loop was always greedy); no penalties here
+        ver.set_head_logits_required(gate_rows.is_open());
         if (use_mtp) mtp.set_draft_sampling(sp);   // STRATA_SPEC_COUPLED=1: sampled drafts (a no-op otherwise)
         ver.set_split(o.spec_split);
         // auto: the copy kernel for every pack.  DMA (the native packs' default until 0.1.13) has the host call
