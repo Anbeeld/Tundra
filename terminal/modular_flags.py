@@ -12,6 +12,7 @@
     --router-plugin NAME[:ARG]       TUNDRA_ROUTER_PLUGIN
     --looped-adapter FILE.gguf       TUNDRA_LOOPED_ADAPTER
     --max-context N                  TUNDRA_MAX_CONTEXT   (--context N is the same; 0 keeps the profile's)
+    --kv-type auto|fp16|bf16|fp8|q8|q4   TUNDRA_KV_TYPE   (STRATA_KV_TYPE; --kv FORMAT is the same; auto keeps the profile's)
     --no-vision --no-prompt-cache --no-tools --no-thinking
                                      TUNDRA_DISABLE=vision,prompt-cache,tools,thinking
 
@@ -24,6 +25,14 @@ cannot take stops the start with exit code 2: nothing is dropped in silence
 (engine/include/tundra/core/cli_parser.hpp), so a flag means the same in `serve`
 and in a direct run of an engine program. A flag wins over TUNDRA_<NAME>, which
 wins over STRATA_<NAME>.
+
+`--kv-type` is the one setting a run config can also name: its "kv_type" key. One source
+decides, the first of these that names a format: the flag, the key, TUNDRA_KV_TYPE,
+STRATA_KV_TYPE, the same two variables in the run config's "env" block, then auto, the
+default, which changes nothing. An empty variable is not set. Only the source that
+decides is checked: a wrong word there stops the start with exit code 2, and a wrong
+word below it is not read. Every --kv-type and --kv on one command line is checked, and
+the last one decides. `launch` takes the same two flags (strata_cli/launch/settings.py).
 
 `--parallel N` with a number keeps its meaning: the requests served at once.
 Vision, Prompt Cache, Tools and Thinking stay on for every model that supports them
@@ -45,6 +54,16 @@ PARALLEL_MODES = ("tp", "ep", "hybrid")
 DEGREES = (1, 2, 4)
 OFFLOAD_TIERS = ("vram", "ram", "nvme")
 SPECDEC_KINDS = ("auto", "dflash2", "dfly", "dspark", "mtp", "off")
+#: --kv-type: how the KV cache is stored, in the order a refusal lists the words. auto keeps the
+#: profile's own arguments and the engine's rule.
+KV_TYPES = ("auto", "fp16", "bf16", "fp8", "q8", "q4")
+#: Other spellings of the same formats. Any case is read.
+KV_ALIASES = {"f16": "fp16", "fp8_e4m3": "fp8", "e4m3": "fp8", "int8": "q8", "q8_0": "q8", "i8": "q8",
+              "int4": "q4", "q4_0": "q4", "q4_1": "q4", "i4": "q4"}
+#: Bits one stored value takes. auto has no entry: the engine decides.
+KV_BITS = {"fp16": 16, "bf16": 16, "fp8": 8, "q8": 8, "q4": 4}
+#: The run config key that names the format.
+KV_KEY = "kv_type"
 CAPABILITIES = ("vision", "prompt_cache", "tools", "thinking")
 
 ENV_PREFIX = "TUNDRA_"
@@ -53,16 +72,17 @@ LEGACY_ENV_PREFIX = "STRATA_"
 COMMANDS = ("serve",)
 #: The variables this module owns, without their prefix.
 ENV_NAMES = ("PARALLEL", "TP", "EP", "OFFLOAD", "EXPERT_PREDICTOR", "CVEC", "CVEC_LAYERS", "SPECDEC",
-             "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE")
+             "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE", "KV_TYPE", "KV_TYPE_FLAG")
 
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _PLUGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::.+)?", re.DOTALL)
 _FLOAT32_MAX = 3.4028234663852886e38
 _INTEGER = re.compile(r"[+-]?\d+")
 _VALUE_FLAGS = ("--tp", "--ep", "--offload", "--expert-predictor", "--cvec", "--cvec-scale", "--cvec-layers",
-                "--specdec", "--router-plugin", "--looped-adapter", "--max-context", "--context")
+                "--specdec", "--router-plugin", "--looped-adapter", "--max-context", "--context",
+                "--kv-type", "--kv")
 #: Two spellings of one flag: the value is kept under the first.
-_ALIASES = {"--context": "--max-context"}
+_ALIASES = {"--context": "--max-context", "--kv": "--kv-type"}
 #: The largest context the engine's parser reads (a C int).
 _INT_MAX = 2**31 - 1
 #: Flags that change the --cvec written before them.
@@ -89,6 +109,12 @@ modular engine options (every model family):
   --looped-adapter FILE.gguf   or FILE.safetensors for recurrent depth (TUNDRA_LOOPED_ADAPTER)
   --max-context N              the context in tokens (TUNDRA_MAX_CONTEXT); --context N is
                                the same. 0 or not given: the context the profile sets
+  --kv-type auto|fp16|bf16|fp8|q8|q4
+                               how the KV cache is stored (TUNDRA_KV_TYPE); --kv FORMAT is
+                               the same. auto, the default, keeps the profile's arguments
+                               and the engine's rule. The flag wins over the profile's
+                               "kv_type", which wins over TUNDRA_KV_TYPE, which wins
+                               over STRATA_KV_TYPE
   --no-vision --no-prompt-cache --no-tools --no-thinking
                                switch off what is on by default when the model supports it
                                (TUNDRA_DISABLE=vision,prompt-cache,tools,thinking)
@@ -142,6 +168,10 @@ class ModularConfig:
     router_plugin: str = ""
     looped_adapter: str = ""
     max_context: int = 0                # tokens of context; 0 keeps what the profile sets
+    kv_type: str = "auto"               # a word of KV_TYPES; auto keeps what the profile sets
+    kv_type_flag: bool = False          # --kv-type was typed: it then wins over the run config's "kv_type"
+    kv_type_origin: str = ""            # the variable the format came from (TUNDRA_KV_TYPE or STRATA_KV_TYPE), when one did
+    kv_type_wrong: str = ""             # a variable's word that is no format: refused only when nothing above the variable decides
     vision: bool = True
     prompt_cache: bool = True
     tools: bool = True
@@ -189,12 +219,20 @@ class ModularConfig:
             values["LOOPED_ADAPTER"] = self.looped_adapter
         if self.max_context:
             values["MAX_CONTEXT"] = str(self.max_context)
+        # A word a source named, auto too: auto in TUNDRA_KV_TYPE decides as auto in the flag does, over what is below it.
+        named = self.kv_type_wrong or (self.kv_type if self.kv_type != "auto" or self.kv_type_flag or self.kv_type_origin else "")
+        if named and (self.kv_type_flag or not self.kv_type_origin):
+            values["KV_TYPE"] = named
+        if self.kv_type_flag:                               # `--kv-type auto` too: it replaces the run config's key
+            values["KV_TYPE_FLAG"] = "1"
         disabled = [name.replace("_", "-") for name in CAPABILITIES if not getattr(self, name)]
         if disabled:
             values["DISABLE"] = ",".join(disabled)
         out = {ENV_PREFIX + key: value for key, value in values.items()}
         if legacy:
             out.update({LEGACY_ENV_PREFIX + key: value for key, value in values.items()})
+        if named and "KV_TYPE" not in values:               # a variable's own word stays under its own name: the start names it
+            out[self.kv_type_origin] = named
         return out
 
     def to_argv(self) -> list:
@@ -222,6 +260,8 @@ class ModularConfig:
             argv += ["--looped-adapter", self.looped_adapter]
         if self.max_context:
             argv += ["--max-context", str(self.max_context)]
+        if self.kv_type != "auto" or self.kv_type_flag:
+            argv += ["--kv-type", self.kv_type]
         argv += [flag for flag, name in _SWITCHES.items() if not getattr(self, name)]
         return argv
 
@@ -330,6 +370,23 @@ def family_errors(family: str, config: "ModularConfig") -> list:
     return errors
 
 
+def kv_type(text):
+    """The canonical word of a KV format, whatever the case and the spelling; None when it is not one."""
+    low = str(text).strip().lower() if isinstance(text, str) else ""
+    return low if low in KV_TYPES else KV_ALIASES.get(low)
+
+
+def kv_expected() -> str:
+    """The words a refusal lists: auto, fp16, bf16, fp8, q8, q4."""
+    return ", ".join(KV_TYPES)
+
+
+def kv_variable(environ):
+    """(name, text) of the variable that names the KV format in `environ`: TUNDRA_KV_TYPE, else STRATA_KV_TYPE.
+    None when neither has a word: an empty one is not set."""
+    return _env(environ, "KV_TYPE")
+
+
 def derive_parallel(tp: int, ep: int) -> str:
     """The mode two degrees imply: tp when only --tp is above 1, ep when only --ep is,
     hybrid when both are, one GPU when neither is."""
@@ -392,10 +449,16 @@ def parse_layers(text: str):
 def _env(environ, suffix: str):
     """(name, value) of TUNDRA_<suffix>, else STRATA_<suffix>; an empty value is not set."""
     for prefix in (ENV_PREFIX, LEGACY_ENV_PREFIX):
-        value = (environ.get(prefix + suffix) or "").strip()
+        value = str(environ.get(prefix + suffix) or "").strip()
         if value:
             return prefix + suffix, value
     return None
+
+
+def _marked(environ, suffix: str) -> bool:
+    """Is the mark TUNDRA_<suffix> (STRATA_<suffix>) set? 0, false, no and off are not, as an empty value."""
+    found = _env(environ, suffix)
+    return found is not None and found[1].lower() not in ("0", "false", "no", "off")
 
 
 class _Reader:
@@ -479,6 +542,7 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
     config = ModularConfig()
     given = {}                          # flag -> its last value
     typed = {}                          # flag -> the spelling that was typed (--context for --max-context)
+    formats = []                        # every --kv-type and --kv, in order: (the spelling, its value)
     vectors = None                      # --cvec, in order: [text, scale or None, (first, last) or None]
     switches = set()
     rest = []
@@ -544,6 +608,8 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
         else:
             given[_ALIASES.get(flag, flag)] = value
             typed[_ALIASES.get(flag, flag)] = flag
+            if _ALIASES.get(flag, flag) == "--kv-type":
+                formats.append((flag, value))
 
     def setting(flag: str, suffix: str):
         """(origin, text) from the command line, else from the environment."""
@@ -583,6 +649,25 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
     origin, text = setting("--max-context", "MAX_CONTEXT")
     if text is not None:
         config.max_context = read.tokens(origin, text) or 0
+    if "--kv-type" in given or "--kv-type" in typed or formats:
+        for origin, text in formats:    # every one is checked; the last decides
+            word = kv_type(text)
+            if word is None:
+                read.fail(origin, f"one of {kv_expected()} is expected, got '{text}'")
+            else:
+                config.kv_type, config.kv_type_flag = word, True
+    else:
+        found = _env(environ, "KV_TYPE")
+        # The Terminal writes a flag to the environment for the server: the mark says it was a flag.
+        flagged = _marked(environ, "KV_TYPE_FLAG")
+        word = kv_type(found[1]) if found else None
+        if found and word is None and flagged:
+            read.fail(found[0], f"one of {kv_expected()} is expected, got '{found[1]}'")
+        elif found and word is None:    # the run config's "kv_type" may still decide: the start checks the one that does
+            config.kv_type_origin, config.kv_type_wrong = found
+        elif found:
+            config.kv_type, config.kv_type_flag = word, flagged
+            config.kv_type_origin = "" if flagged else found[0]
     if vectors is not None:             # the command line replaces TUNDRA_CVEC and TUNDRA_CVEC_LAYERS
         for text, scale, layers in vectors:
             vec = read.cvec("--cvec", text, check_files)

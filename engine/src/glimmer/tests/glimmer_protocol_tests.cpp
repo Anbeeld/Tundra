@@ -3,6 +3,8 @@
 // planning/clamping, and SWA/DFlash rollback prefix reuse (#11186, #10996).
 
 #include "glimmer_protocol.hpp"
+#include "glimmer_planner.hpp"
+#include "glimmer_runtime_flags.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -197,6 +199,98 @@ void test_dflash_rollback_and_swa_ring_policy() {
     std::printf("[PASS] test_dflash_rollback_and_swa_ring_policy\n");
 }
 
+void test_planner_swa_env_prefill_chunk_parity() {
+    // Regression test for P1-3: GLIMMER_PREFILL_CHUNK=512 via env without CLI override
+    // must produce identical SWA ring rows and bytes in both plan_glimmer_placement()
+    // and compute_glimmer_swa_ring_spec() for C1 and C4 (no 351 vs 624 MiB mismatch).
+    const auto flags = GlimmerRuntimeFlags::from_env([](const char* name) -> const char* {
+        if (std::strcmp(name, "GLIMMER_PREFILL_CHUNK") == 0) return "512";
+        return nullptr;
+    });
+    CHECK(flags.prefill_chunk == 512, "GLIMMER_PREFILL_CHUNK=512 parsed");
+
+    auto make_req = [&](int parallel, int chunk_override) {
+        GlimmerPlacementRequest req{};
+        req.vram_bytes[0] = 24ull * kGiB;
+        req.n_gpus = 1;
+        req.sm_major = 8;
+        req.sm_minor = 6;
+        req.sm_count = 82;
+        req.host_ram_available_bytes = 64ull * kGiB;
+        req.host_pin_ceiling_bytes = 32ull * kGiB;
+        req.requested_ctx = 65536;
+        req.requested_parallel = parallel;
+        req.kv_override = GlimmerKvFormat::Q8_0;
+        req.swa_kv_override = GlimmerKvFormat::Bf16;
+        req.prefill_chunk_override = chunk_override;
+        req.draft_policy = GlimmerDraftPolicy::Off;
+        req.head_and_norms_bytes = 256ull * kMiB;
+        for (int l = 0; l < kGlimmerLayers; ++l) {
+            req.layer_non_ffn_bytes[static_cast<size_t>(l)] = 64ull * kMiB;
+            req.layer_ffn_bytes[static_cast<size_t>(l)] = 160ull * kMiB;
+        }
+        return req;
+    };
+
+    // 1) C4, ctx=65536, SWA BF16, GLIMMER_PREFILL_CHUNK=512 (env only, no CLI override)
+    {
+        const auto req = make_req(/*parallel=*/4, /*chunk_override=*/flags.prefill_chunk);
+        const auto plan = plan_glimmer_placement(req);
+        const auto rt_spec = compute_glimmer_swa_ring_spec(
+            plan.ctx, kGlimmerSwaWindow, plan.prefill_chunk, 16, plan.parallel,
+            /*chunk_override=*/(req.prefill_chunk_override > 0),
+            /*has_cpu_ffn=*/(plan.total_cpu_ffn_bytes > 0),
+            /*paged_batch=*/(plan.parallel > 1 && req.n_gpus == 1));
+        CHECK(plan.prefill_chunk == 512, "C4 env chunk must remain 512");
+        CHECK(rt_spec.batch_prefill_chunk == 256, "C4 paged batch_prefill_chunk must clamp to 256");
+        CHECK(plan.swa_ring_tokens == 2304, "C4 env SWA ring must be 2048+256=2304");
+        CHECK(rt_spec.alloc_cap == plan.swa_ring_tokens, "C4 runtime SWA alloc_cap must equal planner");
+        CHECK(plan.swa_kv_bytes == 351ull * kMiB, "C4 SWA BF16 must be exactly 351 MiB (not 624 MiB)");
+    }
+
+    // 2) C1, ctx=65536, SWA BF16, GLIMMER_PREFILL_CHUNK=512 (env only, no CLI override)
+    {
+        const auto req = make_req(/*parallel=*/1, /*chunk_override=*/flags.prefill_chunk);
+        const auto plan = plan_glimmer_placement(req);
+        const auto rt_spec = compute_glimmer_swa_ring_spec(
+            plan.ctx, kGlimmerSwaWindow, plan.prefill_chunk, 16, plan.parallel,
+            /*chunk_override=*/(req.prefill_chunk_override > 0),
+            /*has_cpu_ffn=*/(plan.total_cpu_ffn_bytes > 0),
+            /*paged_batch=*/false);
+        CHECK(plan.prefill_chunk == 512, "C1 env chunk must remain 512");
+        CHECK(plan.swa_ring_tokens == 2560, "C1 env SWA ring must be 2048+512=2560");
+        CHECK(rt_spec.alloc_cap == plan.swa_ring_tokens, "C1 runtime SWA alloc_cap must equal planner");
+        CHECK(plan.swa_kv_bytes == 39ull * 2560ull * 1024ull, "C1 SWA BF16 must be 97.5 MiB");
+    }
+
+    // 3) C64, ctx=65536, SWA BF16 (auto chunk) -> 2112 rows / 5148 MiB
+    {
+        const auto req = make_req(/*parallel=*/64, /*chunk_override=*/0);
+        const auto plan = plan_glimmer_placement(req);
+        const auto rt_spec = compute_glimmer_swa_ring_spec(
+            plan.ctx, kGlimmerSwaWindow, plan.prefill_chunk, 16, plan.parallel,
+            /*chunk_override=*/false, /*has_cpu_ffn=*/(plan.total_cpu_ffn_bytes > 0), /*paged_batch=*/true);
+        CHECK(plan.swa_ring_tokens == 2112, "C64 auto SWA ring must be 2048+64=2112");
+        CHECK(rt_spec.alloc_cap == 2112, "C64 runtime SWA alloc_cap must equal planner");
+        CHECK(plan.swa_kv_bytes == 5148ull * kMiB, "C64 SWA BF16 must be exactly 5148 MiB");
+    }
+
+    // 4) C1, ctx=65536, auto chunk with ample VRAM -> dynamic chunk=4096, ring=6144
+    {
+        auto req = make_req(/*parallel=*/1, /*chunk_override=*/0);
+        req.vram_bytes[0] = 32ull * kGiB;
+        const auto plan = plan_glimmer_placement(req);
+        const auto rt_spec = compute_glimmer_swa_ring_spec(
+            plan.ctx, kGlimmerSwaWindow, plan.prefill_chunk, 16, plan.parallel,
+            /*chunk_override=*/false, /*has_cpu_ffn=*/(plan.total_cpu_ffn_bytes > 0), /*paged_batch=*/false);
+        CHECK(plan.prefill_chunk == 4096, "C1 ample VRAM dynamic chunk must scale to 4096");
+        CHECK(plan.swa_ring_tokens == 6144, "C1 ample VRAM SWA ring must be 2048+4096=6144");
+        CHECK(rt_spec.alloc_cap == plan.swa_ring_tokens, "C1 auto runtime SWA alloc_cap must equal planner");
+    }
+
+    std::printf("[PASS] test_planner_swa_env_prefill_chunk_parity\n");
+}
+
 } // namespace
 
 int main() {
@@ -204,6 +298,7 @@ int main() {
     test_image_hash_and_bf16();
     test_multimodal_plan_and_prefix_reuse();
     test_dflash_rollback_and_swa_ring_policy();
+    test_planner_swa_env_prefill_chunk_parity();
     if (g_fails > 0) {
         std::fprintf(stderr, "glimmer_protocol_tests FAILED (%d failures)\n", g_fails);
         return 1;

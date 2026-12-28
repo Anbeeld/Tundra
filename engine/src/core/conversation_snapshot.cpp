@@ -2,6 +2,7 @@
 #include "strata/kernels/e12_decode_contract.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_fp8.hpp"
+#include "strata/core/kv_type.hpp"
 #include "strata/kernels/native_qsa_indexer.hpp"
 #include "conversation_checked.hpp"
 #include "conversation_copy.hpp"
@@ -123,9 +124,8 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
 #else
     const int fp8 = 0;
 #endif
-    const int fp16_pool = st.idx_pooled_f16 ? 64 : 0;
-    const int ring_kv = st.kv_ring_cells > 0 ? 128 : 0;
-    l = {(st.kv_hybrid ? 3 : qsa_kv_format(st)) + rotated + fp8 + fp16_pool + ring_kv + memory::snapshot_tag(st.storage), cells, pooled, s.page_size, 0, 0, 0, 0, 0};
+    const int flags = kv_type::snapshot_flags(st.storage == memory::KvFormat::Bf16, st.idx_pooled_f16, st.kv_ring_cells > 0);
+    l = {(st.kv_hybrid ? 3 : qsa_kv_format(st)) | rotated | fp8 | flags, cells, pooled, s.page_size, 0, 0, 0, 0, 0};
     using conversation_detail::product;
     if (!product(l.data, {(uint64_t) cells, (uint64_t) g.n_head_kv, per}) ||
         !product(l.scales, {(uint64_t) cells, (uint64_t) g.n_head_kv,

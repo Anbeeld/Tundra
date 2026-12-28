@@ -13,6 +13,7 @@
 #endif
 #include "session.hpp"
 #include "request.hpp"
+#include "kv_policy.hpp"
 #include <iostream>
 #include <cstring>
 #include <algorithm>
@@ -161,6 +162,12 @@ __global__ void fold_shards(const float *xs,B *out,int count,int ranks,bool narr
     }
     out[i]=B(a);
 }
+static size_t matrix_slice_gpu_bytes(const Matrix& w,Slice slice){
+    const auto [row,n,col,k]=slice;
+    (void)row;
+    const int tb=w.ggml?gguf::tile_bytes(w.ggml):0;
+    return size_t(glimmer::weight_slice_bytes(n,col,k,w.ggml,tb));
+}
 struct Arena {
     vector<void*> ptr;
 #ifdef GLIMMER_GGUF
@@ -186,11 +193,11 @@ struct Arena {
             // TP4 down projections split 19968 at 4992, midway through a block.
             // Retain both boundary blocks and address only the local columns.
             if(w.ggml==30){
-                auto dst=alloc<uint8_t>(size_t(n)*k*2);
+                auto dst=alloc<uint8_t>(matrix_slice_gpu_bytes(w,slice));
                 CU(cudaMemcpy2D(dst,k*2,w.codes+(size_t(row)*w.k+col)*2,w.k*2,k*2,n,cudaMemcpyHostToDevice));
                 return {layout,dst,nullptr};
             }
-            size_t pitch=w.k/256*w.bytes256,bytes=size_t(n)/8*layout.groups()*gguf::tile_bytes(w.ggml);
+            size_t pitch=w.k/256*w.bytes256,bytes=matrix_slice_gpu_bytes(w,slice);
             vector<int> order;
             if(w.interleaved){
                 require(!(row%128)&&!(n%128),"partial GGUF RoPE head");
@@ -247,6 +254,20 @@ struct Mesh {
         if(paired)require(pairs[0].healthy()&&pairs[1].healthy(),"TP pair fault");
     }
 };
+struct InvalidArgExit2 : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+static t::KvFormat to_target_kv_format(KvChoice c) noexcept {
+    switch (c) {
+        case KvChoice::Fp16: return t::KvFormat::Fp16;
+        case KvChoice::Bf16: return t::KvFormat::Bf16;
+        case KvChoice::Fp8:  return t::KvFormat::Fp8;
+        case KvChoice::Q8:   return t::KvFormat::Int8;
+        case KvChoice::Q4:
+        case KvChoice::Auto:
+        default:             return t::KvFormat::Q4;
+    }
+}
 struct Layer {l::Weight q,k,v,gate,o,g,u,down;};
 struct Rank: t::Linear {
     int device;
@@ -295,6 +316,8 @@ struct Rank: t::Linear {
     }
     bool skip_head=false,rsag=false,tune=false,canonical=true;
     int batch=16,dp=1,allocation=0;
+    KvChoice kv_choice=KvChoice::Q8;
+    size_t kv_bytes=0,kv_global_bytes=0,kv_local_bytes=0;
     bool fast_draft=env("GLIMMER_FAST_DRAFT",1);
     int proposal=0;
     bool fuse_sum=false;
@@ -366,7 +389,8 @@ struct Rank: t::Linear {
         }
     }
     ~Rank(){cudaSetDevice(device);clear_trace();cudaStreamDestroy(stream);cudaFreeHost(host);}
-    Rank(Mesh& mesh,int i,const Weights& wt,const Weights& dr,int capacity,const Control& control)
+    Rank(Mesh& mesh,int i,const Weights& wt,const Weights& dr,int capacity,const Control& control,
+         KvChoice requested_kv=KvChoice::Auto)
         :device(mesh.devices[i]),id(i),n(mesh.nr),na(mesh.na){
         use();CU(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
         CU(cudaHostAlloc(&host,sizeof(*host),cudaHostAllocDefault));
@@ -400,21 +424,27 @@ struct Rank: t::Linear {
         if(sim)partial_rows=mem.alloc<float>(sim*16*H);
         const bool tiles=wt.matrices().at("lm_head").ggml!=0;
         int ar=id%na,q=4096/na,kv=na==1?256:128,ff=I/n;
-        // Four-bit global KV costs more accuracy than the IQ weights' own
-        // arithmetic. GGUF runs default to 8 bits, --kv-type q4 packs the values.
-        w.wide_kv=getenv("GLIMMER_KV")?string(getenv("GLIMMER_KV"))=="int8":tiles;
-        if(tiles){
-            w.packed=!w.wide_kv;
+        // Concrete KV choice is resolved once by the caller (runner_main / fit_memory / open_stream).
+        // Never re-read env here so explicit --kv-type auto overrides env consistently for both GGUF and packed INT4.
+        kv_choice=(requested_kv==KvChoice::Auto)?kv_default_concrete(tiles):requested_kv;
+        const bool use_split8=kv_uses_split8(kv_choice,tiles);
+        w.kv_fmt=to_target_kv_format(kv_choice);
+        w.wide_kv=(kv_choice==KvChoice::Q8);
+        if(use_split8){
+            w.packed=(kv_choice==KvChoice::Q4);
             w.split8=256;
             while(w.split8*128<capacity)w.split8*=2;
+        }else{
+            w.packed=false;
+            w.split8=0;
         }
-        if(batch>128&&capacity<=32768&&!w.split8){
+        if(batch>128&&capacity<=32768&&!w.split8&&!tiles&&w.kv_fmt!=t::KvFormat::Bf16){
             w.decoded_k=mem.alloc<B>(size_t(capacity)*kv);
             w.decoded_v=mem.alloc<B>(size_t(capacity)*kv);
         }
         cfg.heads=32/na;cfg.ffn=ff;cfg.phase=(id*ff)%256;
         allocation=cfg.bucket=capacity;cfg.chunk=env("GLIMMER_CHUNK",256);
-        w.fine=tiles;
+        w.fine=false;
 #ifdef GLIMMER_GGUF
         if(tiles||(!dr.matrices().empty()&&dr.matrices().at("fc").ggml))
             mem.native=std::make_unique<gguf::Compute>(nullptr);
@@ -448,11 +478,20 @@ struct Rank: t::Linear {
             if(w.split8){
                 int positions=j%4==3?(capacity+63)/64*64:t::ring8;
                 size_t blocks=size_t(positions/32)*(kv/128);
+                const size_t blk_bytes=(j%4==3&&w.packed)?sizeof(t::KVPacked):sizeof(t::KVBlock);
                 w.keys[j]=j%4==3&&w.packed?(void*)mem.alloc<t::KVPacked>(blocks):mem.alloc<t::KVBlock>(blocks);
+                const size_t layer_bytes=blocks*blk_bytes;
+                (j%4==3?kv_global_bytes:kv_local_bytes)+=layer_bytes;
+                kv_bytes+=layer_bytes;
                 continue;
             }
-            size_t bytes=(j%4==3?size_t(capacity)*(w.wide_kv?144:80):t::ring*256)*kv/128;
+            const size_t head_bytes=(j%4==3)?t::kv_global_head_bytes(w.kv_fmt):size_t(256);
+            const size_t slots=(j%4==3)?size_t(capacity):size_t(t::ring);
+            size_t bytes=slots*head_bytes*(kv/128);
             w.keys[j]=mem.alloc<char>(bytes);w.values[j]=mem.alloc<char>(bytes);
+            const size_t layer_bytes=bytes*2;
+            (j%4==3?kv_global_bytes:kv_local_bytes)+=layer_bytes;
+            kv_bytes+=layer_bytes;
         }
         auto b=[&](int k){return mem.alloc<B>(batch*k);};
         w.state=mem.alloc<t::State>(1);w.res=b(H);w.branch=b(H);w.x=b(std::max(ff,H));
@@ -488,6 +527,9 @@ struct Rank: t::Linear {
             require(w.cells>=int(4*vectors),"attention workspace");
             partials=(w.cells*sizeof(t::Mean)+sizeof(t::Partial)-1)/sizeof(t::Partial);
         }
+        if(!w.split8&&w.fine){
+            partials=std::max(partials,size_t(cfg.heads)*1024);
+        }
         if(capacity>32768){
             // Check each rank after packing, before allocating the large
             // split workspace. Leave room for graph instantiation.
@@ -497,7 +539,13 @@ struct Rank: t::Linear {
                     "insufficient free VRAM on rank "+std::to_string(id)+", lower --max-context");
         }
         w.partial=mem.alloc<t::Partial>(partials);
-        cerr<<"rank "<<id<<" device bytes "<<mem.bytes<<"\n";
+        const int kv_mib=int(double(kv_bytes)/1048576.0+0.5);
+        const int gkv_mib=int(double(kv_global_bytes)/1048576.0+0.5);
+        const int lkv_mib=int(double(kv_local_bytes)/1048576.0+0.5);
+        cerr<<"rank "<<id<<" kv_type="<<kv_choice_name(kv_choice)
+            <<" capacity="<<capacity
+            <<" kv_vram_mib="<<kv_mib<<" (global="<<gkv_mib<<" local="<<lkv_mib<<")"
+            <<" device bytes "<<mem.bytes<<"\n";
     }
     void select_method(string method,int width){
         using Method=prefill::Method;
@@ -891,8 +939,8 @@ struct Session final : TokenStream {
     Mesh mesh;
     vector<std::unique_ptr<Rank>> ranks;
     Session(int n,int attention,const Weights& wt,const Weights& dr,int cap,const Control& control,
-            const vector<int>& devices={}):mesh(n,attention,devices){
-        for(int r=0;r<n;r++)ranks.emplace_back(std::make_unique<Rank>(mesh,r,wt,dr,cap,control));
+            const vector<int>& devices={},KvChoice requested_kv=KvChoice::Auto):mesh(n,attention,devices){
+        for(int r=0;r<n;r++)ranks.emplace_back(std::make_unique<Rank>(mesh,r,wt,dr,cap,control,requested_kv));
     }
     template<class F> void each(F fn){
         if(mesh.nr==1){ranks[0]->use();fn(*ranks[0]);return;}
@@ -1298,60 +1346,130 @@ static void glimmer_setenv(const char* name,const char* value,int overwrite){
 #endif
 }
 #ifdef GLIMMER_GGUF
-// Pick the best global KV and prefill width that keep the process below
-// 96% of the budget. The constant is the CUDA context, kernels and graphs as
-// nvidia-smi counts them.
-void fit_memory(const Weights& wt,const Weights& dr,int devices,int& capacity,const vector<Case>& tests,double budget,
-                bool allow_step_down=false){
-    for(auto& t:tests)devices=std::max(devices,t.topology=="hybrid"?4:std::stoi(t.topology));
+static size_t rank_weight_bytes(const Weights& wt,const Weights& dr,int id,int nr,int na,int dp,bool gpu_embed){
+    size_t total=0;
+    const int ar=id%na,q=4096/na,kv=na==1?256:128,ff=I/nr,kr=ar*2/na;
+    const auto& emb=wt.matrices().at("model.language_model.embed_tokens");
+    if(emb.ggml!=30||gpu_embed)total+=matrix_slice_gpu_bytes(emb,{0,emb.n,0,emb.k});
+    total+=matrix_slice_gpu_bytes(wt.matrices().at("lm_head"),{id*(V/nr),V/nr,0,H});
+    // Count only tensors explicitly uploaded by Rank::Rank() via mem.tensor(); wt.views()
+    // also contains raw safetensors weight/vision views on packed-INT4 checkpoints.
+    total+=wt.at("model.language_model.norm.weight").bytes;
+    for(int j=0;j<52;++j){
+        const string root="model.language_model.layers."+std::to_string(j)+".";
+        auto add=[&](const char* p,Slice s){
+            total+=matrix_slice_gpu_bytes(wt.matrices().at(root+p+"_proj"),s);
+        };
+        add("self_attn.q",{ar*q,q,0,H});
+        add("self_attn.gate",{ar*q,q,0,H});
+        add("self_attn.k",{kr*128,kv,0,H});
+        add("self_attn.v",{kr*128,kv,0,H});
+        add("self_attn.o",{0,H,ar*q,q});
+        add("mlp.gate",{id*ff,ff,0,H});
+        add("mlp.up",{id*ff,ff,0,H});
+        add("mlp.down",{0,H,id*ff,ff});
+        for(const char* n:{"input","post_attention","pre_feedforward","post_feedforward"})
+            total+=wt.at(root+string(n)+"_layernorm.weight").bytes;
+    }
+    if(!dr.matrices().empty()){
+        total+=dr.at("hidden_norm.weight").bytes+dr.at("norm.weight").bytes;
+        total+=dr.at("candidate_selector.hidden_projection.weight").bytes
+              +dr.at("candidate_selector.predecessor_codebook").bytes
+              +dr.at("candidate_selector.successor_codebook").bytes;
+        for(int j=0;j<5;++j){
+            const string root="layers."+std::to_string(j)+".";
+            for(const char* n:{"input_layernorm","post_attention_layernorm","self_attn.q_norm","self_attn.k_norm"})
+                total+=dr.at(root+string(n)+".weight").bytes;
+            for(const char* c:{"attention_conv","mlp_conv"}){
+                total+=dr.at(root+string(c)+".kernel_projection.weight").bytes;
+                total+=dr.at(root+string(c)+".base_kernel").bytes;
+            }
+        }
+        for(const auto& [k,v]:dr.matrices()){
+            Slice s{0,v.n,0,v.k};
+            if(dp>1&&k!="fc"){
+                if(k.find(".o_proj")!=string::npos||k.find(".down_proj")!=string::npos)
+                    s={0,v.n,(id%2)*(v.k/2),v.k/2};
+                else
+                    s={(id%2)*(v.n/2),v.n/2,0,v.k};
+            }
+            total+=matrix_slice_gpu_bytes(v,s);
+        }
+    }
+    return total;
+}
+
+// Pick the best global KV and prefill width that keep the heaviest rank of every
+// requested topology below 96% of the budget.
+KvChoice fit_memory(const Weights& wt,const Weights& dr,int devices,int& capacity,const vector<Case>& tests,double budget,
+                    bool allow_step_down=false,KvChoice requested_kv=KvChoice::Auto,bool gguf_tiles=true){
+    vector<std::pair<int,int>> topos;
+    auto push_topo=[&](int nr,int na){
+        for(const auto& p:topos)if(p.first==nr&&p.second==na)return;
+        topos.push_back({nr,na});
+    };
+    int max_devices=std::max(1,devices);
+    for(const auto& t:tests){
+        const bool hybrid=(t.topology=="hybrid");
+        const int nr=hybrid?4:std::stoi(t.topology);
+        const int na=hybrid?2:nr;
+        max_devices=std::max(max_devices,nr);
+        push_topo(nr,na);
+    }
+    if(topos.empty())push_topo(max_devices,max_devices);
     // Every rank must fit, including on a partially occupied second GPU.
     int original=0;
     CU(cudaGetDevice(&original));
-    for(int device=0;device<devices;++device){
+    for(int device=0;device<max_devices;++device){
         CU(cudaSetDevice(device));
         size_t available,total;
         CU(cudaMemGetInfo(&available,&total));
         if(!budget||available/1048576.<budget)budget=available/1048576.;
     }
     CU(cudaSetDevice(original));
-    const double usable=budget*.96;
-    double weights=0;
-    for(auto* w:{&wt,&dr}){
-        for(auto& [name,m]:w->matrices()){
-            if(m.ggml!=30)weights+=double(m.n)*(m.k/256)*m.bytes256;
-            // Arena::embed maps BF16 from the host unless each rank keeps its own copy.
-            else if(w==&wt && name=="model.language_model.embed_tokens" && env("GLIMMER_GPU_EMBED",0))
-                weights+=double(m.n)*m.k*2*devices;
+
+    int forced_batch=0;
+    if(const char* ep=getenv("GLIMMER_PREFILL");ep&&*ep){
+        size_t used=0;
+        int parsed=0;
+        try{parsed=std::stoi(ep,&used);}catch(...){throw InvalidArgExit2("invalid GLIMMER_PREFILL value '"+string(ep)+"'");}
+        if(used!=strlen(ep)||!is_valid_prefill_batch(parsed))
+            throw InvalidArgExit2("invalid GLIMMER_PREFILL value '"+string(ep)+"' (expected 16, 64, 128, 256, or 512)");
+        forced_batch=parsed;
+    }
+    const bool gpu_embed=env("GLIMMER_GPU_EMBED",0)!=0;
+    vector<FitMemoryInput> inputs;
+    inputs.reserve(topos.size());
+    for(const auto& [nr,na]:topos){
+        const int dp=(nr==1)?1:env("GLIMMER_DRAFT_TP",1);
+        require(dp==1||dp==2,"invalid draft TP");
+        size_t max_rank_w=0;
+        for(int id=0;id<nr;++id){
+            max_rank_w=std::max(max_rank_w,rank_weight_bytes(wt,dr,id,nr,na,dp,gpu_embed));
         }
-        for(auto& [name,t]:w->views())weights+=double(t.bytes)*devices;
+        FitMemoryInput in;
+        in.budget_mib=budget;
+        in.rank_weights_bytes=double(max_rank_w);
+        in.devices=nr;
+        in.attention_tp=na;
+        in.requested_capacity=capacity;
+        in.forced_batch=forced_batch;
+        in.has_draft=!dr.matrices().empty();
+        in.allow_step_down=allow_step_down;
+        in.gguf_tiles=gguf_tiles;
+        in.requested_kv=requested_kv;
+        inputs.push_back(in);
     }
-    const bool draft=!dr.matrices().empty(),forced=getenv("GLIMMER_KV")&&string(getenv("GLIMMER_KV"))!="auto";
-    auto need=[&](int cap,bool wide,int batch){
-        double kv=double(cap)*(wide?6968:5512)+39.*t::ring8*536;
-        double rows=double(batch)*(2.*(2*H+3*I+2*4096+2*256+5*H)+(draft?10.*H:0)+(devices>1?8.*H:0));
-        double fixed=(24+48+16+14)*1048576.+(draft?48.*1048576:0);
-        return ((weights+kv)/devices+rows+fixed)/1048576+(draft?755:685);
-    };
-    vector<int> caps={capacity};
-    if(allow_step_down){
-        for(int c:{131072,65536,32768,16384,8192})if(c<capacity)caps.push_back(c);
-    }
-    for(int cap:caps){
-        for(int batch:{512,256,128})for(bool wide:{true,false}){
-            if(forced&&wide!=(string(getenv("GLIMMER_KV"))=="int8"))continue;
-            if(need(cap,wide,batch)>usable)continue;
-            capacity=cap;
-            glimmer_setenv("GLIMMER_KV",wide?"int8":"q4",1);
-            glimmer_setenv("GLIMMER_PREFILL",std::to_string(batch).c_str(),0);
-            cerr<<"vram budget "<<int(budget)<<" MiB: context "<<capacity<<", global KV "<<(wide?"int8":"q4")
-                <<", prefill "<<batch<<", estimated "<<int(need(cap,wide,batch))<<" MiB\n";
-            return;
-        }
-    }
-    const int smallest=caps.back();
-    throw std::runtime_error("needs about "+std::to_string(int(need(smallest,forced&&string(getenv("GLIMMER_KV"))=="int8",128)))+
-                             " MiB per GPU for context "+std::to_string(smallest)+
-                             (draft?", try --specdec off with tundra serve, --no-draft with the standalone runner, or a smaller quantization":", lower --max-ctx or use a smaller quantization"));
+    const FitMemoryPlan plan=plan_gguf_memory_multi(inputs);
+    if(!plan.ok)throw std::runtime_error(plan.error);
+    capacity=plan.capacity;
+    glimmer_setenv("GLIMMER_KV",kv_choice_name(plan.choice),1);
+    glimmer_setenv("GLIMMER_PREFILL",std::to_string(plan.batch).c_str(),0);
+    cerr<<"vram budget "<<int(budget)<<" MiB: context "<<capacity<<", global KV "<<kv_choice_name(plan.choice)
+        <<" ("<<int(plan.kv_mib+0.5)<<" MiB/rank: global "<<int(plan.global_kv_mib+0.5)
+        <<" + local "<<int(plan.local_kv_mib+0.5)<<"), prefill "<<plan.batch
+        <<", estimated "<<int(plan.estimated_mib)<<" MiB\n";
+    return plan.choice;
 }
 #endif
 std::unique_ptr<glimmer::TokenStream> glimmer::open_stream(const string& model,const string& draft,
@@ -1361,10 +1479,12 @@ std::unique_ptr<glimmer::TokenStream> glimmer::open_stream(const string& model,c
     require((n==1||n==2||n==4)&&(attention==1||attention==2||attention==4)&&attention<=n,"bad rank group");
     require(!getenv("GLIMMER_TEACHER")&&!getenv("GLIMMER_AUDIT")&&!getenv("GLIMMER_PP_SAVE")
             &&!env("GLIMMER_REPLAY_ACCEPTANCE",0),"disable diagnostics for modular sessions");
+    auto kv_res=resolve_kv_choice(nullptr,getenv("TUNDRA_KV_TYPE"),getenv("STRATA_KV_TYPE"),getenv("GLIMMER_KV"));
+    require(kv_res.ok,"invalid "+kv_res.source+" value '"+kv_res.bad_value+"'; supported: "+string(kKvSupportedList));
     Weights wt(model,false);
     Weights dr=draft.empty()?Weights{}:Weights(draft,true);
     int cap=capacity>0?std::min(capacity,262144):262144;
-    auto session=std::make_unique<Session>(n,attention,wt,dr,cap,control,devices);
+    auto session=std::make_unique<Session>(n,attention,wt,dr,cap,control,devices,kv_res.choice);
     for(auto& rank:session->ranks){rank->cfg.user=user;rank->cfg.residual=residual;}
     return session;
 }
@@ -1376,7 +1496,8 @@ int glimmer::runner_main(int argc,char** argv){
         };
         string path=setting("GLIMMER_CVEC",""),scale=setting("GLIMMER_CVEC_SCALE","1.0");
         string layers=setting("GLIMMER_CVEC_LAYERS","1:51");
-        string gguf_path,draft_path;
+        string gguf_path,draft_path,cli_kv,cli_kv_flag="--kv-type";
+        bool has_cli_kv=false;
         bool serve=false,no_draft=false,vision=true,reuse=true,explicit_devices=false,explicit_capacity=false;
         double budget=0; // MiB for the whole process on each GPU
         int devices=1,capacity=262144;
@@ -1389,18 +1510,25 @@ int glimmer::runner_main(int argc,char** argv){
             else if(key=="--prompt-cache"){
                 require(++i<argc,"missing --prompt-cache value");
                 reuse=std::stoi(argv[i])!=0;
+            }else if(key=="--kv-type"||key=="--kv"){
+                if(++i>=argc)throw InvalidArgExit2("missing "+key+" value; supported: "+string(kKvSupportedList));
+                cli_kv_flag=key;
+                cli_kv=argv[i];
+                if(cli_kv.empty())throw InvalidArgExit2("missing "+key+" value; supported: "+string(kKvSupportedList));
+                has_cli_kv=true;
+            }else if(key.rfind("--kv-type=",0)==0||key.rfind("--kv=",0)==0){
+                const size_t eq=key.find('=');
+                cli_kv_flag=key.substr(0,eq);
+                cli_kv=key.substr(eq+1);
+                if(cli_kv.empty())throw InvalidArgExit2("missing "+cli_kv_flag+" value; supported: "+string(kKvSupportedList));
+                has_cli_kv=true;
             }
 #ifdef GLIMMER_GGUF
             else if(key=="--gguf"||key=="--draft-gguf"){
                 require(++i<argc&&std::filesystem::path(argv[i]).extension()==".gguf","expected .gguf path");
                 (key=="--gguf"?gguf_path:draft_path)=argv[i];
             }else if(key=="--no-draft")no_draft=true;
-            else if(key=="--kv-type"){
-                require(++i<argc,"missing --kv-type value");
-                string kind=argv[i];
-                require(kind=="q4"||kind=="int8"||kind=="auto","--kv-type is q4, int8 or auto");
-                glimmer_setenv("GLIMMER_KV",kind.c_str(),1);
-            }else if(key=="--vram-budget"){
+            else if(key=="--vram-budget"){
                 require(++i<argc,"missing --vram-budget value");
                 size_t used=0;
                 budget=std::stod(argv[i],&used);
@@ -1430,12 +1558,21 @@ int glimmer::runner_main(int argc,char** argv){
             }else argv[pos++]=argv[i];
         }
         argc=pos;
+        const auto kv_res=resolve_kv_choice(has_cli_kv?cli_kv.c_str():nullptr,
+                                            getenv("TUNDRA_KV_TYPE"),
+                                            getenv("STRATA_KV_TYPE"),
+                                            getenv("GLIMMER_KV"),
+                                            cli_kv_flag.c_str());
+        if(!kv_res.ok){
+            throw InvalidArgExit2("unknown "+kv_res.source+" value '"+kv_res.bad_value+
+                                  "'; supported: "+string(kKvSupportedList));
+        }
         Control control;
         control.load(path,scale,layers);
         if(serve?argc!=2:(argc!=3&&argc!=8)){
             cerr<<"strata-glimmer-sm86 MODEL_ROOT PLAN.txt | MODEL_ROOT 1|2|4|hybrid serial|graph|eager a8|mix|qad|a16 fp32|bf16 TOKENS IDS.json\n"
                 <<"strata-glimmer-sm86 MODEL_ROOT --serve-stdio [--gpus 1|2|4] [--capacity N]\n"
-                <<"GGUF: --gguf FILE [--draft-gguf FILE | --no-draft] [--max-ctx N] [--kv-type q4|int8|auto] [--vram-budget 12G]\n"
+                <<"GGUF: --gguf FILE [--draft-gguf FILE | --no-draft] [--max-ctx N] [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4] [--vram-budget 12G]\n"
                 <<"Options: [--cvec FILE.gguf] [--cvec-scale S] [--cvec-layers FIRST:LAST]\n";
             return 2;
         }
@@ -1443,7 +1580,7 @@ int glimmer::runner_main(int argc,char** argv){
         if(serve){
             require(devices==1||devices==2||devices==4,"invalid device count");
             require(capacity>=32&&capacity<=262144,
-                    "capacity must be in [32,262144]; TP1 global KV uses 4160 bytes/token");
+                    "capacity must be in [32,262144]");
             require(!getenv("GLIMMER_TEACHER")&&!getenv("GLIMMER_AUDIT")&&!getenv("GLIMMER_PP_SAVE")
                     &&!env("GLIMMER_REPLAY_ACCEPTANCE",0),"disable diagnostics for stdio");
             if(devices>1)glimmer_setenv("GLIMMER_DRAFT_TP","2",0);
@@ -1472,16 +1609,24 @@ int glimmer::runner_main(int argc,char** argv){
         Weights dr=need_draft?Weights(draft_path.empty()?string(argv[1])+"/packed-int4-assistant":draft_path,true):Weights{};
         if(!gguf_path.empty())for(auto& t:tests)t.precision="a16";
         cerr<<"verified weights in "<<now()-started<<" s\n";
+        KvChoice active_kv=kv_res.choice;
 #ifdef GLIMMER_GGUF
-        const bool auto_fit=serve&&!gguf_path.empty()&&!getenv("GLIMMER_KV");
-        if(budget>0||auto_fit||(getenv("GLIMMER_KV")&&string(getenv("GLIMMER_KV"))=="auto")){
+        const bool is_gguf=!gguf_path.empty();
+        const bool auto_fit=serve&&is_gguf&&kv_res.choice==KvChoice::Auto;
+        const bool explicit_auto=(kv_res.source!="default"&&kv_res.choice==KvChoice::Auto);
+        if(budget>0||auto_fit||explicit_auto){
             int& target_cap=serve?capacity:cap;
-            fit_memory(wt,dr,serve?devices:0,target_cap,tests,budget,serve&&!explicit_capacity);
+            active_kv=fit_memory(wt,dr,serve?devices:0,target_cap,tests,budget,
+                                 serve&&!explicit_capacity,active_kv,is_gguf);
         }
 #endif
         if(serve){
-            Session session(devices,devices,wt,dr,capacity,control);
-            cout<<"{\"ready\":true,\"capacity\":"<<capacity<<"}"<<std::endl;
+            Session session(devices,devices,wt,dr,capacity,control,{},active_kv);
+            const auto& r0=*session.ranks[0];
+            const int kv_mib=int(double(r0.kv_bytes)/1048576.0+0.5);
+            cout<<"{\"ready\":true,\"capacity\":"<<capacity
+                <<",\"kv_type\":\""<<kv_choice_name(r0.kv_choice)
+                <<"\",\"kv_vram_mib\":"<<kv_mib<<"}"<<std::endl;
             string line;
             while(std::getline(std::cin,line)){
                 if(line=="QUIT")break;
@@ -1516,12 +1661,13 @@ int glimmer::runner_main(int argc,char** argv){
                 active.reset();double load=now();
                 bool hybrid=t.topology=="hybrid";
                 const int n=hybrid?4:std::stoi(t.topology);
-                active=std::make_unique<Session>(n,hybrid?2:n,wt,dr,cap,control);
+                active=std::make_unique<Session>(n,hybrid?2:n,wt,dr,cap,control,vector<int>{},active_kv);
                 cerr<<"load "<<now()-load<<" s\n";prev=t.topology;
             }
             if(env("GLIMMER_PP_BENCH",0)){bench_wide(*active->ranks[0]);return 0;}
             active->run(t);
         }
         return 0;
-    }catch(const std::exception& e){cerr<<"FAIL "<<e.what()<<"\n";return 1;}
+    }catch(const InvalidArgExit2& e){cerr<<"FAIL "<<e.what()<<"\n";return 2;}
+    catch(const std::exception& e){cerr<<"FAIL "<<e.what()<<"\n";return 1;}
 }

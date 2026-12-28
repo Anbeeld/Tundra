@@ -4,6 +4,9 @@ Mirrors `engine/src/glimmer/glimmer_planner.hpp` arithmetic with zero user envir
 - Policy ordering: ISTA-DASLab (GSQ-RCO) -> Unsloth -> Meta official INT4-Q4_K.
 - DFlash-2 auto-enabled when total usable VRAM >= 12 GiB (gated strictly to `GSQ-RCO-IQ2_XS` on 12 GB cards).
 - Vision encoder defaults to CPU (0 VRAM) on discrete GPUs < 23.5 GiB and GPU on >= 23.5 GiB / UMA.
+
+The K/V format here is a word for the engine (`--kv`), chosen by the card's class.  No K/V bytes are counted in this
+module: the engine's own planner sizes the cache for the format it is given, also for one `--kv-type` names at serve.
 """
 
 from __future__ import annotations

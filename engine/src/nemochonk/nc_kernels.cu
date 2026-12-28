@@ -1,5 +1,6 @@
 // engine/src/nemochonk/nc_kernels.cu - Multi-SM (sm_75..sm_120) roofline CUDA kernels for Mistral 5 NemoChonk.
 #include "nc_kernels.cuh"
+#include "nc_kv_codec.cuh"
 #include "strata/kernels/dp4a.hpp"
 #include "nc_pdl.cuh"
 
@@ -2547,86 +2548,6 @@ __global__ void k_kv_cache_append(const __nv_bfloat16* __restrict__ k,
     v_cache[dst] = v[idx];
 }
 
-__global__ void k_kv_cache_append_q8_0(const __nv_bfloat16* __restrict__ k,
-                                        const __nv_bfloat16* __restrict__ v,
-                                        uint8_t* __restrict__ k_cache,
-                                        uint8_t* __restrict__ v_cache,
-                                        int pos_start, int T, int D) {
-    const int64_t b = ((int64_t)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
-    const int blocks_per_tok = D >> 5;
-    const int64_t total_blocks = (int64_t)T * blocks_per_tok;
-    if (b >= total_blocks) return;
-
-    const int lane = threadIdx.x & 31;
-    const int t    = (int)(b / blocks_per_tok);
-    const int blk  = (int)(b % blocks_per_tok);
-    const int64_t src_idx = (int64_t)t * D + blk * 32 + lane;
-    const int64_t dst_off = (int64_t)(pos_start + t) * (blocks_per_tok * 34) + blk * 34;
-
-    auto quant_one = [&](const __nv_bfloat16* src, uint8_t* cache) {
-        const float xf = nc_bf16_to_f32_dev(src[src_idx]);
-        float amax = fabsf(xf);
-        #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) {
-            amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
-        }
-        const float d  = amax * (1.0f / 127.0f);
-        const float id = (amax > 0.0f) ? (127.0f / amax) : 0.0f;
-        int q = __float2int_rn(xf * id);
-        q = max(-127, min(127, q));
-        uint8_t* dst = cache + dst_off;
-        if (lane == 0) {
-            *reinterpret_cast<uint16_t*>(dst) = __half_as_ushort(__float2half(d));
-        }
-        dst[2 + lane] = static_cast<uint8_t>(static_cast<int8_t>(q));
-    };
-
-    quant_one(k, k_cache);
-    quant_one(v, v_cache);
-}
-
-__global__ void k_kv_cache_append_q4_0(const __nv_bfloat16* __restrict__ k,
-                                        const __nv_bfloat16* __restrict__ v,
-                                        uint8_t* __restrict__ k_cache,
-                                        uint8_t* __restrict__ v_cache,
-                                        int pos_start, int T, int D) {
-    const int64_t b = ((int64_t)blockIdx.x * blockDim.x + threadIdx.x) >> 5;
-    const int blocks_per_tok = D >> 5;
-    const int64_t total_blocks = (int64_t)T * blocks_per_tok;
-    if (b >= total_blocks) return;
-
-    const int lane = threadIdx.x & 31;
-    const int t    = (int)(b / blocks_per_tok);
-    const int blk  = (int)(b % blocks_per_tok);
-    const int64_t src_idx = (int64_t)t * D + blk * 32 + lane;
-    const int64_t dst_off = (int64_t)(pos_start + t) * (blocks_per_tok * 18) + blk * 18;
-
-    auto quant_one = [&](const __nv_bfloat16* src, uint8_t* cache) {
-        const float xf = nc_bf16_to_f32_dev(src[src_idx]);
-        float vmax = xf;
-        #pragma unroll
-        for (int off = 16; off > 0; off >>= 1) {
-            const float o = __shfl_xor_sync(0xffffffffu, vmax, off);
-            if (fabsf(o) > fabsf(vmax) || (fabsf(o) == fabsf(vmax) && o > vmax)) vmax = o;
-        }
-        const float d  = vmax * (-0.125f);
-        const float id = (d != 0.0f) ? (1.0f / d) : 0.0f;
-        int xi = __float2int_rn(xf * id + 8.0f);
-        xi = max(0, min(15, xi));
-        const int xi_hi = __shfl_down_sync(0xffffffffu, xi, 16);
-        uint8_t* dst = cache + dst_off;
-        if (lane == 0) {
-            *reinterpret_cast<uint16_t*>(dst) = __half_as_ushort(__float2half(d));
-        }
-        if (lane < 16) {
-            dst[2 + lane] = static_cast<uint8_t>((xi & 0xF) | ((xi_hi & 0xF) << 4));
-        }
-    };
-
-    quant_one(k, k_cache);
-    quant_one(v, v_cache);
-}
-
 void nc_kv_cache_append(const __nv_bfloat16* k, const __nv_bfloat16* v,
                         void* k_cache, void* v_cache,
                         int pos_start, int T, int head_dim, cudaStream_t stream,
@@ -2637,16 +2558,8 @@ void nc_kv_cache_append(const __nv_bfloat16* k, const __nv_bfloat16* v,
         k_kv_cache_append<<<(int)((total + 255) / 256), 256, 0, stream>>>(
             k, v, static_cast<__nv_bfloat16*>(k_cache), static_cast<__nv_bfloat16*>(v_cache),
             pos_start, T, head_dim);
-    } else if (kv_type == NcKvType::Q8_0) {
-        int64_t total_blocks = (int64_t)T * (head_dim >> 5);
-        k_kv_cache_append_q8_0<<<(int)((total_blocks + 7) / 8), 256, 0, stream>>>(
-            k, v, static_cast<uint8_t*>(k_cache), static_cast<uint8_t*>(v_cache),
-            pos_start, T, head_dim);
     } else {
-        int64_t total_blocks = (int64_t)T * (head_dim >> 5);
-        k_kv_cache_append_q4_0<<<(int)((total_blocks + 7) / 8), 256, 0, stream>>>(
-            k, v, static_cast<uint8_t*>(k_cache), static_cast<uint8_t*>(v_cache),
-            pos_start, T, head_dim);
+        nc_kv::append(kv_type, k, v, k_cache, v_cache, pos_start, T, head_dim, stream);
     }
 }
 
@@ -3044,6 +2957,26 @@ __global__ void k_dsa_finish11(const float* __restrict__ scores, int topk,
     }
 }
 
+// The vector and tensor-core scorers below are both specialized for 128
+// columns and at most eight heads. Other GGUF geometries also use BF16 keys.
+static __global__ void k_dsa_indexer_scores_generic(const __nv_bfloat16* q, const __nv_bfloat16* w,
+                                                    const __nv_bfloat16* k, float* scores, int pos,
+                                                    int stride, int heads, int dim, float scale) {
+    const int t = blockIdx.y, j = blockIdx.x * 4 + threadIdx.x / 32, lane = threadIdx.x & 31;
+    if (j > pos + t) return;
+    float total = 0.f;
+    for (int h = 0; h < heads; ++h) {
+        const size_t qh = size_t(t) * heads + h;
+        float dot = 0.f;
+        for (int i = lane; i < dim; i += 32)
+            dot = fmaf(nc_bf16_to_f32_dev(q[qh * dim + i]), nc_bf16_to_f32_dev(k[size_t(j) * dim + i]), dot);
+        #pragma unroll
+        for (int i = 16; i; i >>= 1) dot += __shfl_down_sync(0xffffffffu, dot, i);
+        if (!lane) total = fmaf(nc_bf16_to_f32_dev(w[qh]) * scale, fmaxf(0.f, dot), total);
+    }
+    if (!lane) scores[size_t(t) * stride + j] = total;
+}
+
 void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                          const __nv_bfloat16* idx_k_cache,
                          float* score_scratch, int32_t* topk_out,
@@ -3051,16 +2984,21 @@ void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                          cudaStream_t stream, uint32_t* topk_scratch, bool use_tc, bool scores_only) {
     int max_kv = pos_start + T;
     float w_scale = 1.0f / sqrtf((float)(idx_dim * idx_heads));
+    if (idx_dim != 128 || idx_heads > 8) {
+        k_dsa_indexer_scores_generic<<<dim3((max_kv + 3) / 4, T), 128, 0, stream>>>(
+            q_idx, w_idx, idx_k_cache, score_scratch, pos_start, max_kv, idx_heads, idx_dim, w_scale);
+    } else
 #if !defined(STRATA_USE_HIP)
     if (use_tc && T >= 16 && idx_dim == 128 && idx_heads <= 8) {
         dim3 grid_tc((max_kv + 31) / 32, (T + 31) / 32);
         k_dsa_indexer_scores_tc<<<grid_tc, 64, 0, stream>>>(
             q_idx, w_idx, idx_k_cache, score_scratch, pos_start, T, max_kv, idx_heads, w_scale);
     } else
-#else
-    (void)use_tc;
 #endif
     {
+#if defined(STRATA_USE_HIP)
+        (void)use_tc;
+#endif
         dim3 grid((max_kv + 7) / 8, T);
         k_dsa_indexer_scores_vec<<<grid, 128, 0, stream>>>(
             q_idx, w_idx, idx_k_cache, score_scratch, pos_start, max_kv, idx_heads, w_scale);
@@ -3096,13 +3034,16 @@ __device__ __forceinline__ void d_unpack_smem_kv8(const uint4* smem_row, int lan
         out[2] = p23.x; out[3] = p23.y;
         out[4] = p45.x; out[5] = p45.y;
         out[6] = p67.x; out[7] = p67.y;
+    } else if constexpr (KV == NcKvType::FP8) {
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) out[i] = nc_kv::decode_fp8(reinterpret_cast<const uint8_t*>(smem_row)[lane * 8 + i]);
     } else if constexpr (KV == NcKvType::Q8_0) {
         const uint8_t* bp = reinterpret_cast<const uint8_t*>(smem_row) + (lane >> 2) * 34;
         const float d = __half2float(__ushort_as_half(*reinterpret_cast<const uint16_t*>(bp)));
         const int8_t* qs = reinterpret_cast<const int8_t*>(bp + 2 + ((lane & 3) << 3));
         #pragma unroll
         for (int i = 0; i < 8; ++i) out[i] = d * static_cast<float>(qs[i]);
-    } else {
+    } else if constexpr (KV == NcKvType::Q4_0) {
         const uint8_t* bp = reinterpret_cast<const uint8_t*>(smem_row) + (lane >> 2) * 18;
         const float d = __half2float(__ushort_as_half(*reinterpret_cast<const uint16_t*>(bp)));
         const uint8_t* qs = bp + 2 + ((lane & 1) << 3);
@@ -3142,9 +3083,10 @@ k_mqa_attn_mqa16(const __nv_bfloat16* __restrict__ q,
     const int i0     = sp * chunk;
     const int i1     = min(i0 + chunk, kv_len);
 
-    constexpr int ROW_BYTES = (KV == NcKvType::BF16) ? 512 : ((KV == NcKvType::Q8_0) ? 272 : 144);
-    constexpr int ROW_U4    = ROW_BYTES / 16; // 32 (BF16), 17 (Q8_0), 9 (Q4_0)
-    constexpr int SMEM_U4   = (KV == NcKvType::BF16) ? 32 : ((KV == NcKvType::Q8_0) ? 18 : 10);
+    constexpr int ROW_U4 = KV == NcKvType::BF16 ? 32 : KV == NcKvType::FP8 ? 16 :
+                           KV == NcKvType::Q8_0 ? 17 : 9;
+    constexpr int ROW_BYTES = ROW_U4 * 16;
+    constexpr int SMEM_U4 = (ROW_U4 + 1) & ~1;
     __shared__ uint4 s_k[8][SMEM_U4];
     __shared__ uint4 s_v[8][SMEM_U4];
 
@@ -3243,6 +3185,8 @@ template <NcKvType KV>
 __device__ __forceinline__ float d_load_kv_elem(const void* cache, int kv_pos, int d, int head_dim) {
     if constexpr (KV == NcKvType::BF16) {
         return nc_bf16_to_f32_dev(static_cast<const __nv_bfloat16*>(cache)[(int64_t)kv_pos * head_dim + d]);
+    } else if constexpr (KV == NcKvType::FP8) {
+        return nc_kv::decode_fp8(static_cast<const uint8_t*>(cache)[size_t(kv_pos) * head_dim + d]);
     } else if constexpr (KV == NcKvType::Q8_0) {
         const int blk = d >> 5;
         const int sub = d & 31;
@@ -3556,6 +3500,10 @@ void nc_mqa_attention(const __nv_bfloat16* q,
             k_mqa_attn_mqa16<NcKvType::BF16><<<grid, 512, 0, stream>>>(
                 q, k_cache, v_cache, sparse_idx, topk,
                 out, split_out_scratch, split_ml_scratch, pos_start, n_heads, n_splits);
+        } else if (kv_type == NcKvType::FP8) {
+            k_mqa_attn_mqa16<NcKvType::FP8><<<grid, 512, 0, stream>>>(
+                q, k_cache, v_cache, sparse_idx, topk,
+                out, split_out_scratch, split_ml_scratch, pos_start, n_heads, n_splits);
         } else if (kv_type == NcKvType::Q8_0) {
             k_mqa_attn_mqa16<NcKvType::Q8_0><<<grid, 512, 0, stream>>>(
                 q, k_cache, v_cache, sparse_idx, topk,
@@ -3581,6 +3529,10 @@ void nc_mqa_attention(const __nv_bfloat16* q,
     dim3 grid(T * n_heads, n_splits);
     if (kv_type == NcKvType::BF16) {
         k_mqa_attn_split<NcKvType::BF16><<<grid, head_dim, 0, stream>>>(
+            q, k_cache, v_cache, sparse_idx, topk,
+            split_out_scratch, split_ml_scratch, pos_start, n_heads, n_splits);
+    } else if (kv_type == NcKvType::FP8) {
+        k_mqa_attn_split<NcKvType::FP8><<<grid, head_dim, 0, stream>>>(
             q, k_cache, v_cache, sparse_idx, topk,
             split_out_scratch, split_ml_scratch, pos_start, n_heads, n_splits);
     } else if (kv_type == NcKvType::Q8_0) {

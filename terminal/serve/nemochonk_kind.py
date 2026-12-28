@@ -282,8 +282,11 @@ def _plain_vision_hold(cfg: dict, args: list[str], model: str, amd: bool = False
         total, avail = _ram_now()
         ctx = int(_flag_value(args, "--ctx") or nemochonk_family.DEFAULT_CONTEXT)
         build = nemochonk_family.build_of_file(model) or nemochonk_family.DEFAULT_BUILD
+        from serve import modular_env
+        given = modular_env.kv_given(cfg)                  # a K/V format was named: the plan counts the row this program stores it in, whichever flag and word handed it over.  auto: the plan's own format, as before
+        named = {} if given is None else {"kv_type": given[1], "program": nemochonk_fit.kv_program(cfg.get("exe"))}
         p = nemochonk_fit.plan(build, [gib], total or 64.0, ctx=ctx, vision=True, vision_device_choice="gpu", dmtp5="off", ram_available_gib=avail or None,
-                               backend=str(cfg.get("backend") or "cuda").lower())
+                               backend=str(cfg.get("backend") or "cuda").lower(), **named)
         return float(p.get("vram_hold_gib") or 0.0)
     except Exception:  # noqa: BLE001 - a figure that cannot be worked out: the engine's own budget, as before
         return 0.0

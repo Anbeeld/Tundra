@@ -20,6 +20,7 @@
 // (max = -inf, denominator = 0, partial = 0).
 #pragma once
 
+#include "strata/hy41/kv_format.hpp"
 #include <cstddef>
 #include <cstdint>
 
@@ -29,7 +30,11 @@ namespace strata::hy41_mla {
 
 // kF16x2 (AMD gfx11 / gfx12 WMMA kernel only): an fp32-class cache stored as two fp16 planes per row, hi = fp16(x) and lo = fp16((x - hi) * 2048), row = [hi[R + P] | lo[R + P]] halves,
 // k_pe interleaved after c_lat, lat_stride in halves (2 * (R + P) = 1152), dense visibility only (no kv_pos / selection / paging); R = 512, P = 64.
-enum class MlaCacheType : int { kF32 = 0, kF16 = 1, kQ8_0 = 2, kF16x2 = 3 };
+enum class MlaCacheType : int {
+    kF32 = 0, kF16 = 1, kQ8_0 = 2, kF16x2 = 3,
+    kBF16 = hy41_flash::kKvBF16, kFP8 = hy41_flash::kKvFP8,
+    kI8 = hy41_flash::kKvI8, kI4 = hy41_flash::kKvI4
+};
 
 // Arithmetic of the two products.  kAuto picks the fastest accurate path of the device.
 //   kSimt     : fp32 FMA everywhere (any CUDA GPU, sm_61+).  The reference-quality path.
@@ -54,6 +59,8 @@ struct MlaLatentArgs {
     // ---- latent cache
     const void* lat = nullptr;            // c_lat rows (and k_pe after them when pe == nullptr)
     MlaCacheType type = MlaCacheType::kF32;
+    // Hy4.1 BF16/FP8/I8/I4: separate 512+64 planes, both strides in BYTES.
+    // Integer rows include all eight scales at the end of the latent plane.
     int64_t lat_stride = 0;               // elements between slot rows (Q8_0: int8 elements); 0 = R (+ P when pe is interleaved)
     const void* lat_scales = nullptr;     // Q8_0 only: f16 scales [R/32] per row
     int64_t scale_stride = 0;             // f16 elements between the scale rows (0 = R / 32)

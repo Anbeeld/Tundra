@@ -36,6 +36,7 @@
 #include "strata/core/kfd_settle.hpp"
 #include "strata/core/kfd_quiet.hpp"
 #include "strata/core/kpack_path.hpp"
+#include "strata/core/kv_type.hpp"
 #include "strata/core/volta_forever.hpp"
 #include "strata/core/device_error_exit.hpp"
 #if defined(STRATA_USE_HIP) && defined(__linux__)
@@ -1150,8 +1151,8 @@ struct Options {
     bool ple_inflight_explicit = false;
     double ple_delay_us = 0;           ///< fault injection: every row read completes no earlier than this
     bool ple_sync_submit = false;      ///< A/B arm: submit reads on the token thread, no I/O worker
-    std::string kv = "fp16";           ///< plan v0.3 P7: KV storage, fp16 (default) or int8 (half the VRAM)
-    bool kv_given = false;             ///< --kv was on the command line (the Metal build says what its int8-only KV does with another value)
+    std::string kv = "auto";           ///< resolved to the actual storage name before constructing the runtime policy
+    bool kv_given = false;             ///< an explicit selector, including --kv auto
     int64_t kv_resident = 0;           ///< KV streaming: resident cells per QSA layer (0: all in VRAM)
     bool kv_grow = false;              ///< the elastic K/V (--kv-grow, STRATA_KV_GROW=1; kvg_ensure)
     std::string dump_residual;
@@ -1595,12 +1596,12 @@ void usage() {
                  "  --ple-inflight N     outstanding SSD reads (default 256)\n"
                  "  --ple-delay-us U     fault injection: each row read completes no earlier than U us\n"
                  "  --ple-sync-submit    A/B arm: submit table reads on the token thread (default: an I/O thread)\n"
-                 "  --kv fp16|int8       KV storage (plan v0.3 P7): int8 codes + fp16 scale per 64 values, half the\n"
-                 "                       VRAM; default fp16 until gate G-C accepts int8\n"
-                 "  --kv q4_0            4-bit K/V after a Hadamard rotation (PR #21): half of int8's memory,\n"
-                 "                       slightly lower precision (see bench/results/2026-09-27-kv-q4)\n"
+                 "  --kv-type FMT, --kv FMT  KV storage (case-insensitive). Overrides TUNDRA_KV_TYPE, then STRATA_KV_TYPE.\n"
+                 "                       auto (default): int8 for --serve with context >= 131072, otherwise fp16\n"
+                 "                       fp16 (f16), bf16, q8 (int8, q8_0, i8: one fp16 scale per 64 values)\n"
+                 "                       q4 (int4, q4_0, q4_1, i4): all use rotated Q4_0, 18 bytes per 32 values\n"
 #if defined(STRATA_KV_FP8)
-                 "  --kv fp8             E4M3 K and V with one fp16 scale per 64 values (int8's bytes, CUDA-tested; prompt attention on fp16 tensor cores)\n"
+                 "                       fp8 (fp8_e4m3, e4m3): E4M3 with one fp16 scale per 64 values\n"
 #endif
                  "  --kv k8v4            hybrid: INT8 K (exact attention scores) + rotated Q4_0 V, 816 B/cell\n"
                  "                       (vs int8's 1,056); streams with --kv-resident too\n"
@@ -4521,6 +4522,15 @@ int main(int argc, char** argv) {
     prime_hw_queues();
 #endif
     Options o;
+    const auto set_kv = [&](const char* raw) {
+        if (const char* name = strata::core::kv_type::parse(raw)) {
+            o.kv = name;
+            return true;
+        }
+        std::fprintf(stderr, "strata generate: unknown KV type '%s' (--kv-type/--kv): expected "
+                             "auto, fp16, bf16, fp8, q8/int8, q4/int4 or k8v4\n", raw);
+        return false;
+    };
     bool have_tokens = false;
     bool have_logits_stride = false;
     bool ram_keep_by_flag = false;
@@ -4588,7 +4598,10 @@ int main(int argc, char** argv) {
         else if (a == "--ple-inflight") { o.ple_inflight = std::atoi(next("--ple-inflight")); o.ple_inflight_explicit = true; }
         else if (a == "--ple-delay-us") o.ple_delay_us = std::atof(next("--ple-delay-us"));
         else if (a == "--ple-sync-submit") o.ple_sync_submit = true;
-        else if (a == "--kv") { o.kv = next("--kv"); o.kv_given = true; }
+        else if (strata::core::kv_type::is_option(a)) {
+            if (!set_kv(next(a.c_str()))) return 2;
+            o.kv_given = true;
+        }
         else if (a == "--kv-resident") o.kv_resident = std::atoll(next("--kv-resident"));
         else if (a == "--kv-grow") o.kv_grow = true;
         else if (a == "--no-kv-grow") o.kv_grow = false;
@@ -4999,6 +5012,38 @@ int main(int argc, char** argv) {
             usage();
             return 2;
         }
+        }
+    }
+    // Only consult the environment if no flag was present. Explicit auto
+    // also wins, even over an invalid setting.
+    {
+        if (!o.kv_given && !set_kv(strata::core::kv_type::environment(
+                strata::program::RuntimeConfig::value("TUNDRA_KV_TYPE"),
+                strata::program::RuntimeConfig::value("STRATA_KV_TYPE")))) return 2;
+        o.kv_given = o.kv != "auto";
+        if (o.kv == "fp8" && !strata::kernels::kKvFp8Built) {
+            std::fprintf(stderr, "strata generate: --kv-type fp8 needs an E4M3-enabled engine build\n");
+            return 2;
+        }
+        if (o.kv == "bf16") {
+            // The runtime policy requires v3, never the legacy raw FP16 prompt path.
+            // Where v3 is ineligible the format-aware decode kernel handles the prompt.
+            const char* v3 = strata::program::RuntimeConfig::value("STRATA_QSA_PA_V3");
+            if (strata::program::RuntimeConfig::value("STRATA_PROMPT_ATTN_OLD") || (v3 && std::strcmp(v3, "1"))) {
+                std::fprintf(stderr, "strata generate: bf16 KV requires STRATA_QSA_PA_V3=1 and STRATA_PROMPT_ATTN_OLD unset\n");
+                return 2;
+            }
+            if (!v3) {
+#ifdef _WIN32
+                const int rc = _putenv_s("STRATA_QSA_PA_V3", "1");
+#else
+                const int rc = setenv("STRATA_QSA_PA_V3", "1", 0);
+#endif
+                if (rc != 0) {
+                    std::fprintf(stderr, "strata generate: cannot enable v3 attention for bf16 KV\n");
+                    return 2;
+                }
+            }
         }
     }
     {   // --ram-keep-gib W (or STRATA_RAM_KEEP_GIB, for a program that cannot pass the flag; the flag wins): the RAM to leave free.  It also
@@ -5512,9 +5557,7 @@ int main(int argc, char** argv) {
     if (o.serve && !o.max_context_given) {
         o.max_context = 262144;
     }
-    if (o.serve && !o.kv_given && o.max_context >= 131072) {
-        o.kv = "int8";
-    }
+    if (!o.kv_given) o.kv = strata::core::kv_type::automatic(o.serve, o.max_context);
     strata::core::set_coupled_draft(o.coupled_draft);
 #if defined(__linux__) && !defined(STRATA_GPU_METAL)
     {   // THE CARD'S NUMA NODE (strata/kernels/cpu/card_node.hpp): on a machine with two or more memory nodes the process
@@ -6084,22 +6127,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "strata generate: invalid --ple-io/--ple-row-cache/--ple-inflight/--ple-delay-us\n");
         return 2;
     }
-    if (o.kv == "q4") o.kv = "q4_0";
-#if defined(STRATA_KV_FP8)
-    // --kv fp8 (lane Q4-KV, kv_fp8.hpp): the INT8 pools' layout with E4M3 bytes; the same process-wide switch every kernel reads
-    if (o.kv != "fp16" && o.kv != "bf16" && o.kv != "int8" && o.kv != "q4_0" && o.kv != "k8v4" && o.kv != "fp8") {
-        std::fprintf(stderr, "strata generate: --kv must be fp16, bf16, int8, fp8, q4_0 or k8v4\n");
-        return 2;
-    }
+    // E4M3 and INT8 share only the physical layout, never the code interpretation.
     strata::kernels::kv_set_fp8(o.kv == "fp8");
     strata::core::qsa_set_kv_int8(o.kv == "int8" || o.kv == "fp8");
-#else
-    if (o.kv != "fp16" && o.kv != "bf16" && o.kv != "int8" && o.kv != "q4_0" && o.kv != "k8v4") {
-        std::fprintf(stderr, "strata generate: --kv must be fp16, bf16, int8, q4_0 or k8v4\n");
-        return 2;
-    }
-    strata::core::qsa_set_kv_int8(o.kv == "int8");
-#endif
     const strata::memory::KvFormat selected_kv =
         strata::memory::kv_format(o.kv).value_or(o.kv == "fp8" ? strata::memory::KvFormat::Int8
                                                                : strata::memory::KvFormat::Fp16);
@@ -10752,6 +10782,46 @@ int main(int argc, char** argv) {
             mem_mark("the direct-slot session templates (0 MiB main session)");
         }
     }
+
+#if !defined(STRATA_GPU_METAL)
+    // Count target K/V and scales only. The draft, GDN state, index and
+    // scratch are separate budgets. Count the shared arenas themselves, not
+    // each binding. A direct-slot metadata template owns no memory.
+    if (g.n_qsa_layers() > 0) {
+        const auto qs = strata::core::qsa_shapes(g);
+        const uint64_t per_cell = strata::program::kve3_auto::kv_bytes_per_cell_per_layer(
+            qs.n_head_kv, qs.head_dim, strata::core::qsa_kv_q4(),
+            strata::core::qsa_kv_hybrid(), strata::core::qsa_kv_int8());
+        const uint64_t per_page = per_cell * qs.page_size;
+        uint64_t capacity = 0, host = 0, mapped = 0;
+        for (const auto& arena : shared_kv_arenas) {
+            if (!arena) continue;
+            for (int a = 0; a < arena->n_arrays; ++a) {
+                const uint64_t n = arena->array_page_bytes[a] * (uint64_t) arena->total_pages;
+                capacity += ((n + 255) & ~uint64_t{255}) * arena->n_qsa_layers;
+            }
+        }
+        auto count = [&](const strata::core::SessionState& session) {
+            if (session.meta_only || !session.qsa_states) return;
+            for (int64_t j = 0; j < session.qsa_alloc; ++j) {
+                const auto& st = session.qsa_states[session.qsa_ord0 + j];
+                if (!st.shared_kv) capacity += per_page * st.n_slots;
+                host += st.host_allocation_bytes;
+                if (st.kv_elastic >= 0) mapped += strata::core::qsa_state_elastic_mapped_bytes(st);
+            }
+        };
+        count(ss);
+        for (const auto& stage : stages) count(stage->ss);
+        for (const auto& group : bslot_ss)
+            for (const auto& slot : group) if (slot) count(*slot);
+        std::fprintf(stderr, "strata generate: target KV format=%s bytes_per_token=%llu gpu_buffer_bytes=%llu "
+                             "(%.2f MiB capacity) host_buffer_bytes=%llu vmm_mapped_bytes=%llu shared=%d\n",
+                     o.kv == "fp8" ? "fp8_e4m3" : o.kv.c_str(),
+                     (unsigned long long) (per_cell * g.n_qsa_layers()), (unsigned long long) capacity,
+                     (double) capacity / 1048576.0, (unsigned long long) host, (unsigned long long) mapped,
+                     !shared_kv_arenas.empty() ? 1 : 0);
+    }
+#endif
 
     // STRATA_PIPED_MTP is decided again now that the slots that fit and the groups are final.  Recommend, never force: when
     // it cannot run it is said and left off, and --batch-mtp goes on as it would without it.

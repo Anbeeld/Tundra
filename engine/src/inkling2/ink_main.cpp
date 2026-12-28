@@ -1075,6 +1075,7 @@ int main(int argc, char** argv) {
     bool verify_hash = false;
     bool vision_reader_given = false;
     bool slot_cache_given = false;
+    bool kv_cli_given = false;
     std::string info_file, export_file, export_dir, kld_ref, dump_ref, prompt_ids_str;
     std::string tkl_corpus, tkl_cfgs, tkl_out, tkl_only, tgen_in, tgen_out, tgen_stop, tkl_calib, turbo_preset;
     bool fast_kernels_flag = false;   // --fast-kernels: the card's opt-in fast kernel set (STRATA_INK_FAST_KERNELS=1)
@@ -1168,17 +1169,26 @@ int main(int argc, char** argv) {
         } else if (a == "--chunk") {
             cfg.bopts.chunk = std::max(1, std::atoi(next().c_str()));
             cfg.bopts.chunk_auto = false;
-        } else if (a == "--kv-dtype" || a == "--kv") {
-            std::string kv = next();
-            if (kv == "fp8" || kv == "fp8_e4m3") { cfg.bopts.kv_dtype = KvDtype::FP8_E4M3; cfg.bopts.kv_dtype_auto = false; }
-            else if (kv == "fp16" || kv == "f16") { cfg.bopts.kv_dtype = KvDtype::FP16; cfg.bopts.kv_dtype_auto = false; }
-            else if (kv == "k8v8" || kv == "i8" || kv == "q8") { cfg.bopts.kv_dtype = KvDtype::K8V8; cfg.bopts.kv_dtype_auto = false; }
-            else if (kv == "k8v4") { cfg.bopts.kv_dtype = KvDtype::K8V4; cfg.bopts.kv_dtype_auto = false; }
-            else if (kv == "auto") { cfg.bopts.kv_dtype_auto = true; }
-            else {
-                fprintf(stderr, "unknown --kv value '%s' (expected: auto, fp8, fp16, k8v8, k8v4)\n", kv.c_str());
+        } else if (a == "--kv-type" || a == "--kv-dtype" || a == "--kv" ||
+                   a.rfind("--kv-type=", 0) == 0 || a.rfind("--kv-dtype=", 0) == 0 || a.rfind("--kv=", 0) == 0) {
+            std::string kv_flag = a;
+            std::string kv;
+            const size_t eq = a.find('=');
+            if (eq != std::string::npos) {
+                kv_flag = a.substr(0, eq);
+                kv = a.substr(eq + 1);
+            } else {
+                kv = next();
+            }
+            const KvTypeParseResult r = parse_kv_type(kv.c_str());
+            if (!r.ok) {
+                fprintf(stderr, "unknown %s value '%s' (supported: %s)\n",
+                        kv_flag.c_str(), kv.c_str(), kv_supported_formats_list());
                 std::exit(2);
             }
+            kv_cli_given = true;
+            cfg.bopts.kv_dtype_auto = r.is_auto;
+            if (!r.is_auto) cfg.bopts.kv_dtype = r.dtype;
         } else if (a == "--kv-offload") {
             cfg.bopts.kv_offload = next();
         } else if (a == "--kv-prealloc") {
@@ -1272,20 +1282,39 @@ int main(int argc, char** argv) {
                    "  --version\n"
                    "  --info PATH [--vision VISION] [--dspark PATH]\n"
                    "  --export-tokenizer PATH OUT_DIR\n"
-                   "  --selfcheck [--native PATH] [--verify-hash] [--cpu] [--gpu N] [--gpus 1|2] [--kv auto|fp16|fp8|k8v8|k8v4]\n"
-                   "  --bench --native PATH [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--ep-split F] [--vram-experts-gb F] [--ram-experts-gb F] [--ssd-experts] [--vram-reserve-mib N] [--cpu-threads N] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--draft auto|dspark|off] [--prompt-len N] [--gen N]\n"
+                   "  --selfcheck [--native PATH] [--verify-hash] [--cpu] [--gpu N] [--gpus 1|2] [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4|k8v8|k8v4]\n"
+                   "  --bench --native PATH [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--ep-split F] [--vram-experts-gb F] [--ram-experts-gb F] [--ssd-experts] [--vram-reserve-mib N] [--cpu-threads N] [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4|k8v8|k8v4] [--kv-offload auto|on|off] [--draft auto|dspark|off] [--prompt-len N] [--gen N]\n"
                    "  --turbo | --turbo-max   opt-in speed presets (answers differ slightly; CUDA, HIP, Intel Arc B-series; see docs/INKLING_TURBO.md)\n"
                    "  --fast-kernels   this GPU's opt-in fast kernel set, the faster mode (answers differ slightly; STRATA_INK_FAST_KERNELS=1). HIP Radeon AI PRO R9700: Q8 trunk, GQA4 attention, K-coalesced MoE, Q4 unembed screen, DFlash 2 fast path, candidate rows. The default keeps the 0.2.23 answers with 512-token prompt steps above 4 slots or when VRAM is short. Any other GPU: one line, nothing changes\n"
                    "  --kld-eval REF.bin --native PATH\n"
-                   "  --kv auto (the default): NVIDIA fp8 (half the bytes of fp16); AMD fp16, fp8 from 16 slots on a card of 36 GiB or less; Mac fp16; Intel fp16, fp8 from 16 slots. fp8 is --kv fp8 anywhere; k8v8 (int8 K and V, the bytes of fp8) and k8v4 (4-bit V) only when asked for (NVIDIA / CPU). An explicit --kv always wins. The start-up line [kv] says what was chosen and why.\n"
+                   "  --kv-type / --kv <fmt> (or env TUNDRA_KV_TYPE / STRATA_KV_TYPE; default: auto): supported formats: auto, fp16 (f16), bf16, fp8 (fp8_e4m3, e4m3), q8 (int8, q8_0, i8), q4 (int4, q4_0, q4_1, i4), k8v8, k8v4. On CUDA, auto chooses fp8; bf16/q8/q4/k8v8/k8v4 are supported on CUDA and CPU. An explicit flag always wins over env and auto. The start-up [kv] lines report active format, GPU/host split, and bytes/token.\n"
                    "  --kv-prealloc   (NVIDIA, one slot) map the K/V of the whole context the card holds (at most --max-context) at start-up so nothing grows while a request runs; the start refuses, with a message, if the mapping fails (STRATA_INK_KV_PREALLOC=1). Without it the K/V grows through virtual memory with no copy, and the context is set to what the card holds once the drafter is loaded.\n"
                    "  --control-bank FILE  GGUF directions, one CUDA GPU with resident experts\n"
-                   "  --serve --native PATH [--vision VISION] [--vision-reader auto|gpu|cpu] [--vision-idle-s N] [--dspark PATH] [--max-context N] [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--kv auto|fp16|fp8|k8v8|k8v4] [--kv-offload auto|on|off] [--kv-prealloc] [--draft auto|dspark|off]\n",
+                   "  --serve --native PATH [--vision VISION] [--vision-reader auto|gpu|cpu] [--vision-idle-s N] [--dspark PATH] [--max-context N] [--parallel 1..64] [--gpu N] [--gpus 1..4] [--layer-split auto|K1,K2,...] [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4|k8v8|k8v4] [--kv-offload auto|on|off] [--kv-prealloc] [--draft auto|dspark|off]\n",
                    TUNDRA_PRODUCT_VERSION);
             return 0;
         } else {
             fprintf(stderr, "unknown option: %s\n", a.c_str());
             return 2;
+        }
+    }
+
+    // Apply TUNDRA_KV_TYPE / STRATA_KV_TYPE when no explicit CLI --kv-type / --kv flag was provided.
+    // Skip env validation in non-execution inspection modes (--info, --export-tokenizer) just like --help/--version.
+    if (!kv_cli_given && !mode_info && !mode_export) {
+        const char* env_name = nullptr;
+        const char* env_val = nullptr;
+        const KvTypeParseResult r = resolve_kv_type_from_env(&env_name, &env_val);
+        if (!r.ok) {
+            fprintf(stderr, "unknown %s value '%s' (supported: %s)\n",
+                    env_name ? env_name : "TUNDRA_KV_TYPE",
+                    env_val ? env_val : "",
+                    kv_supported_formats_list());
+            return 2;
+        }
+        if (env_name) {
+            cfg.bopts.kv_dtype_auto = r.is_auto;
+            if (!r.is_auto) cfg.bopts.kv_dtype = r.dtype;
         }
     }
 
@@ -1431,6 +1460,31 @@ int main(int argc, char** argv) {
     }
     if (mode_info) return cmd_info(info_file, cfg.vision_path, cfg.bopts.dspark_path);
     if (mode_export) return cmd_export_tokenizer(export_file, export_dir);
+    // Reject unsupported KV formats on non-CUDA GPU backends before --selfcheck and before opening the model (exit 2).
+    if (!cfg.force_cpu && !cfg.bopts.kv_dtype_auto) {
+        const KvDtype dt = cfg.bopts.kv_dtype;
+        const bool only_fp16_fp8 = (dt != KvDtype::FP16 && dt != KvDtype::FP8_E4M3);
+#if defined(INKLING_ENABLE_CUDA) || defined(INKLING_ENABLE_EP_CUDA)
+        (void)only_fp16_fp8;
+#elif defined(INKLING_ENABLE_HIP)
+        if (only_fp16_fp8) {
+            fprintf(stderr, "hip: --kv %s is not supported on the HIP backend; use --kv fp8 or fp16\n", kv_dtype_name(dt));
+            return 2;
+        }
+#elif defined(INKLING_ENABLE_METAL)
+        if (only_fp16_fp8) {
+            fprintf(stderr, "metal: --kv %s is not supported on the Metal backend; use --kv fp8 or fp16\n", kv_dtype_name(dt));
+            return 2;
+        }
+#elif defined(INKLING_ENABLE_SYCL)
+        if (only_fp16_fp8) {
+            fprintf(stderr, "sycl: --kv %s is not supported on the SYCL backend; use --kv fp8 or fp16\n", kv_dtype_name(dt));
+            return 2;
+        }
+#else
+        (void)only_fp16_fp8;
+#endif
+    }
     if (mode_selfcheck) return cmd_selfcheck(cfg.model_path, cfg.force_cpu, verify_hash, cfg.bopts);
     if (!tkl_calib.empty()) return cmd_tail_calib(cfg.model_path, tkl_calib, tkl_cfgs, tkl_out, tkl_chunk, cfg.bopts, cfg.force_cpu);
     if (!tgen_in.empty()) return cmd_tail_gen(cfg.model_path, tgen_in, tgen_out, tgen_stop, cfg.bopts, cfg.force_cpu);

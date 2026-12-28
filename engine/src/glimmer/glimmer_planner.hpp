@@ -59,6 +59,8 @@ enum class GlimmerKvFormat : int {
     Q4_1,
     Nvfp4,
     Q4_0,
+    Bf16,
+    Fp8,
 };
 
 enum class GlimmerDraftPolicy : int {
@@ -117,6 +119,8 @@ inline const char* glimmer_arch_name(GlimmerArchClass a) noexcept {
 inline const char* glimmer_kv_format_name(GlimmerKvFormat fmt) noexcept {
     switch (fmt) {
         case GlimmerKvFormat::Fp16:  return "fp16";
+        case GlimmerKvFormat::Bf16:  return "bf16";
+        case GlimmerKvFormat::Fp8:   return "fp8";
         case GlimmerKvFormat::Q8_0:  return "q8_0";
         case GlimmerKvFormat::Q5_0:  return "q5_0";
         case GlimmerKvFormat::Q4_1:  return "q4_1";
@@ -268,6 +272,8 @@ inline double kv_bytes_per_token_per_layer(GlimmerKvFormat fmt) noexcept {
     const double elems = static_cast<double>(2 * kGlimmerKvHeads * kGlimmerHeadDim); // 512 elems
     switch (fmt) {
         case GlimmerKvFormat::Fp16:  return elems * 2.0;                   // 1024 B
+        case GlimmerKvFormat::Bf16:  return elems * 2.0;                   // 1024 B
+        case GlimmerKvFormat::Fp8:   return (elems / 32.0) * 34.0;         // 544 B
         case GlimmerKvFormat::Q8_0:  return (elems / 32.0) * 34.0;         // 544 B
         case GlimmerKvFormat::Q5_0:  return (elems / 32.0) * 22.0;         // 352 B
         case GlimmerKvFormat::Q4_1:  return (elems / 32.0) * 20.0;         // 320 B
@@ -275,6 +281,61 @@ inline double kv_bytes_per_token_per_layer(GlimmerKvFormat fmt) noexcept {
         case GlimmerKvFormat::Q4_0:  return (elems / 32.0) * 18.0;         // 288 B
         default:                     return elems * 2.0;
     }
+}
+
+struct GlimmerSwaRingSpec {
+    int batch_prefill_chunk = 256;
+    int slack_tokens = 256;
+    int alloc_cap = 0; // allocated rows per SWA layer per slot
+    int ring_cap = 0;  // modulo ring length (0 when alloc_cap == max_ctx)
+};
+
+// Single source of truth for SWA KV ring sizing shared by plan_glimmer_placement()
+// and GlimmerEngine::Impl. Both CLI (--prefill-chunk) and env (GLIMMER_PREFILL_CHUNK)
+// overrides pass chunk_override=true so planner and runtime never diverge.
+inline GlimmerSwaRingSpec compute_glimmer_swa_ring_spec(
+    int max_ctx,
+    int sw_window,
+    int prefill_chunk,
+    int max_draft,
+    int parallel_slots,
+    bool chunk_override,
+    bool has_cpu_ffn,
+    bool paged_batch) noexcept {
+    GlimmerSwaRingSpec out{};
+    const int ctx = std::max(64, max_ctx);
+    const int eff_win = (sw_window > 0) ? std::min(ctx, sw_window) : 0;
+    const int par = std::clamp(parallel_slots, 1, 64);
+    const int chunk = std::max(64, prefill_chunk);
+    const int max_write_t = std::max(chunk, std::max(1, max_draft));
+    const bool ample_headroom = (!chunk_override && !has_cpu_ffn && chunk >= 512 && eff_win >= 256);
+
+    if (paged_batch && par > 1) {
+        out.batch_prefill_chunk = std::min(chunk, (par >= 16) ? 64 : 256);
+        out.slack_tokens = (ample_headroom && par <= 4)
+                               ? std::max(out.batch_prefill_chunk, 2048)
+                               : out.batch_prefill_chunk;
+    } else {
+        out.batch_prefill_chunk = chunk;
+        out.slack_tokens = (ample_headroom && par == 1)
+                               ? std::max(max_write_t, 2048)
+                               : max_write_t;
+    }
+
+    if (eff_win <= 0 || eff_win >= ctx) {
+        out.alloc_cap = ctx;
+        out.ring_cap = 0;
+        return out;
+    }
+    const int64_t need = static_cast<int64_t>(eff_win) + static_cast<int64_t>(out.slack_tokens);
+    if (need >= ctx) {
+        out.alloc_cap = ctx;
+        out.ring_cap = 0;
+    } else {
+        out.alloc_cap = static_cast<int>(need);
+        out.ring_cap = static_cast<int>(need);
+    }
+    return out;
 }
 
 // WDDM / Linux driver safety reserve for discrete GPUs.
@@ -316,6 +377,8 @@ struct GlimmerPlacementRequest {
     int requested_parallel = 1;        // 1..64
     int prompt_len = 0;                // current prompt length (for layer-outer prefill trigger)
     GlimmerKvFormat kv_override = GlimmerKvFormat::Auto;
+    GlimmerKvFormat swa_kv_override = GlimmerKvFormat::Auto;
+    int prefill_chunk_override = 0;    // >0 when user/env forces a specific prefill chunk
     GlimmerDraftPolicy draft_policy = GlimmerDraftPolicy::Auto;
     GlimmerVisionPolicy vision_policy = GlimmerVisionPolicy::Auto;
     bool has_vision = false;
@@ -482,19 +545,37 @@ inline GlimmerPlacementPlan plan_glimmer_placement(const GlimmerPlacementRequest
         req.head_and_norms_bytes + sum_non_ffn +
         (plan.draft_enabled ? (req.draft_bytes + (plan.selector_on_host ? 0ull : req.selector_bytes)) : 0ull);
 
-    // 7. Compact SWA ring size (2048 + chunk) & auto SWA KV format.
-    // Keep SWA KV in FP16 whenever parallel <= 32 AND total usable VRAM permits >= 3 GiB of
-    // global KV pool after FP16 SWA (avoids Q8_0 1-ULP chunk rounding drift at C=32 on 32 GB GPUs).
-    // Only drop SWA to Q8_0 when parallel > 32 or VRAM is tight.
-    plan.prefill_chunk = (plan.parallel > 1) ? plan.tuning.preferred_batch_chunk
-                                             : plan.tuning.default_prefill_chunk;
-    // On tight discrete cards (<= 13 GiB usable), compact solo prefill chunk to 128 when 256 would spill FFN.
-    if (plan.parallel == 1 && !req.is_uma && total_usable_vram <= 13ull * kGiB &&
-        plan.prefill_chunk > 128 &&
-        fixed_no_swa_scratch + sum_ffn + estimate_prefill_scratch_bytes(plan.prefill_chunk) > total_usable_vram) {
-        plan.prefill_chunk = 128;
+    // 7. Compact SWA ring size & SWA KV format finalized BEFORE choosing resident layers / CPU FFN.
+    // Match runtime chunk clamping (minimum 64; 256 for mid-concurrency batch on non-tight cards;
+    // batch_prefill_chunk capped to 64 for C>=16 and 256 for C<16) so SWA VRAM is never underestimated.
+    const bool tight_vram = (!req.is_uma && total_usable_vram <= 13ull * kGiB);
+    if (req.prefill_chunk_override > 0) {
+        plan.prefill_chunk = std::clamp(req.prefill_chunk_override, 64, 8192);
+    } else {
+        plan.prefill_chunk = (plan.parallel > 1) ? plan.tuning.preferred_batch_chunk
+                                                 : plan.tuning.default_prefill_chunk;
+        const int min_auto_chunk = (plan.parallel > 1 && plan.parallel < 16 && !tight_vram) ? 256 : 64;
+        plan.prefill_chunk = std::clamp(plan.prefill_chunk, min_auto_chunk, 4096);
+        // On tight discrete cards (<= 13 GiB usable), compact solo prefill chunk to 128 when 256 would spill FFN.
+        if (plan.parallel == 1 && tight_vram && plan.prefill_chunk > 128 &&
+            fixed_no_swa_scratch + sum_ffn + estimate_prefill_scratch_bytes(plan.prefill_chunk) > total_usable_vram) {
+            plan.prefill_chunk = 128;
+        }
     }
-    plan.swa_ring_tokens = kGlimmerSwaWindow + plan.prefill_chunk; // base: 2304 (single) or 2064 (batch)
+    plan.prefill_chunk = std::min(plan.prefill_chunk, std::max(64, plan.ctx));
+    if (plan.prefill_chunk < plan.parallel) {
+        int bucket = 64;
+        while (bucket < plan.parallel) bucket *= 2;
+        plan.prefill_chunk = std::max(64, bucket);
+    }
+    const bool has_chunk_override = (req.prefill_chunk_override > 0);
+    const bool paged_batch = (plan.parallel > 1 && req.n_gpus == 1);
+    auto compute_swa_ring_tokens = [&](int chunk) noexcept -> int {
+        return compute_glimmer_swa_ring_spec(
+            plan.ctx, kGlimmerSwaWindow, chunk, 16, plan.parallel,
+            has_chunk_override, /*has_cpu_ffn=*/false, paged_batch).alloc_cap;
+    };
+    plan.swa_ring_tokens = compute_swa_ring_tokens(plan.prefill_chunk);
     const uint64_t swa_fp16_bytes = estimate_swa_kv_bytes(plan.swa_ring_tokens, plan.parallel, GlimmerKvFormat::Fp16);
     const uint64_t base_scratch_bytes = estimate_prefill_scratch_bytes(plan.prefill_chunk);
     const uint64_t need_with_fp16_swa = fixed_no_swa_scratch + sum_ffn + swa_fp16_bytes + base_scratch_bytes;
@@ -504,7 +585,11 @@ inline GlimmerPlacementPlan plan_glimmer_placement(const GlimmerPlacementRequest
         (has_model_weights || (swa_fp16_bytes * 100ull <= total_usable_vram * 15ull));
     const bool use_swa_q8 = (plan.parallel > 32) ||
                             (plan.parallel > 1 && !fp16_swa_has_3gib_global_kv);
-    plan.swa_kv_format = use_swa_q8 ? GlimmerKvFormat::Q8_0 : GlimmerKvFormat::Fp16;
+    if (req.swa_kv_override != GlimmerKvFormat::Auto) {
+        plan.swa_kv_format = req.swa_kv_override;
+    } else {
+        plan.swa_kv_format = use_swa_q8 ? GlimmerKvFormat::Q8_0 : GlimmerKvFormat::Fp16;
+    }
     plan.swa_kv_bytes = estimate_swa_kv_bytes(plan.swa_ring_tokens, plan.parallel, plan.swa_kv_format);
     uint64_t fixed_vram = fixed_no_swa_scratch + plan.swa_kv_bytes + base_scratch_bytes;
 
@@ -534,7 +619,7 @@ inline GlimmerPlacementPlan plan_glimmer_placement(const GlimmerPlacementRequest
 
     // 8b. Dynamic single-sequence prefill chunk scaling based on real VRAM headroom.
     // Cuts weight dequant passes by 4x-8x on 16-128 GB GPUs while keeping 8-12 GB cards at chunk=256.
-    if (plan.parallel == 1) {
+    if (plan.parallel == 1 && req.prefill_chunk_override == 0) {
         const uint64_t base_need = fixed_vram + sum_ffn + plan.global_kv_total_bytes;
         const uint64_t base_headroom = (total_usable_vram > base_need) ? (total_usable_vram - base_need) : 0ull;
         constexpr int kCandidates[4] = {4096, 2048, 1024, 256};
@@ -544,15 +629,16 @@ inline GlimmerPlacementPlan plan_glimmer_placement(const GlimmerPlacementRequest
                            : (plan.arch == GlimmerArchClass::Rdna2) ? 256
                                                                     : 512;
         }
-        int chosen_chunk = 256;
+        int chosen_chunk = std::min(plan.prefill_chunk, 256);
         for (int cand : kCandidates) {
-            if (cand > wddm_chunk_cap) continue;
+            if (cand > wddm_chunk_cap || cand > std::max(64, plan.ctx)) continue;
             const uint64_t min_headroom =
                 (cand == 4096) ? ((plan.arch == GlimmerArchClass::Ampere) ? (6ull * kGiB) : (10ull * kGiB)) :
                 (cand == 2048) ? (6ull * kGiB)  :
                 (cand == 1024) ? (2560ull * kMiB) : 0ull;
             if (base_headroom < min_headroom) continue;
-            const uint64_t cand_swa = estimate_swa_kv_bytes(kGlimmerSwaWindow + cand, 1, plan.swa_kv_format);
+            const int cand_ring = compute_swa_ring_tokens(cand);
+            const uint64_t cand_swa = estimate_swa_kv_bytes(cand_ring, 1, plan.swa_kv_format);
             const uint64_t cand_scratch = estimate_prefill_scratch_bytes(cand);
             const uint64_t cand_need = fixed_no_swa_scratch + cand_swa + cand_scratch +
                                        sum_ffn + plan.global_kv_total_bytes;
@@ -562,7 +648,7 @@ inline GlimmerPlacementPlan plan_glimmer_placement(const GlimmerPlacementRequest
             }
         }
         plan.prefill_chunk = chosen_chunk;
-        plan.swa_ring_tokens = kGlimmerSwaWindow + plan.prefill_chunk;
+        plan.swa_ring_tokens = compute_swa_ring_tokens(plan.prefill_chunk);
         plan.swa_kv_bytes = estimate_swa_kv_bytes(plan.swa_ring_tokens, plan.parallel, plan.swa_kv_format);
         fixed_vram = fixed_no_swa_scratch + plan.swa_kv_bytes +
                      estimate_prefill_scratch_bytes(plan.prefill_chunk);

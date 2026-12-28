@@ -52,7 +52,49 @@ __global__ void prep(Cache c,B *q,const B *k,const B *v){
             for(int d=16;d;d>>=1)z+=__shfl_xor_sync(~0u,z,d);
             int dst=c.index(t,i)*4+warp;
             float key=float(B(x*(1.f/sqrtf(z*(1.f/128)+1e-5f)))),value=float(v[src]);
-            if(c.wide){
+            const KvFormat fmt=c.resolved_fmt();
+            if(fmt==KvFormat::Bf16){
+                int head_idx=c.index(t,i);
+                static_cast<B*>(c.k)[head_idx*128+threadIdx.x]=B(key);
+                static_cast<B*>(c.v)[head_idx*128+threadIdx.x]=v[src];
+            }else if(fmt==KvFormat::Fp16){
+                int head_idx=c.index(t,i);
+                auto sat_f16=[](float v)->half{
+                    if(!(v==v))return __float2half_rn(v);
+                    return __float2half_rn(fmaxf(-65504.f,fminf(65504.f,v)));
+                };
+                static_cast<half*>(c.k)[head_idx*128+threadIdx.x]=sat_f16(key);
+                static_cast<half*>(c.v)[head_idx*128+threadIdx.x]=sat_f16(value);
+            }else if(fmt==KvFormat::Fp8){
+                __syncthreads();
+                constexpr float kBf16Max=3.38953139e38f;
+                auto clean_fp8=[](float v)->float{
+                    if(isfinite(v))return v;
+                    if(isnan(v))return 0.f;
+                    return v<0.f?-kBf16Max:kBf16Max;
+                };
+                const float k_clean=clean_fp8(key),v_clean=clean_fp8(value);
+                float km=fabsf(k_clean),vm=fabsf(v_clean);
+                #pragma unroll
+                for(int d=16;d;d>>=1){
+                    km=fmaxf(km,__shfl_xor_sync(~0u,km,d));
+                    vm=fmaxf(vm,__shfl_xor_sync(~0u,vm,d));
+                }
+                if(!l){squares[warp]=km;squares[4+warp]=vm;}
+                __syncthreads();
+                km=fmaxf(fmaxf(squares[0],squares[1]),fmaxf(squares[2],squares[3]));
+                vm=fmaxf(fmaxf(squares[4],squares[5]),fmaxf(squares[6],squares[7]));
+                float ks=fmaxf(km*(1.f/glimmer::kFp8E4M3Max),1e-30f);
+                float vs=fmaxf(vm*(1.f/glimmer::kFp8E4M3Max),1e-30f);
+                if(!isfinite(ks))ks=kBf16Max*(1.f/glimmer::kFp8E4M3Max);
+                if(!isfinite(vs))vs=kBf16Max*(1.f/glimmer::kFp8E4M3Max);
+                int head_idx=c.index(t,i);
+                auto& dk=static_cast<KV128Fp8*>(c.k)[head_idx];
+                auto& dv=static_cast<KV128Fp8*>(c.v)[head_idx];
+                dk.bits[threadIdx.x]=glimmer::fp8_e4m3_from_f32(__fdiv_rn(k_clean,ks));
+                dv.bits[threadIdx.x]=glimmer::fp8_e4m3_from_f32(__fdiv_rn(v_clean,vs));
+                if(!threadIdx.x){dk.scale=ks;dv.scale=vs;}
+            }else if(fmt==KvFormat::Int8){
                 pack(((KV32x8*)c.k)[dst],key);
                 pack(((KV32x8*)c.v)[dst],value);
             }else{

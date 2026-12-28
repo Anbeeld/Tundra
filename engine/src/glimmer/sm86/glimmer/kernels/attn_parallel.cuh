@@ -10,7 +10,7 @@ struct SlabTile {
     Word weights[16][8][32];
     float mx[16][16],old[16][16],sum[16][16];
 };
-template<bool Global,bool Wide=false>
+template<bool Global,KvFormat Fmt=KvFormat::Q4>
 // SlabTile already limits residency to one CTA. Let GA100 keep the V tile in registers.
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 800
 __global__ __launch_bounds__(512, 1)
@@ -37,8 +37,8 @@ void parallel_slab(Cache c,const B* q,Partial* p){
         int idx=c.index(min(base+tok,end-1),h/16)*128+d;
         uint4 key;
         if constexpr(Global){
-            key=dequant(c.k,idx/32,(d%32)/8,Wide);
-            v[j]=dequant(c.v,idx/32,(d%32)/8,Wide);
+            key=dequant<Fmt>(c.k,idx/32,(d%32)/8);
+            v[j]=dequant<Fmt>(c.v,idx/32,(d%32)/8);
         }else{
             key=((uint4*)c.k)[idx/8];
             v[j]=((uint4*)c.v)[idx/8];

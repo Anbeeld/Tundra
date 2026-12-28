@@ -905,8 +905,9 @@ public:
             if (vv.size() == 4) for (int i = 0; i < 4; ++i) dspark_cfg_.target_visits[i] = vv[i];
         }
 
-        if (kv_dtype_is_int_quant(opts.kv_dtype)) {
-            err = "[ink-hip] --kv k8v4/k8v8 is not supported on the HIP backend (allocates fp16-sized pages); use --kv fp8 or fp16";
+        if (kv_dtype_is_int_quant(opts.kv_dtype) || opts.kv_dtype == KvDtype::BF16) {
+            err = std::string("[ink-hip] --kv ") + kv_dtype_name(opts.kv_dtype) +
+                  " is not supported on the HIP backend; use --kv fp8 or fp16";
             return false;
         }
         int dev_count = 0;

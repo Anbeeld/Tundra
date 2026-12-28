@@ -1,5 +1,6 @@
 // src/hy4flash_gguf/kv_cache.cu - latent KV cache with SWA circular ring buffers and tiered paged DSA KV.
 #include "strata/hy41/kv_cache.hpp"
+#include "strata/hy41/kv_codec.cuh"
 #include "strata/hy41/tree_rows.cuh"
 #include "strata/hy41/geometry.hpp"
 #include "strata/hy41/dfly.hpp"
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <type_traits>
 
 #if defined(__HIP_PLATFORM_AMD__) || defined(STRATA_USE_HIP)
 #include <hip/hip_runtime.h>
@@ -100,38 +102,18 @@ std::size_t kv_cache_host_bytes(const KvCache& c) {
     return total;
 }
 
-/// Select latent storage with STRATA_HY4_FLASH_KV.
 int kv_cache_format_default() {
-    static const int format = [] {
-        if (const char* v = std::getenv("STRATA_HY4_FLASH_KV")) {
-            const std::string f(v);
-            if (f == "q8_0" || f == "q8" || f == "Q8_0") return (int) kKvQ8;
-            if (f == "f16" || f == "fp16" || f == "F16") return (int) kKvF16;
-            if (f == "f32" || f == "fp32" || f == "F32") return (int) kKvF32;
-            std::fprintf(stderr, "hy4_flash: STRATA_HY4_FLASH_KV=%s is not q8_0, f16 or f32; using f16\n", v);
-            return (int) kKvF16;
-        }
-        const char* v = std::getenv("STRATA_HY4_FLASH_KV_F32");
-        if (v != nullptr && std::atoi(v) != 0) return (int) kKvF32;
-        return strata::tp::enabled() ? (int) kKvQ8 : (int) kKvF16;
-    }();
-    return format;
+    return kv_storage_default(strata::tp::enabled());
 }
 
 bool kv_cache_swa_ring_default() {
-    static const bool on = [] {
-        const char* v = std::getenv("STRATA_HY4_FLASH_SWA_RING");
-        return v == nullptr || std::atoi(v) != 0;
-    }();
-    return on;
+    const char* v = std::getenv("STRATA_HY4_FLASH_SWA_RING");
+    return v == nullptr || std::atoi(v) != 0;
 }
 
 bool kv_cache_dsa_tiered_default() {
-    static const bool on = [] {
-        const char* v = std::getenv("STRATA_HY4_FLASH_DSA_TIERED");
-        return v != nullptr && std::atoi(v) != 0;
-    }();
-    return on;
+    const char* v = std::getenv("STRATA_HY4_FLASH_DSA_TIERED");
+    return v != nullptr && std::atoi(v) != 0;
 }
 
 int kv_cache_swa_ring_cap(int sliding_window, int prefill_chunk, int max_tokens) {
@@ -146,24 +128,31 @@ bool kv_cache_init(KvCache& c, int n_blocks, int kv_lora, int n_rot, int max_tok
     return kv_cache_init(c, n_blocks, kv_lora, n_rot, max_tokens, kv_cache_format_default(), err);
 }
 
+static bool valid_layout(int format, int kv_lora, int n_rot, std::string& err) {
+    if (!kv_cache_lat_row_bytes(kv_lora, format)) {
+        err = "kv_cache_init: invalid physical format";
+    } else if (format == kKvQ8 && kv_lora % 32) {
+        err = "kv_cache_init: Q8_0 latent needs kv_lora divisible by 32";
+    } else if (kv_native_layout(format) && (kv_lora != 512 || n_rot != 64)) {
+        err = "kv_cache_init: Hy4.1 native KV requires 512 latent and 64 rotary values";
+    } else return true;
+    return false;
+}
+
 bool kv_cache_init(KvCache& c, int n_blocks, int kv_lora, int n_rot, int max_tokens, int format,
                    std::string& err) {
     if (n_blocks <= 0 || kv_lora <= 0 || n_rot <= 0 || max_tokens <= 0) {
         err = "kv_cache_init: positive extents";
         return false;
     }
+    if (!valid_layout(format, kv_lora, n_rot, err)) return false;
     free_all(c);
     c.n_blocks = n_blocks;
     c.kv_lora = kv_lora;
     c.n_rot = n_rot;
     c.max_tokens = max_tokens;
     c.len = 0;
-    c.q8 = format == kKvQ8;
-    if (c.q8 && kv_lora % 32 != 0) {
-        err = "kv_cache_init: a Q8_0 latent needs kv_lora divisible by 32, not " + std::to_string(kv_lora);
-        return false;
-    }
-    c.fp16 = format != kKvF32;
+    c.format = format;
     c.swa_window = 0;
     c.swa_ring_cap = 0;
     c.dsa_prefix_slots = 0;
@@ -188,7 +177,7 @@ bool kv_cache_init(KvCache& c, int n_blocks, int kv_lora, int n_rot, int max_tok
         cudaMemset(c.k_pe[(std::size_t) b], 0, pe);
     }
     // The launcher looks for this string in the binary to know the build has the Q8_0 cache.
-    if (c.q8) std::fprintf(stderr, "HY4_FLASH_KV_Q8 enabled: %d blocks x %d positions\n", n_blocks, max_tokens);
+    if (c.legacy_q8()) std::fprintf(stderr, "HY4_FLASH_KV_Q8 enabled: %d blocks x %d positions\n", n_blocks, max_tokens);
     return true;
 }
 
@@ -201,10 +190,7 @@ static bool init_hybrid_layers(KvCache& c, const std::vector<bool>& is_sliding, 
         err = "kv_cache_init_hybrid: positive extents";
         return false;
     }
-    if (format == kKvQ8 && kv_lora % 32 != 0) {
-        err = "kv_cache_init_hybrid: Q8_0 latent needs kv_lora divisible by 32";
-        return false;
-    }
+    if (!valid_layout(format, kv_lora, n_rot, err)) return false;
 
     const bool swa_ring_on = force_swa_ring >= 0 ? (force_swa_ring != 0) : kv_cache_swa_ring_default();
     const bool dsa_tiered_on = force_dsa_tiered >= 0 ? (force_dsa_tiered != 0) : kv_cache_dsa_tiered_default();
@@ -234,8 +220,7 @@ static bool init_hybrid_layers(KvCache& c, const std::vector<bool>& is_sliding, 
     c.n_rot = n_rot;
     c.max_tokens = max_tokens;
     c.len = 0;
-    c.q8 = format == kKvQ8;
-    c.fp16 = format != kKvF32;
+    c.format = format;
     c.swa_window = sliding_window;
     c.swa_ring_cap = use_swa_ring ? ring_cap : 0;
     c.dsa_prefix_slots = prefix_slots;
@@ -337,7 +322,7 @@ static bool init_hybrid_layers(KvCache& c, const std::vector<bool>& is_sliding, 
         }
     }
 
-    if (c.q8) std::fprintf(stderr, "HY4_FLASH_KV_Q8 enabled: %d blocks x %d positions\n", n_blocks, max_tokens);
+    if (c.legacy_q8()) std::fprintf(stderr, "HY4_FLASH_KV_Q8 enabled: %d blocks x %d positions\n", n_blocks, max_tokens);
     std::fprintf(stderr,
                  "HY4_FLASH_KV_HYBRID: max_ctx=%d swa_ring=%d(cap=%d,W=%d) dsa_vram=%d dsa_tiered=%d"
                  "(recent=%d,prefix=%d) vram=%.1f MiB host=%.1f MiB\n",
@@ -356,11 +341,11 @@ bool kv_cache_init_hybrid(KvCache& c, const std::vector<bool>& is_sliding, int s
 }
 
 // The latent is shared by all heads. Assign whole DSA layers to ranks so
-// the existing position layout, rewinds and packed Q8 representation survive
+// the existing position layout, rewinds and packed representation survive
 // unchanged. The peer mesh must already be enabled. Only empty caches move.
 static bool distribute_dsa(KvCache& c, int ranks, std::string& err) {
-    const size_t lat=kv_cache_lat_row_bytes(c.kv_lora,kKvQ8)*size_t(c.max_tokens);
-    const size_t pe=kv_cache_pe_row_bytes(c.n_rot,kKvQ8)*size_t(c.max_tokens);
+    const size_t lat=kv_cache_lat_row_bytes(c.kv_lora,c.format)*size_t(c.max_tokens);
+    const size_t pe=kv_cache_pe_row_bytes(c.n_rot,c.format)*size_t(c.max_tokens);
     c.peer_owner.assign(c.n_blocks,0);
     // The drafter reads the last five sparse layers on every proposal.
     // Keep three local at the same memory cost, or all five when the
@@ -413,11 +398,11 @@ bool peer::plan_cache(KvCache& c, size_t workspace, size_t dense, std::string& e
     // The primary owns the cache. Peer attention replicas have independent
     // admission and must never force the primary onto mapped host memory.
     const auto* policy = std::getenv("STRATA_HY4_FLASH_DSA_TIERED");
-    if (strata::tp::world_size()==4 && !c.len && c.q8 && c.swa_ring_cap && !c.dsa_recent_slots &&
+    if (strata::tp::world_size()==4 && !c.len && c.tensor_core() && c.swa_ring_cap && !c.dsa_recent_slots &&
         (!policy || std::string(policy)=="0" || std::string(policy)=="auto")) {
         // Keep explicit tiering and very tight auto plans available. A peer
         // also needs its lazy projection weights and temporary attention KV.
-        const size_t row=kv_cache_lat_row_bytes(c.kv_lora,kKvQ8)+kv_cache_pe_row_bytes(c.n_rot,kKvQ8);
+        const size_t row=kv_cache_lat_row_bytes(c.kv_lora,c.format)+kv_cache_pe_row_bytes(c.n_rot,c.format);
         int layers=0;
         for (int b=0;b<c.n_blocks;++b) if (!c.is_swa_ring(b)) ++layers;
         const size_t extra=size_t((layers+3)/4)*c.max_tokens*row;
@@ -438,7 +423,7 @@ bool peer::plan_cache(KvCache& c, size_t workspace, size_t dense, std::string& e
         if (fits) return distribute_dsa(c,4,err);
         std::fprintf(stderr,"HY41_TP_DSA insufficient peer headroom, retaining primary planner\n");
     }
-    if (c.len || !c.q8 || !c.swa_ring_cap || c.dsa_recent_slots ||
+    if (c.len || !c.tensor_core() || !c.swa_ring_cap || c.dsa_recent_slots ||
         (policy && std::string(policy) != "auto")) return true;
     size_t free, total;
     if (cudaMemGetInfo(&free,&total) != cudaSuccess) {
@@ -464,7 +449,8 @@ bool peer::plan_cache(KvCache& c, size_t workspace, size_t dense, std::string& e
         swa[b] = c.is_swa_ring(b);
         if (!swa[b]) ++count;
     }
-    const size_t row = kv_cache_lat_row_bytes(c.kv_lora,kKvQ8)+kv_cache_pe_row_bytes(c.n_rot,kKvQ8);
+    const int format = kv_format(c);
+    const size_t row = kv_cache_lat_row_bytes(c.kv_lora,format)+kv_cache_pe_row_bytes(c.n_rot,format);
     const size_t saved = (c.max_tokens-recent-prefix)*row;
     const size_t gather = 16ull*2052*(row+sizeof(int32_t));
     // The first tiered layer also needs one full staging image,
@@ -477,7 +463,7 @@ bool peer::plan_cache(KvCache& c, size_t workspace, size_t dense, std::string& e
     // power-of-two ring capacity the caller reserved for this geometry.
     const int chunk = c.swa_ring_cap-c.swa_window-64;
     return init_hybrid_layers(c,swa,c.swa_window,c.kv_lora,c.n_rot,c.max_tokens,chunk,
-                              kKvQ8,err,1,1,pages,count-host);
+                              format,err,1,1,pages,count-host);
 }
 
 bool kv_cache_init(KvCache& c, const Geometry& g, int max_tokens, int prefill_chunk, std::string& err) {
@@ -485,12 +471,7 @@ bool kv_cache_init(KvCache& c, const Geometry& g, int max_tokens, int prefill_ch
     std::vector<bool> is_sliding((std::size_t) n_blocks, false);
     for (int b = 0; b < n_blocks; ++b)
         is_sliding[(std::size_t) b] = (g.layers[(std::size_t) b].attention == Attention::Sliding);
-    int format = kv_cache_format_default();
-    if (format == kKvF16 && max_tokens > 32768 &&
-        std::getenv("STRATA_HY4_FLASH_KV") == nullptr &&
-        std::getenv("STRATA_HY4_FLASH_KV_F32") == nullptr) {
-        format = kKvQ8;
-    }
+    const int format = kv_storage_default(strata::tp::enabled(), max_tokens);
     const bool auto_tiered = max_tokens > 32768 && !strata::tp::enabled() &&
         std::getenv("STRATA_HY4_FLASH_DSA_TIERED") == nullptr;
     return init_hybrid_layers(c, is_sliding, g.sliding_window, g.kv_lora_rank, g.rope_dim, max_tokens,
@@ -640,7 +621,7 @@ __global__ void append_q8_tiered_k(unsigned char* vram_rec, __half* vram_rec_pe,
     }
 }
 
-/// Tiered DSA append (F16 / F32).
+/// Tiered DSA append for floating-point layouts.
 template <class T>
 __global__ void append_pair_tiered_k(T* vram_rec, T* vram_rec_pe, int recent_mask,
                                      T* vram_pre, T* vram_pre_pe, int prefix_slots,
@@ -668,6 +649,77 @@ __global__ void append_pair_tiered_k(T* vram_rec, T* vram_rec_pe, int recent_mas
             host_pe[p * w2 + d] = v;
         }
     }
+}
+
+// One block per physical row. Each of the first four warps quantizes
+// 128 latent values. The fifth handles four independent rotary groups.
+// Publish the very same codes and rounded scales to all tiers.
+struct RowPlanes { void* lat; void* pe; };
+
+template<int Bits, bool Rotary>
+__device__ __forceinline__ void store_codes(RowPlanes dst, int row, int lane, unsigned codes, __half scale) {
+    constexpr int lat_bytes = 512 * Bits / 8;
+    auto* lat = static_cast<unsigned char*>(dst.lat) + size_t(row) * (lat_bytes + 16);
+    auto* scales = reinterpret_cast<__half*>(lat + lat_bytes);
+    if constexpr (Rotary) {
+        auto* pe = static_cast<unsigned char*>(dst.pe) + size_t(row) * (64 * Bits / 8);
+        if constexpr (Bits == 4) pe[lane] = static_cast<uint8_t>(codes);
+        else reinterpret_cast<uint16_t*>(pe)[lane] = static_cast<uint16_t>(codes);
+        if ((lane & 7) == 0) scales[4 + lane / 8] = scale;
+    } else {
+        if constexpr (Bits == 4) reinterpret_cast<uint16_t*>(lat)[lane] = static_cast<uint16_t>(codes);
+        else reinterpret_cast<uint32_t*>(lat)[lane] = codes;
+        if ((lane & 31) == 0) scales[lane / 32] = scale;
+    }
+}
+
+template<int Bits, bool Rotary>
+__device__ __forceinline__ void quantize_group(const float* src, int lane, int pos, int mask,
+                                               RowPlanes live, RowPlanes prefix, RowPlanes host, int fixed) {
+    constexpr int width = Rotary ? 8 : 32;
+    constexpr int count = Rotary ? 2 : 4;
+    float x[count];
+    using Vec = std::conditional_t<Rotary, float2, float4>;
+    // Projected planes are vector-aligned. Also support a caller passing
+    // a float-aligned subspan to the standalone append API.
+    if ((reinterpret_cast<uintptr_t>(src) & (alignof(Vec) - 1)) == 0) {
+        const Vec v = reinterpret_cast<const Vec*>(src)[lane];
+        x[0] = v.x;
+        x[1] = v.y;
+        if constexpr (!Rotary) { x[2] = v.z; x[3] = v.w; }
+    } else {
+#pragma unroll
+        for (int i = 0; i < count; ++i) x[i] = src[lane * count + i];
+    }
+    float amax = 0;
+#pragma unroll
+    for (int i = 0; i < count; ++i) amax = fmaxf(amax, fabsf(x[i]));
+#pragma unroll
+    for (int m = width / 2; m; m >>= 1)
+        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, m, width));
+    const __half scale = kv_codec::scale<Bits>(amax);
+    const float d = __half2float(scale);
+    const float inverse = d > 0 ? 1.f / d : 0.f;
+    unsigned codes = 0;
+#pragma unroll
+    for (int i = 0; i < count; ++i)
+        codes |= kv_codec::code<Bits>(x[i], inverse) << (Bits * i);
+    store_codes<Bits, Rotary>(live, pos & mask, lane, codes, scale);
+    if (pos < fixed) store_codes<Bits, Rotary>(prefix, pos, lane, codes, scale);
+    if (host.lat) store_codes<Bits, Rotary>(host, pos, lane, codes, scale);
+}
+
+template<int Bits>
+__global__ void append_int_pair_k(RowPlanes live, RowPlanes prefix, RowPlanes host, int mask, int fixed,
+                                  const float* lat, const float* pe, const int32_t* d_at, int h_at) {
+    pdl_trigger();
+    pdl_wait();
+    const int t = blockIdx.x, lane = threadIdx.x;
+    const int pos = (d_at ? *d_at : h_at) + t;
+    if (lane < 128)
+        quantize_group<Bits, false>(lat + t * 512, lane, pos, mask, live, prefix, host, fixed);
+    else
+        quantize_group<Bits, true>(pe + t * 64, lane - 128, pos, mask, live, prefix, host, fixed);
 }
 
 /// Coalesced warp-per-row zero-copy gather for Tiered DSA KV:
@@ -740,9 +792,19 @@ bool launch_append(KvCache& c, int block, const int32_t* d_at, int h_at, const f
     const auto st = static_cast<cudaStream_t>(stream);
     const long long both = (long long) (c.kv_lora + c.n_rot) * n_tok;
 
-    if (c.is_dsa_tiered(block)) {
+    if (c.format == kKvI8 || c.format == kKvI4) {
+        if (!n_tok) return true;
+        const bool tiered = c.is_dsa_tiered(block);
+        const int mask = tiered ? c.dsa_recent_slots - 1 : c.is_swa_ring(block) ? c.cap_of(block) - 1 : -1;
+        const RowPlanes live{c.kv_cmpr[block], c.k_pe[block]};
+        const RowPlanes prefix = tiered ? RowPlanes{c.dsa_prefix_cmpr[block], c.dsa_prefix_pe[block]} : RowPlanes{};
+        const RowPlanes host = tiered ? RowPlanes{c.dev_host_kv_cmpr[block], c.dev_host_k_pe[block]} : RowPlanes{};
+        const auto kernel = c.format == kKvI8 ? append_int_pair_k<8> : append_int_pair_k<4>;
+        launch_pdl(kernel, n_tok, 160, 0, st, live, prefix, host, mask, tiered ? c.dsa_prefix_slots : 0,
+                   kv_cmpr, k_pe, d_at, h_at);
+    } else if (c.is_dsa_tiered(block)) {
         const int rmask = c.dsa_recent_slots - 1;
-        if (c.q8) {
+        if (c.legacy_q8()) {
             const long long warps = (long long) c.kv_lora / 32 * n_tok + ((long long) c.n_rot * n_tok + 31) / 32;
             append_q8_tiered_k<<<blocks(warps * 32), threads, 0, st>>>(
                 static_cast<unsigned char*>(c.kv_cmpr[(std::size_t) block]),
@@ -752,43 +814,39 @@ bool launch_append(KvCache& c, int block, const int32_t* d_at, int h_at, const f
                 static_cast<unsigned char*>(c.dev_host_kv_cmpr[(std::size_t) block]),
                 static_cast<__half*>(c.dev_host_k_pe[(std::size_t) block]),
                 kv_cmpr, c.kv_lora, k_pe, c.n_rot, n_tok, d_at, h_at);
-        } else if (c.fp16) {
-            append_pair_tiered_k<__half><<<blocks(both), threads, 0, st>>>(
-                static_cast<__half*>(c.kv_cmpr[(std::size_t) block]),
-                static_cast<__half*>(c.k_pe[(std::size_t) block]), rmask,
-                static_cast<__half*>(c.dsa_prefix_cmpr[(std::size_t) block]),
-                static_cast<__half*>(c.dsa_prefix_pe[(std::size_t) block]), c.dsa_prefix_slots,
-                static_cast<__half*>(c.dev_host_kv_cmpr[(std::size_t) block]),
-                static_cast<__half*>(c.dev_host_k_pe[(std::size_t) block]),
-                kv_cmpr, c.kv_lora, k_pe, c.n_rot, n_tok, d_at, h_at);
         } else {
-            append_pair_tiered_k<float><<<blocks(both), threads, 0, st>>>(
-                static_cast<float*>(c.kv_cmpr[(std::size_t) block]),
-                static_cast<float*>(c.k_pe[(std::size_t) block]), rmask,
-                static_cast<float*>(c.dsa_prefix_cmpr[(std::size_t) block]),
-                static_cast<float*>(c.dsa_prefix_pe[(std::size_t) block]), c.dsa_prefix_slots,
-                static_cast<float*>(c.dev_host_kv_cmpr[(std::size_t) block]),
-                static_cast<float*>(c.dev_host_k_pe[(std::size_t) block]),
-                kv_cmpr, c.kv_lora, k_pe, c.n_rot, n_tok, d_at, h_at);
+            const auto append = [&](auto* tag) {
+                using T = std::remove_pointer_t<decltype(tag)>;
+                append_pair_tiered_k<T><<<blocks(both), threads, 0, st>>>(
+                    static_cast<T*>(c.kv_cmpr[block]), static_cast<T*>(c.k_pe[block]), rmask,
+                    static_cast<T*>(c.dsa_prefix_cmpr[block]), static_cast<T*>(c.dsa_prefix_pe[block]),
+                    c.dsa_prefix_slots, static_cast<T*>(c.dev_host_kv_cmpr[block]),
+                    static_cast<T*>(c.dev_host_k_pe[block]), kv_cmpr, c.kv_lora, k_pe, c.n_rot, n_tok, d_at, h_at);
+            };
+            if (c.format == kKvF16) append(static_cast<__half*>(nullptr));
+            else if (c.format == kKvBF16) append(static_cast<__nv_bfloat16*>(nullptr));
+            else if (c.format == kKvFP8) append(static_cast<kv_codec::E4M3*>(nullptr));
+            else append(static_cast<float*>(nullptr));
         }
     } else {
         const int ring_mask = c.ring_mask_of(block);
-        if (c.q8) {
+        if (c.legacy_q8()) {
             const long long warps = (long long) c.kv_lora / 32 * n_tok + ((long long) c.n_rot * n_tok + 31) / 32;
             launch_pdl(append_q8_pair_ring_k, blocks(warps * 32), threads, 0, st,
                        static_cast<unsigned char*>(c.kv_cmpr[(std::size_t) block]), kv_cmpr, c.kv_lora,
                        static_cast<__half*>(c.k_pe[(std::size_t) block]), k_pe, c.n_rot, n_tok, d_at, h_at,
                        ring_mask);
-        } else if (c.fp16) {
-            launch_pdl(append_pair_ring_k<__half>, blocks(both), threads, 0, st,
-                       static_cast<__half*>(c.kv_cmpr[(std::size_t) block]), kv_cmpr, c.kv_lora,
-                       static_cast<__half*>(c.k_pe[(std::size_t) block]), k_pe, c.n_rot, n_tok, d_at, h_at,
-                       ring_mask);
         } else {
-            launch_pdl(append_pair_ring_k<float>, blocks(both), threads, 0, st,
-                       static_cast<float*>(c.kv_cmpr[(std::size_t) block]), kv_cmpr, c.kv_lora,
-                       static_cast<float*>(c.k_pe[(std::size_t) block]), k_pe, c.n_rot, n_tok, d_at, h_at,
-                       ring_mask);
+            const auto append = [&](auto* tag) {
+                using T = std::remove_pointer_t<decltype(tag)>;
+                launch_pdl(append_pair_ring_k<T>, blocks(both), threads, 0, st,
+                           static_cast<T*>(c.kv_cmpr[block]), kv_cmpr, c.kv_lora,
+                           static_cast<T*>(c.k_pe[block]), k_pe, c.n_rot, n_tok, d_at, h_at, ring_mask);
+            };
+            if (c.format == kKvF16) append(static_cast<__half*>(nullptr));
+            else if (c.format == kKvBF16) append(static_cast<__nv_bfloat16*>(nullptr));
+            else if (c.format == kKvFP8) append(static_cast<kv_codec::E4M3*>(nullptr));
+            else append(static_cast<float*>(nullptr));
         }
     }
     if (cudaGetLastError() != cudaSuccess) {

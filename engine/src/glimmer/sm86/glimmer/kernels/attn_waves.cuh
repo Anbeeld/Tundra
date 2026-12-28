@@ -12,28 +12,37 @@ struct Waves {
     int splits,room; // total, and per wave
     int merged,stride; // records left for combine() per row and head
 };
-// Prefer longer splits over more waves while every SM still has work.
+// Keep split width invariant across M and bucket transitions; fold splits in
+// ordered waves whenever the split count exceeds workspace room or combine()'s
+// 1024-split shared table.
 inline Waves waves(Cache c,int rows,int& chunk){
     int room=c.cells/(rows*c.heads);
     if(room<2)throw std::invalid_argument("attention workspace");
-    while(splits(c,chunk)>room&&chunk<4096)chunk*=2;
     int n=splits(c,chunk);
-    if(n<=room)return {n,n,n,n};
-    return {n,room-1,1,room};
+    if(n<=room&&n<=1024)return {n,n,n,n};
+    int per_wave=room-1;
+    if(per_wave>1024)per_wave=1024;
+    return {n,per_wave,1,room};
 }
+// Ordered FP32 prefix-max recurrence matching combine() bit-for-bit, so multi-wave
+// folding (e.g. M=16 at 96K-256K) produces identical outputs to single-wave combine()
+// (e.g. M=1) across every bucket boundary.
 static __global__ void fold(int n,bool first,int stride,Partial* p){
     int d=threadIdx.x;
     p+=size_t(blockIdx.x)*stride;
-    float peak=-CUDART_INF_F;
-    int from=first?1:0;
-    for(int i=from;i<=n;i++)if(p[i].mass)peak=fmaxf(peak,p[i].peak);
-    float y=0,mass=0;
-    for(int i=from;i<=n;i++){
-        float m=p[i].mass;
-        if(!m)continue;
-        float w=expf(p[i].peak-peak);
-        y=fmaf(p[i].y[d],w,y);
-        mass=fmaf(m,w,mass);
+    float peak=first?-CUDART_INF_F:p[0].peak;
+    float y=first?0.f:p[0].y[d];
+    float mass=first?0.f:p[0].mass;
+    for(int i=1;i<=n;i++){
+        float dm=p[i].mass;
+        float pk=dm?p[i].peak:-CUDART_INF_F;
+        float top=fmaxf(peak,pk);
+        float a=dm?expf(peak-top):1.f;
+        float w=dm?expf(pk-top):0.f;
+        float v=dm?p[i].y[d]:0.f;
+        y=__fmaf_rn(y,a,__fmul_rn(v,w));
+        mass=__fmaf_rn(mass,a,__fmul_rn(dm,w));
+        peak=top;
     }
     __syncthreads();
     p[0].y[d]=y;

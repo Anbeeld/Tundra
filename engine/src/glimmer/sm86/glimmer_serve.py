@@ -331,7 +331,13 @@ def main():
     parser.add_argument("--gguf", type=Path, help="Target GGUF; the tokenizer still comes from --model-dir")
     parser.add_argument("--draft-gguf", type=Path, help="DFlash-2 Q4_K instead of packed-int4-assistant")
     parser.add_argument("--no-draft", action="store_true", help="GGUF target alone, saves about 2.2 GiB")
-    parser.add_argument("--kv-type", choices=("q4", "int8", "auto"), help="Global KV cache. int8 by default for GGUF, q4 for packed INT4")
+    parser.add_argument("--kv-type", "--kv", dest="kv_type",
+                        type=lambda s: s.strip().lower(),
+                        choices=("auto", "fp16", "f16", "bf16",
+                                 "fp8", "fp8_e4m3", "e4m3", "fp8_e4m3fn",
+                                 "q8", "int8", "q8_0", "i8",
+                                 "q4", "int4", "q4_0", "q4_1", "i4"),
+                        help="Global KV cache format (default: auto -> q8 for GGUF, q4 for packed INT4)")
     parser.add_argument("--vram-budget", help="Fit the KV type and prefill width, for example 12G")
     parser.add_argument("--gpu-embed", action="store_true", help="Keep GGUF token embeddings on each device")
     parser.add_argument("--runner", type=Path, default=default_runner())

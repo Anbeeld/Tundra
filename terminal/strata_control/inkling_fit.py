@@ -62,6 +62,21 @@ GLOBAL_KV_BYTES_PER_TOK_FP8 = 16384
 SWA_AND_SCONV_GB_FP16 = 0.172
 SWA_AND_SCONV_GB_FP8 = 0.088
 KV_GB_PER_TOKEN = GLOBAL_KV_BYTES_PER_TOK_FP16 / 1e9
+#: A format that was NAMED (--kv-type): the global K/V in bytes a token, and the SWA + ShortConv state in GB.  The
+#: bytes are the engine's own (strata-inkling ink_kv_bytes_per_visit_pos, with every format of --kv-type): one visit
+#: stores K and V of 8 heads x 128 values with their scales, 4096 B in fp16 and bf16, 2112 B in fp8 (8 bits a value
+#: and a 4-byte scale a head for K and for V), 2176 B in q8 (8 bytes of scales a head), 1152 B in q4 (4 bits a
+#: value, 8 bytes of scale and minimum a head); a token has 8 global visits.  At 262144 tokens that is 8.000, 4.125,
+#: 4.250 and 2.250 GiB.  The SWA rings are the 40 SWA-1024 visits of the rows above in the same bytes, + 3.83 MB
+#: ShortConv.  A start that names no format is counted as before, with the two rows above.
+KV_FORMAT_ROWS = {"fp16": (32768, 0.172), "bf16": (32768, 0.172), "fp8": (16896, 0.090), "q8": (17408, 0.093), "q4": (9216, 0.051)}
+#: The format of a K/V word: the five of --kv-type with their other spellings (terminal/modular_flags.py KV_TYPES and
+#: KV_ALIASES).  The engine's own k8v8 and k8v4 are not among them: they are layouts of their own, --kv's words.
+KV_WORD_FORMAT = {"fp16": "fp16", "f16": "fp16", "bf16": "bf16", "fp8": "fp8", "fp8_e4m3": "fp8", "e4m3": "fp8",
+                  "q8": "q8", "int8": "q8", "q8_0": "q8", "i8": "q8",
+                  "q4": "q4", "int4": "q4", "q4_0": "q4", "q4_1": "q4", "i4": "q4"}
+#: Bits one stored K or V value takes in a format.
+KV_FORMAT_BITS = {"fp16": 16, "bf16": 16, "fp8": 8, "q8": 8, "q4": 4}
 
 FAMILY = "inkling-2-mini"
 FAMILY_NAME = "inkling-2-mini"
@@ -158,21 +173,44 @@ def dspark_gb(ctx: int | None = None, enabled: bool = True, parallel: int = 1, b
     return round(DSPARK_BASE_GB + n * DSPARK_KV_BYTES_PER_TOK / 1e9, 3)
 
 
-def kv_cache_gb(ctx: int | None = None, parallel: int = 1, fp8_kv: bool = False, backend: str | None = None) -> float:
+def kv_format(kv) -> str | None:
+    """The format of a K/V word, whatever its case: fp16, bf16, fp8, q8 or q4.  None for auto, for no word and for a
+    word that is no format of --kv-type (k8v8, k8v4)."""
+    return KV_WORD_FORMAT.get(str(kv or "").strip().lower())
+
+
+def kv_bits(kv) -> int | None:
+    """Bits one stored K or V value takes for a K/V word: 16, 8 or 4.  None where kv_format has no format."""
+    return KV_FORMAT_BITS.get(kv_format(kv))
+
+
+def kv_bytes_per_token(kv_type) -> int | None:
+    """The global K/V bytes a token takes in a format that was named (KV_FORMAT_ROWS).  None where kv_format has no format."""
+    row = KV_FORMAT_ROWS.get(kv_format(kv_type))
+    return row[0] if row else None
+
+
+def _kv_row(fp8_kv, slots: int, kv_type=None) -> tuple:
+    """(GB a token, SWA + ShortConv GB).  `kv_type` is a format that was named and decides, with the row of its own
+    (KV_FORMAT_ROWS); without it the K/V is FP8 when asked or from 16 slots, else FP16, as before."""
+    row = KV_FORMAT_ROWS.get(kv_format(kv_type))
+    if row:
+        return row[0] / 1e9, row[1]
+    if fp8_kv or slots >= 16:
+        return GLOBAL_KV_BYTES_PER_TOK_FP8 / 1e9, SWA_AND_SCONV_GB_FP8
+    return GLOBAL_KV_BYTES_PER_TOK_FP16 / 1e9, SWA_AND_SCONV_GB_FP16
+
+
+def kv_cache_gb(ctx: int | None = None, parallel: int = 1, fp8_kv: bool = False, backend: str | None = None,
+                kv_type=None) -> float:
     """KV + SWA-1024 + ShortConv state in GB for `ctx` context tokens across `parallel` concurrent request slots."""
     n = DEFAULT_CONTEXT if ctx is None else max(1024, int(ctx))
     slots = max(1, min(MAX_PARALLEL, int(parallel or 1)))
     if _full_ctx_slots(backend):
         return round(slots * (n * GLOBAL_KV_BYTES_PER_TOK_FP16 / 1e9 + SWA_AND_SCONV_GB_FP16), 3)
-    if fp8_kv or slots >= 16:
-        per_tok = GLOBAL_KV_BYTES_PER_TOK_FP8 / 1e9
-        fixed = SWA_AND_SCONV_GB_FP8
-        # Continuous batching allocates paged SWA blocks & global KV on demand per slot; budget realistic active occupancy
-        active_ctx = min(n, 4096) if slots >= 16 else n
-    else:
-        per_tok = GLOBAL_KV_BYTES_PER_TOK_FP16 / 1e9
-        fixed = SWA_AND_SCONV_GB_FP16
-        active_ctx = n
+    per_tok, fixed = _kv_row(fp8_kv, slots, kv_type)
+    # Continuous batching allocates paged SWA blocks & global KV on demand per slot; budget realistic active occupancy
+    active_ctx = min(n, 4096) if slots >= 16 else n
     return round(slots * (active_ctx * per_tok + fixed), 3)
 
 
@@ -196,51 +234,48 @@ def auto_fp8_kv(vram_gib: float | None, ctx: int | None = None, parallel: int = 
     return True
 
 
-def global_kv_gb(ctx: int | None = None, parallel: int = 1, fp8_kv: bool = False, backend: str | None = None) -> float:
+def global_kv_gb(ctx: int | None = None, parallel: int = 1, fp8_kv: bool = False, backend: str | None = None,
+                 kv_type=None) -> float:
     """Global KV cache size in GB across the 8 global visits (spillable to mapped pinned host RAM via --kv-offload)."""
     n = DEFAULT_CONTEXT if ctx is None else max(1024, int(ctx))
     slots = max(1, min(MAX_PARALLEL, int(parallel or 1)))
     if _full_ctx_slots(backend):
         return round(slots * n * GLOBAL_KV_BYTES_PER_TOK_FP16 / 1e9, 3)
-    if fp8_kv or slots >= 16:
-        per_tok = GLOBAL_KV_BYTES_PER_TOK_FP8 / 1e9
-        active_ctx = min(n, 4096) if slots >= 16 else n
-    else:
-        per_tok = GLOBAL_KV_BYTES_PER_TOK_FP16 / 1e9
-        active_ctx = n
+    per_tok = _kv_row(fp8_kv, slots, kv_type)[0]
+    active_ctx = min(n, 4096) if slots >= 16 else n
     return round(slots * active_ctx * per_tok, 3)
 
 
-def global_kv_total_gb(ctx: int | None = None, parallel: int = 1, fp8_kv: bool = False) -> float:
+def global_kv_total_gb(ctx: int | None = None, parallel: int = 1, fp8_kv: bool = False, kv_type=None) -> float:
     """All the global K/V of `parallel` slots at `ctx` tokens: what the mapped host K/V holds when the engine offloads it. Measured (strata-inkling, RTX 3060,
     SQ-10, ctx 32768): the host share is slots x (ctx - the on-device window) x bytes per token, 3.4 GiB at 4 slots (FP16) ... 31.7 GiB at 64 slots (FP8)."""
     n = DEFAULT_CONTEXT if ctx is None else max(1024, int(ctx))
     slots = max(1, min(MAX_PARALLEL, int(parallel or 1)))
-    per_tok = (GLOBAL_KV_BYTES_PER_TOK_FP8 if (fp8_kv or slots >= 16) else GLOBAL_KV_BYTES_PER_TOK_FP16) / 1e9
+    per_tok = _kv_row(fp8_kv, slots, kv_type)[0]
     return round(slots * n * per_tok, 3)
 
 
-def swa_sconv_gb(parallel: int = 1, fp8_kv: bool = False, backend: str | None = None) -> float:
+def swa_sconv_gb(parallel: int = 1, fp8_kv: bool = False, backend: str | None = None, kv_type=None) -> float:
     """VRAM-resident 40x SWA-1024 + ShortConv state in GB."""
     slots = max(1, min(MAX_PARALLEL, int(parallel or 1)))
-    fixed = SWA_AND_SCONV_GB_FP16 if _full_ctx_slots(backend) else (SWA_AND_SCONV_GB_FP8 if (fp8_kv or slots >= 16) else SWA_AND_SCONV_GB_FP16)
+    fixed = SWA_AND_SCONV_GB_FP16 if _full_ctx_slots(backend) else _kv_row(fp8_kv, slots, kv_type)[1]
     return round(slots * fixed, 3)
 
 
 def non_expert_gb(ctx: int | None = None, parallel: int = 1, vision: bool = False, *,
                   dspark: bool = True, fp8_kv: bool = False, hybrid: bool = False,
-                  host_offload_global_kv: bool = False, backend: str | None = None) -> float:
+                  host_offload_global_kv: bool = False, backend: str | None = None, kv_type=None) -> float:
     """Video memory kept free of expert bodies: driver/desktop + hybrid workspace + DSpark KV + KV/SWA/ShortConv (+ peak KV growth margin + Vision shard)."""
     slots = max(1, min(MAX_PARALLEL, int(parallel or 1)))
     kv_ctx = ctx
     if str(backend or "").strip().lower() == "hip":      # HIP (a card of its own): room for the K/V window; the pool grows on demand and spills to the host when the card is full
         kv_ctx = min(DEFAULT_CONTEXT if ctx is None else max(1024, int(ctx)), HIP_KV_WINDOW_TOKENS)
     if host_offload_global_kv:
-        kv_vram = swa_sconv_gb(parallel, fp8_kv=fp8_kv, backend=backend)
+        kv_vram = swa_sconv_gb(parallel, fp8_kv=fp8_kv, backend=backend, kv_type=kv_type)
     else:
         grow = 1.0 if _full_ctx_slots(backend) else KV_GROW_FACTOR       # SYCL allocates the whole K/V once: there is no growth to leave room for
-        kv_vram = round(global_kv_gb(kv_ctx, parallel, fp8_kv=fp8_kv, backend=backend) * grow
-                        + swa_sconv_gb(parallel, fp8_kv=fp8_kv, backend=backend), 3)
+        kv_vram = round(global_kv_gb(kv_ctx, parallel, fp8_kv=fp8_kv, backend=backend, kv_type=kv_type) * grow
+                        + swa_sconv_gb(parallel, fp8_kv=fp8_kv, backend=backend, kv_type=kv_type), 3)
     return round(
         VRAM_DRIVER_GB
         + (VRAM_HYBRID_WORKSPACE_GB if hybrid else 0.0)
@@ -361,7 +396,7 @@ def engine_elastic_experts(engine=None, *, environ=None, meta: dict | None = Non
 
 
 def elastic_plan(*, bodies_gb: float, dense_gb: float, vram_gb: float, ctx: int | None, vision_in_vram: bool, dspark: bool,
-                 fp8_kv: bool, backend: str | None, floor_gb: float) -> dict | None:
+                 fp8_kv: bool, backend: str | None, floor_gb: float, kv_type=None) -> dict | None:
     """The elastic expert pool at `ctx` (one slot): what stays in VRAM when the K/V takes its share of the pool, and how much of the pool was lent to it.
 
     The K/V and the experts share one pool (VmmRange), so the K/V grows in place: no 1.6x doubling margin (KV_GROW_FACTOR) and no K/V in host RAM. The card keeps the driver and
@@ -373,7 +408,7 @@ def elastic_plan(*, bodies_gb: float, dense_gb: float, vram_gb: float, ctx: int 
 
     def non_expert(tokens: int, hybrid: bool) -> float:
         return (VRAM_DRIVER_GB + (VRAM_HYBRID_WORKSPACE_GB if hybrid else 0.0) + dspark_gb(tokens, enabled=dspark, backend=b)
-                + kv_cache_gb(tokens, 1, fp8_kv=fp8_kv, backend=b) + (VISION_GB if vision_in_vram else 0.0))
+                + kv_cache_gb(tokens, 1, fp8_kv=fp8_kv, backend=b, kv_type=kv_type) + (VISION_GB if vision_in_vram else 0.0))
 
     def room(tokens: int) -> float:
         everything = vram_gb - dense_gb - non_expert(tokens, False)          # all the experts in the card: no hybrid workspace
@@ -391,7 +426,7 @@ def compute(build: str, vram_gib: float, ram_gib: float, ctx: int | None = None,
             parallel: int = 1, dspark: bool = True, kv_offload: str = "auto", *,
             extra_vram_gib: float = 0.0, backend: str | None = None,
             desktop: bool = False, ram_free_gib: float | None = None, fp8_kv: bool | None = None, sm: int | None = None,
-            elastic_experts: bool = False) -> dict:
+            elastic_experts: bool = False, kv_type=None) -> dict:
     """Placement of `build` on a discrete-GPU PC (vram_gib + optional extra_vram_gib + ram_gib): GB of experts in VRAM, in RAM, and on SSD.
 
     Implements the unified 4-tier adaptive contract (GPU -> RAM+CPU -> SSD) with Host KV Offloading (#552),
@@ -417,11 +452,15 @@ def compute(build: str, vram_gib: float, ram_gib: float, ctx: int | None = None,
     # HIP and SYCL keep global KV in VRAM (#6613).
     supports_host_kv = backend_low not in ("hip", "sycl")
     effective_offload = offload_mode if supports_host_kv else "off"
-    if fp8_kv is None:      # None: the planner's rule (auto_fp8_kv: FP8 except SYCL and Metal, 0.2.24); True / False: the caller's choice
+    named = None if _full_ctx_slots(backend_low) else kv_format(kv_type)     # a format --kv-type named; none on a backend that stores FP16 whatever is asked
+    kv_bits = KV_FORMAT_BITS.get(named)
+    if kv_bits is not None:
+        fp8_kv = kv_bits < 16
+    elif fp8_kv is None:    # None: the planner's rule (auto_fp8_kv: FP8 except SYCL and Metal, 0.2.24); True / False: the caller's choice
         fp8_kv = auto_fp8_kv(v_gib, ctx, parallel, kv_offload=effective_offload, backend=backend_low)
     elif _full_ctx_slots(backend_low):
         fp8_kv = False
-    kv_dtype = "fp8" if fp8_kv else "fp16"
+    kv_dtype = named or ("fp8" if fp8_kv else "fp16")
     # The Q8_0 drafter file (0.40 GB) is NOT a further charge on a discrete card: measured on an RTX 3060 Ti 8 GB (SQ-10 and UD-Q4_K_XL, free
     # 7.66 GiB, ctx 32768) the engine places only 81 / 41 fewer experts (0.23 / 0.19 GB) with the drafter on, and its ledger shows DSpark taking 78-80 MiB;
     # the planner charged 0.25 GB for SQ and 0.65 GB for GGUF (0.40 of it for the weights), 0.45 GB too much on a tight card. Unified memory still holds it.
@@ -429,7 +468,8 @@ def compute(build: str, vram_gib: float, ram_gib: float, ctx: int | None = None,
     # Vision stays in host RAM / CPU on <= 12.5 GiB GPUs so it never steals ~0.64 GB of hot 3x-looped expert VRAM!
     vision_in_vram = bool(vision and v_gib > 12.5)
     # the K/V that goes to the host (CUDA only): every slot's whole context, not the on-device window the card keeps (#--parallel measured, see global_kv_total_gb)
-    glob_kv = global_kv_total_gb(ctx, parallel, fp8_kv=fp8_kv) if supports_host_kv else global_kv_gb(ctx, parallel, fp8_kv=fp8_kv, backend=backend_low)
+    glob_kv = (global_kv_total_gb(ctx, parallel, fp8_kv=fp8_kv, kv_type=named) if supports_host_kv
+               else global_kv_gb(ctx, parallel, fp8_kv=fp8_kv, backend=backend_low, kv_type=named))
     ram_avail_for_model = max(0.0, ram_gb - OS_RESERVE_GB - (VISION_GB if vision else 0.0))
     if ram_free_gib is not None:        # the free RAM, not the installed RAM: what other programs hold is not there to give
         ram_avail_for_model = max(0.0, min(ram_avail_for_model,
@@ -437,7 +477,8 @@ def compute(build: str, vram_gib: float, ram_gib: float, ctx: int | None = None,
 
     # 1. Try 100%-VRAM expert residency with VRAM-resident global KV first
     full_need = dense_total + info["bodies_gb"] + non_expert_gb(
-        ctx, parallel, vision=vision_in_vram, dspark=dspark, fp8_kv=fp8_kv, hybrid=False, host_offload_global_kv=False, backend=backend_low
+        ctx, parallel, vision=vision_in_vram, dspark=dspark, fp8_kv=fp8_kv, hybrid=False, host_offload_global_kv=False, backend=backend_low,
+        kv_type=named
     )
     # CUDA: a K/V that fills the card to within a few hundred MB grows into whatever the desktop takes next; with that little to spare the K/V goes to host RAM
     # (the experts stay all in the card, the engine keeps the window of every slot there) when the RAM can hold it (#6905: a 16 GB card, 64K, vision, 0.4 GB to spare)
@@ -457,7 +498,7 @@ def compute(build: str, vram_gib: float, ram_gib: float, ctx: int | None = None,
     # sit in, taking 2 MiB chunks from the coldest ones down to a floor, so it never goes to host RAM and a long context costs experts, not PCIe speed. No 1.6x growth margin.
     if (elastic_experts and parallel == 1 and v_extra == 0.0 and effective_offload in ("auto", "off") and backend_low in ELASTIC_BACKENDS and vram_gb > 0.0):
         el = elastic_plan(bodies_gb=info["bodies_gb"], dense_gb=dense_total, vram_gb=vram_gb, ctx=ctx, vision_in_vram=vision_in_vram, dspark=dspark,
-                          fp8_kv=bool(fp8_kv), backend=backend_low, floor_gb=elastic_min_exp_gb())
+                          fp8_kv=bool(fp8_kv), backend=backend_low, floor_gb=elastic_min_exp_gb(), kv_type=named)
         if el is not None:
             spill_exp = max(0.0, info["bodies_gb"] - el["stay_gb"])
             return {
@@ -481,7 +522,8 @@ def compute(build: str, vram_gib: float, ram_gib: float, ctx: int | None = None,
     # (measured: SQ-15 on an A4000 16 GB, RESULTS-0221-INKCUDA.md); an unnamed backend keeps the older rule (<= 13 GiB or asked)
     auto_offload_full = can_offload_kv and (effective_offload == "on" or v_gib <= 13.0 or backend_low == "cuda")
     full_need_offload = dense_total + info["bodies_gb"] + non_expert_gb(
-        ctx, parallel, vision=vision_in_vram, dspark=dspark, fp8_kv=fp8_kv, hybrid=False, host_offload_global_kv=True, backend=backend_low
+        ctx, parallel, vision=vision_in_vram, dspark=dspark, fp8_kv=fp8_kv, hybrid=False, host_offload_global_kv=True, backend=backend_low,
+        kv_type=named
     )
     if vram_gb > 0.0 and auto_offload_full and full_need_offload <= vram_gb:
         return {
@@ -498,7 +540,8 @@ def compute(build: str, vram_gib: float, ram_gib: float, ctx: int | None = None,
     use_host_kv = can_offload_kv and (effective_offload == "on" or v_gib <= 13.0 or glob_kv > 1.5)
     host_kv_used = glob_kv if use_host_kv else 0.0
     gpu_room = max(0.0, vram_gb - dense_total - non_expert_gb(
-        ctx, parallel, vision=vision_in_vram, dspark=dspark, fp8_kv=fp8_kv, hybrid=True, host_offload_global_kv=use_host_kv, backend=backend_low
+        ctx, parallel, vision=vision_in_vram, dspark=dspark, fp8_kv=fp8_kv, hybrid=True, host_offload_global_kv=use_host_kv, backend=backend_low,
+        kv_type=named
     ))
     ram_room = max(0.0, ram_avail_for_model - host_kv_used)
     in_vram = min(info["bodies_gb"], gpu_room)
@@ -511,7 +554,8 @@ def compute(build: str, vram_gib: float, ram_gib: float, ctx: int | None = None,
         # What the slots add to what one slot already needs (the start-up of ONE slot on a tiny card is measured: SQ-10 starts on 4 GiB with every
         # expert in RAM, the engine shrinks its workspaces): the per-slot SWA rings / ShortConv state / drafter K/V / workspaces of N slots,
         # and the global K/V when it is not moved to the host. That must fit the card beside the dense weights and the one-slot base.
-        one = dict(vision=vision_in_vram, dspark=dspark, fp8_kv=fp8_kv, hybrid=True, host_offload_global_kv=True, backend=backend_low)
+        one = dict(vision=vision_in_vram, dspark=dspark, fp8_kv=fp8_kv, hybrid=True, host_offload_global_kv=True, backend=backend_low,
+                   kv_type=named)
         base = non_expert_gb(ctx, 1, **one)
         slot_extra = max(0.0, non_expert_gb(ctx, parallel, **one) - base)
         kv_in_card = 0.0
@@ -532,12 +576,17 @@ def compute(build: str, vram_gib: float, ram_gib: float, ctx: int | None = None,
 
 
 def compute_unified(build: str, pool_gib: float, ctx: int | None = None, vision: bool = False,
-                    parallel: int = 1, dspark: bool = True, backend: str | None = None, fp8_kv: bool | None = None) -> dict:
+                    parallel: int = 1, dspark: bool = True, backend: str | None = None, fp8_kv: bool | None = None,
+                    kv_type=None) -> dict:
     """Placement on a unified-memory / coherent-UMA host (Apple Silicon, Strix Halo, Strix Point 890M, Radeon 780M, DGX Spark)."""
     info = BUILDS[build]
     extra_dspark = DSPARK_GGUF_GB if (dspark and info.get("format") == "gguf") else 0.0
     need_total = info["dense_gb"] + bodies_gb_for(build, backend) + extra_dspark
-    if fp8_kv is None:      # None: the planner's rule (auto_fp8_kv); True / False: the caller's choice (--kv fp8 / --kv fp16)
+    named = None if _full_ctx_slots(backend) else kv_format(kv_type)     # a format --kv-type named; none on a backend that stores FP16 whatever is asked
+    kv_bits = KV_FORMAT_BITS.get(named)
+    if kv_bits is not None:
+        fp8_kv = kv_bits < 16
+    elif fp8_kv is None:    # None: the planner's rule (auto_fp8_kv); True / False: the caller's choice (--kv fp8 / --kv fp16)
         fp8_kv = auto_fp8_kv(None, ctx, parallel, backend=backend)
     elif _full_ctx_slots(backend):
         fp8_kv = False
@@ -546,7 +595,7 @@ def compute_unified(build: str, pool_gib: float, ctx: int | None = None, vision:
         float(pool_gib or 0.0) * GIB_TO_GB
         - UMA_RESERVE_GB
         - dspark_gb(ctx, enabled=dspark, parallel=parallel, backend=backend)
-        - kv_cache_gb(ctx, parallel, fp8_kv=fp8_kv, backend=backend)
+        - kv_cache_gb(ctx, parallel, fp8_kv=fp8_kv, backend=backend, kv_type=named)
         - (VISION_GB if vision else 0.0),
     )
     held = min(need_total, room)
@@ -556,7 +605,7 @@ def compute_unified(build: str, pool_gib: float, ctx: int | None = None, vision:
         "ram_gb": 0.0,
         "ssd_gb": round(on_ssd, 2),
         "host_kv_gb": 0.0,
-        "kv_dtype": "fp8" if fp8_kv else "fp16",
+        "kv_dtype": named or ("fp8" if fp8_kv else "fp16"),
         "kv_offload": "off",
         "full_vram": on_ssd <= 0.05,
     }
@@ -566,12 +615,15 @@ def place(build: str, vram_gib: float | None, ram_gib: float, unified: bool = Fa
           vision: bool = False, parallel: int = 1, dspark: bool = True, *,
           extra_vram_gib: float = 0.0, backend: str | None = None,
           desktop: bool = False, ram_free_gib: float | None = None, fp8_kv: bool | None = None, sm: int | None = None,
-          elastic_experts: bool = False) -> dict:
+          elastic_experts: bool = False, kv_type=None) -> dict:
+    """`kv_type`: a K/V format that was named (a word of --kv-type, KV_WORD_FORMAT).  The K/V is then counted with the
+    bytes of that format (KV_FORMAT_ROWS) in place of `fp8_kv`, and "kv_dtype" says the format.  None, auto: `fp8_kv`
+    and the planner's rule, as before."""
     if unified:
-        return compute_unified(build, ram_gib, ctx, vision, parallel, dspark, backend=backend, fp8_kv=fp8_kv)
+        return compute_unified(build, ram_gib, ctx, vision, parallel, dspark, backend=backend, fp8_kv=fp8_kv, kv_type=kv_type)
     return compute(build, vram_gib or 0.0, ram_gib, ctx, vision, parallel, dspark,
                    extra_vram_gib=extra_vram_gib, backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, fp8_kv=fp8_kv, sm=sm,
-                   elastic_experts=elastic_experts)
+                   elastic_experts=elastic_experts, kv_type=kv_type)
 
 
 def mode(placed: dict | float) -> str:
@@ -593,16 +645,17 @@ def mode(placed: dict | float) -> str:
 
 def fits(build: str, vram_gib: float | None, ram_gib: float, unified: bool = False, ctx: int | None = None,
          vision: bool = False, parallel: int = 1, *, extra_vram_gib: float = 0.0, backend: str | None = None,
-         desktop: bool = False, ram_free_gib: float | None = None, sm: int | None = None, elastic_experts: bool = False) -> bool:
+         desktop: bool = False, ram_free_gib: float | None = None, sm: int | None = None, elastic_experts: bool = False,
+         kv_type=None) -> bool:
     return place(build, vram_gib, ram_gib, unified, ctx, vision, parallel, extra_vram_gib=extra_vram_gib, backend=backend,
-                 desktop=desktop, ram_free_gib=ram_free_gib, sm=sm, elastic_experts=elastic_experts)["ssd_gb"] <= 0.05
+                 desktop=desktop, ram_free_gib=ram_free_gib, sm=sm, elastic_experts=elastic_experts, kv_type=kv_type)["ssd_gb"] <= 0.05
 
 
 def recommend(vram_gib: float | None, ram_gib: float, unified: bool = False, ctx: int | None = None,
               vision: bool = False, *, preference: str = "quality", igpu: bool = False, arch: str | None = None,
               parallel: int = 1, extra_vram_gib: float = 0.0, backend: str | None = None,
               desktop: bool = False, ram_free_gib: float | None = None, sm: int | None = None, fp8_kv: bool | None = None,
-              elastic_experts: bool = False) -> dict:
+              elastic_experts: bool = False, kv_type=None) -> dict:
     """Automatic hardware auto-selection for Inkling-2-Mini (docs/10-GUI-TUI.md + Track 1E):
       - Radeon 780M (gfx1103) / Strix Point (gfx1150) iGPUs -> SQ-10 (coherent UMA/GTT, zero BIOS carve-out OOM)
       - >= 24 GiB discrete GPU (or combined multi-GPU VRAM) OR >= 32 GiB UMA -> SQ-20
@@ -645,13 +698,14 @@ def recommend(vram_gib: float | None, ram_gib: float, unified: bool = False, ctx
             best = "SQ-10"
             for cand in STRATA_ORDER:
                 pc = place(cand, vram_gib, ram_gib, False, ctx, vision, parallel, extra_vram_gib=extra_vram_gib, backend=backend,
-                           desktop=desktop, ram_free_gib=ram_free_gib, sm=sm, fp8_kv=fp8_kv, elastic_experts=elastic_experts)
+                           desktop=desktop, ram_free_gib=ram_free_gib, sm=sm, fp8_kv=fp8_kv, elastic_experts=elastic_experts,
+                           kv_type=kv_type)
                 if pc.get("full_vram") and pc["ssd_gb"] <= 0.05:
                     best = cand
                     break
     placed = place(best, vram_gib, ram_gib, use_unified, ctx, vision, parallel,
                    extra_vram_gib=extra_vram_gib, backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, sm=sm, fp8_kv=fp8_kv,
-                   elastic_experts=elastic_experts)
+                   elastic_experts=elastic_experts, kv_type=kv_type)
     return {
         "build": best,
         "placement": placed,
@@ -663,11 +717,11 @@ def recommend(vram_gib: float | None, ram_gib: float, unified: bool = False, ctx
 
 def rows(vram_gib: float | None, ram_gib: float, unified: bool = False, ctx: int | None = None,
          vision: bool = False, parallel: int = 1, *, desktop: bool = False, ram_free_gib: float | None = None,
-         backend: str | None = None, sm: int | None = None, elastic_experts: bool = False) -> list[dict]:
+         backend: str | None = None, sm: int | None = None, elastic_experts: bool = False, kv_type=None) -> list[dict]:
     out = []
     for b in ORDER:
         placed = place(b, vram_gib, ram_gib, unified, ctx, vision, parallel, desktop=desktop, ram_free_gib=ram_free_gib, backend=backend, sm=sm,
-                       elastic_experts=elastic_experts)
+                       elastic_experts=elastic_experts, kv_type=kv_type)
         dl = BUILDS[b]["file_gb"] + DFLASH2_GB
         out.append({
             "build": b,
@@ -683,7 +737,7 @@ def rows(vram_gib: float | None, ram_gib: float, unified: bool = False, ctx: int
 
 def max_context(build: str, vram_gib: float | None, ram_gib: float, unified: bool = False, *, vision: bool = False,
                 parallel: int = 1, dspark: bool = True, backend: str | None = None, desktop: bool = False,
-                ram_free_gib: float | None = None, sm: int | None = None, elastic_experts: bool = False) -> int:
+                ram_free_gib: float | None = None, sm: int | None = None, elastic_experts: bool = False, kv_type=None) -> int:
     """The largest context (tokens) at which the build still starts with no expert on SSD, the experts that do not fit the card going to RAM
     (never refused, never a smaller build): 0 when even the smallest context needs the SSD.  The K/V of a longer context goes to RAM
     first (Host KV Offload), then the experts' share of the card shrinks (an engine with elastic experts: the K/V takes the experts' share of the card
@@ -691,7 +745,7 @@ def max_context(build: str, vram_gib: float | None, ram_gib: float, unified: boo
     best = 0
     for c in sorted({*CONTEXTS, 393216, 524288, MAX_CONTEXT}):
         placed = place(build, vram_gib, ram_gib, unified, c, vision, parallel, dspark, backend=backend, desktop=desktop,
-                       ram_free_gib=ram_free_gib, sm=sm, elastic_experts=elastic_experts)
+                       ram_free_gib=ram_free_gib, sm=sm, elastic_experts=elastic_experts, kv_type=kv_type)
         if placed["ssd_gb"] > 0.05 or not placed.get("kv_fits", True):
             break
         best = c
@@ -720,7 +774,7 @@ def _context_loads(build: str, ctx: int, vram_gib: float | None, ram_gib: float,
 
 def default_context(build: str, vram_gib: float | None, ram_gib: float, unified: bool = False, *, vision: bool = False, dspark: bool = True,
                     backend: str | None = None, desktop: bool = False, ram_free_gib: float | None = None, extra_vram_gib: float = 0.0,
-                    sm: int | None = None, elastic_experts: bool = False) -> dict:
+                    sm: int | None = None, elastic_experts: bool = False, kv_type=None) -> dict:
     """The context a start with NO context named gets (owner, 2026-12-02: "128K always as a default they can change within the app or tui"): 128K (DEFAULT_CONTEXT) on every machine, 8 GB cards
     included (the K/V goes to host RAM where it does not fit the card). No smaller default per kind of machine. It steps down only when the load would truly fail at 128K (the K/V of one slot
     has nowhere to go: not enough host RAM), to the largest size of the bucket list that loads, with one plain line saying so. When 128K loads but part of the model streams from the SSD
@@ -728,7 +782,8 @@ def default_context(build: str, vram_gib: float | None, ram_gib: float, unified:
     (context_check).
     Returns {"context": tokens, "default": DEFAULT_CONTEXT, "stepped": bool, "slow": bool, "note": str | None}."""
     top = DEFAULT_CONTEXT
-    kw = dict(extra_vram_gib=extra_vram_gib, backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, sm=sm, elastic_experts=elastic_experts)
+    kw = dict(extra_vram_gib=extra_vram_gib, backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, sm=sm, elastic_experts=elastic_experts,
+              kv_type=kv_type)
     keep ={"context": top, "default": top, "stepped": False, "slow": False, "note": None}
     if build not in BUILDS:
         return keep
@@ -747,12 +802,13 @@ def default_context(build: str, vram_gib: float | None, ram_gib: float, unified:
 
 def context_check(build: str, ctx: int, vram_gib: float | None, ram_gib: float, unified: bool = False, *, vision: bool = False, dspark: bool = True,
                   backend: str | None = None, desktop: bool = False, ram_free_gib: float | None = None, extra_vram_gib: float = 0.0,
-                  sm: int | None = None, elastic_experts: bool = False) -> dict:
+                  sm: int | None = None, elastic_experts: bool = False, kv_type=None) -> dict:
     """A context the PERSON named (--context, or saved in a preset): never changed silently, and never refused when it loads (nothing that ran in 0.2.24 may be refused in 0.2.25). Three outcomes:
     it fits (`message` None); it loads but part of the model streams from the SSD, which is slow (`message` says so with the number that would fit, `refuse` False: the caller shows it and goes on);
     or it cannot load at all, the K/V of one slot has nowhere to go (`refuse` True, `message` with the number that would fit: the caller stops).
     Returns {"fits": bool, "fits_at": tokens | None, "refuse": bool, "message": str | None}."""
-    kw = dict(extra_vram_gib=extra_vram_gib, backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, sm=sm, elastic_experts=elastic_experts)
+    kw = dict(extra_vram_gib=extra_vram_gib, backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, sm=sm, elastic_experts=elastic_experts,
+              kv_type=kv_type)
     ctx = int(ctx)
     if build not in BUILDS or _context_fits(build, ctx, vram_gib, ram_gib, unified, vision, dspark, kw):
         return {"fits": True, "fits_at": ctx, "refuse": False, "message": None}
@@ -827,12 +883,14 @@ def multi_gpu_flags(gpus: list[dict], *, windows: bool = False) -> list[str]:
 
 def parallel_fits(build: str, vram_gib: float | None, ram_gib: float, unified: bool = False, ctx: int | None = None, parallel: int = 1,
                   *, vision: bool = False, dspark: bool = True, backend: str | None = None, desktop: bool = False,
-                  ram_free_gib: float | None = None, extra_vram_gib: float = 0.0, sm: int | None = None) -> bool:
+                  ram_free_gib: float | None = None, extra_vram_gib: float = 0.0, sm: int | None = None, kv_type=None) -> bool:
     """True when `parallel` request slots at `ctx` tokens can start: their K/V and per-slot buffers fit the card (or the pool) beside the
     dense weights (the experts that do not fit go to RAM or the SSD, which is the plan's business, not the slots')."""
-    kw = dict(backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, extra_vram_gib=extra_vram_gib, sm=sm)
+    kw = dict(backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, extra_vram_gib=extra_vram_gib, sm=sm, kv_type=kv_type)
     if bool(place(build, vram_gib, ram_gib, unified, ctx, vision, parallel, dspark, **kw).get("kv_fits", True)):
         return True
+    if kv_format(kv_type) is not None:
+        return False             # a format that was named is the one the engine stores: it does not pick another
     # the engines that have an FP8 K/V (CUDA, HIP) pick it when FP16 does not fit; SYCL has none
     return not _full_ctx_slots(backend) and bool(
         place(build, vram_gib, ram_gib, unified, ctx, vision, parallel, dspark, fp8_kv=True, **kw).get("kv_fits", True))
@@ -840,13 +898,15 @@ def parallel_fits(build: str, vram_gib: float | None, ram_gib: float, unified: b
 
 def max_parallel(build: str, vram_gib: float | None, ram_gib: float, unified: bool = False, ctx: int | None = None, *,
                  requested: int | None = None, vision: bool = False, dspark: bool = True, backend: str | None = None,
-                 desktop: bool = False, ram_free_gib: float | None = None, extra_vram_gib: float = 0.0, sm: int | None = None) -> dict:
+                 desktop: bool = False, ram_free_gib: float | None = None, extra_vram_gib: float = 0.0, sm: int | None = None,
+                 kv_type=None) -> dict:
     """The largest number of request slots (1..MAX_PARALLEL) that fit at `ctx` tokens, and a plain answer for the `requested` count.
 
     {"max_parallel": N (0: not even one slot fits at this context), "requested": R, "fits": R <= N, "context": ctx,
      "max_context_at_requested": the largest context at which R slots fit (0: none), "message": one sentence for the user}"""
     n_ctx = DEFAULT_CONTEXT if ctx is None else int(ctx)
-    kw = dict(vision=vision, dspark=dspark, backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, extra_vram_gib=extra_vram_gib, sm=sm)
+    kw = dict(vision=vision, dspark=dspark, backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, extra_vram_gib=extra_vram_gib, sm=sm,
+              kv_type=kv_type)
     best = 0
     for n in range(1, MAX_PARALLEL + 1):
         if parallel_fits(build, vram_gib, ram_gib, unified, n_ctx, n, **kw):
@@ -874,12 +934,13 @@ def max_parallel(build: str, vram_gib: float | None, ram_gib: float, unified: bo
 
 def resident_parallel(build: str, vram_gib: float | None, ram_gib: float, ctx: int | None = None, *, cap: int = MAX_PARALLEL, vision: bool = False,
                       dspark: bool = True, backend: str | None = None, desktop: bool = False, ram_free_gib: float | None = None,
-                      sm: int | None = None, extra_vram_gib: float = 0.0, fp8_kv: bool | None = None) -> int:
+                      sm: int | None = None, extra_vram_gib: float = 0.0, fp8_kv: bool | None = None, kv_type=None) -> int:
     """The largest number of request slots (1..cap) whose K/V stays on the card next to what one slot holds there: the plan keeps the K/V in the card
     (kv_offload off) and gives the experts the same share of the card as for one slot. More slots than that spill their K/V to host RAM: the engine keeps
     a window of every slot's positions on the card and reads the rest over PCIe (Olares, RTX 5090 Laptop 24 GB, UD-Q4_K_XL, 32K, 3 slots: 11,008 of
     21,760 + 11,008 positions on the host, decode 86 tok/s after a short prompt, 82 after 4K, 44 after 30K).  Never below 1."""
-    kw = dict(vision=vision, dspark=dspark, backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, sm=sm, extra_vram_gib=extra_vram_gib, fp8_kv=fp8_kv)
+    kw = dict(vision=vision, dspark=dspark, backend=backend, desktop=desktop, ram_free_gib=ram_free_gib, sm=sm, extra_vram_gib=extra_vram_gib, fp8_kv=fp8_kv,
+              kv_type=kv_type)
     base = place(build, vram_gib, ram_gib, False, ctx, vision, 1, dspark, **{k: v for k, v in kw.items() if k not in ("vision", "dspark")})
     best = 1
     for n in range(2, max(1, int(cap)) + 1):
@@ -892,11 +953,12 @@ def resident_parallel(build: str, vram_gib: float | None, ram_gib: float, ctx: i
 
 
 def launch_parallel(build: str, vram_gib: float | None, ram_gib: float, ctx: int | None, table: int, *, backend: str | None = "cuda",
-                    sm: int | None = None, desktop: bool = True, dspark: bool = True, fp8_kv: bool | None = None) -> int:
+                    sm: int | None = None, desktop: bool = True, dspark: bool = True, fp8_kv: bool | None = None, kv_type=None) -> int:
     """"Fit to your card" for Inkling-2-Mini (what `strata launch` uses when --parallel is not given): the VRAM table's number, but no more than the slots
     whose K/V stays on the card (resident_parallel); an explicit --parallel is never touched by this.  The card is planned with the desktop reserve (the
     free memory is not known here), so a headless card gets a safe, not the largest, number."""
     if build not in BUILDS:
         return table
-    return max(1, min(int(table), resident_parallel(build, vram_gib, ram_gib, ctx, cap=int(table), backend=backend, desktop=desktop, sm=sm, dspark=dspark, fp8_kv=fp8_kv)))
+    return max(1, min(int(table), resident_parallel(build, vram_gib, ram_gib, ctx, cap=int(table), backend=backend, desktop=desktop, sm=sm, dspark=dspark, fp8_kv=fp8_kv,
+                                                   kv_type=kv_type)))
 

@@ -55,6 +55,135 @@ INKLING_KV_MODES_CUDA = ("fp16", "fp8", "k8v8", "k8v4")
 INKLING_KV_MODES_SAFE = ("fp16", "fp8")        # #6681: HIP/Metal/SYCL support fp16 and fp8 only (k8v4/k8v8 OOM on HIP)
 
 
+#: --kv-type at launch (terminal/modular_flags.py): the family's own K/V word the plans of this launch count a format
+#: with, the first of these its --kv takes: the same bits, else the next larger. The server stores the format itself.
+KV_PLAN_WORDS = {"fp16": ("fp16", "bf16"), "bf16": ("bf16", "fp16"), "fp8": ("fp8", "int8", "q8_0", "k8v8"),
+                 "q8": ("int8", "q8_0", "k8v8", "fp8"), "q4": ("q4_0", "q4_1", "k8v4", "int8", "q8_0", "k8v8", "fp8")}
+#: Bits a value takes in a family's own word (k8v4: 8-bit keys, 4-bit values).
+KV_WORD_BITS = {"fp16": 16, "bf16": 16, "fp8": 8, "int8": 8, "q8_0": 8, "k8v8": 8, "k8v4": 6, "q4_0": 4, "q4_1": 4}
+
+
+def kv_type_word(text: Any) -> str | None:
+    """The contract's word of a KV format (auto, fp16, bf16, fp8, q8, q4), whatever the case and the spelling; None when it is not one."""
+    try:
+        import modular_flags
+    except ImportError:                                      # a thin bundle ships without it: --kv-type is then not offered
+        return None
+    return modular_flags.kv_type(text)
+
+
+def kv_type_words() -> tuple[str, ...]:
+    """Every word --kv-type reads: the six formats, then their other spellings."""
+    try:
+        import modular_flags
+    except ImportError:
+        return ()
+    return (*modular_flags.KV_TYPES, *modular_flags.KV_ALIASES)
+
+
+def family_kv_words(family: str | None, backend: str | None = None) -> tuple[str, ...]:
+    """The K/V words a model family's own --kv takes at launch. A family that has no K/V choice takes none."""
+    from strata_control import dsv41_family, glimmer_family, hy4_family, inkling_family, ling32_family, nemochonk_family
+    fam = str(family or "")
+    if fam == nemochonk_family.FAMILY:
+        return tuple(nemochonk_family.KV_FORMATS)
+    if fam == glimmer_family.FAMILY:
+        return tuple(glimmer_family.KV_FORMATS)
+    if fam == inkling_family.FAMILY:
+        return inkling_kv_modes(backend)
+    if fam == hy4_family.FAMILY:
+        return ("int8", "fp16")                              # hy4_flash.KV_FORMATS
+    if fam in (ling32_family.FAMILY, dsv41_family.FAMILY):
+        return ()
+    return ("int8", "q4_0", "k8v4", "fp16", "fp8")           # the Qwen families (qwen4_family.KV_CHOICES)
+
+
+def kv_plan_word(family: str | None, kv_type: str | None, backend: str | None = None) -> str | None:
+    """The family's own K/V word the plans count a --kv-type format with (KV_PLAN_WORDS); None when the family has no word for it."""
+    words = family_kv_words(family, backend)
+    return next((word for word in KV_PLAN_WORDS.get(str(kv_type or ""), ()) if word in words), None)
+
+
+def ask_kv(s: "LaunchSettings", word: str | None = None, kv_type: str | None = None) -> None:
+    """`launch --kv WORD` and `launch --kv-type FORMAT`. --kv with a family's own word is the family's path of before:
+    setup gets the word, and the run config says "kv_type": "auto", so the choice of this launch stands against a
+    TUNDRA_KV_TYPE of the environment. --kv-type, and --kv with a word only the contract has (q8, q4), is the
+    contract's: the run config gets "kv_type": FORMAT and the server stores it, or refuses it with exit code 2.
+    The family is not always known here: settle_kv finishes the choice once it is (Mistral 5 Nano)."""
+    if word and kv_type:
+        raise ValueError("--kv and --kv-type name the same setting: use one of them.")
+    if kv_type:
+        s.kv, s.kv_type = None, kv_type                      # settle_kv gives the plans the family's word of a format
+    elif word in KV_MODES:
+        s.kv, s.kv_type = word, "auto"
+    elif word:
+        s.kv, s.kv_type = None, kv_type_word(word)
+
+
+def settle_kv(s: "LaunchSettings", backend: str | None = None) -> "Notice | None":
+    """Once the family is known: the family's own word for the plans of a --kv-type format. One line when the plans
+    cannot count that format's own bits.
+
+    Mistral 5 Nano: a format `--kv WORD` named goes the contract's way too, so the server names it to the engine at
+    every start (or refuses it with exit code 2). Left to the engine's own arguments it was lost: with no --kv the
+    engine stores q8_0 above 32768 tokens, so `--kv bf16` cannot be "the default, nothing to write", and a word of
+    another family (fp8) was not written at all. A word that names no format of Nano is an error of this launch."""
+    from strata_control import inkling_family, nemochonk_family
+    nano = str(s.family or "") == nemochonk_family.FAMILY
+    if nano and s.kv and s.kv != "auto" and s.kv_type == "auto" and kv_type_words():      # `--kv WORD` was typed (ask_kv)
+        named = kv_type_word(s.kv)
+        if named in (None, "auto"):                          # k8v4, k8v8, q5_0, nvfp4: words of other families
+            return Notice("error", f"--kv {s.kv}: NemoChonk-Nano-95B-A7B does not store its KV cache as {s.kv}.",
+                          "Its formats: --kv bf16, q8_0 or q4_0, or --kv-type auto, fp16, bf16, fp8, q8 or q4.")
+        s.kv_type = named
+    if not s.kv_type or s.kv_type == "auto":
+        return None
+    s.kv = kv_plan_word(s.family, s.kv_type, backend)
+    if str(s.family or "") == inkling_family.FAMILY or nano:
+        return None                                          # these plans are given the format itself and count its own row (inkling_fit, nemochonk_fit kv_type)
+    from strata_control import glimmer_family, hy4_family
+    bits = {"fp16": 16, "bf16": 16, "fp8": 8, "q8": 8, "q4": 4}.get(s.kv_type)
+    if s.kv is None or str(s.family or "") == glimmer_family.FAMILY:      # Glimmer's plan gives the engine a word and counts no K/V bytes (glimmer_fit)
+        return Notice("warn", f"--kv-type {s.kv_type}: the memory plan of this launch does not count the KV format of this model family; its engine sizes the cache.")
+    wider = str(s.family or "") == hy4_family.FAMILY and bits != 16      # Hy4.1's plan has one 8-bit row, the wider one of its older q8_0: fp8 and q8 take less
+    if KV_WORD_BITS.get(s.kv) != bits or wider:
+        return Notice("warn", f"--kv-type {s.kv_type}: the memory plan of this launch counts it as {s.kv}, the nearest format this model family's plan has.")
+    return None
+
+
+def kv_env_note(s: "LaunchSettings", environ=None) -> "Notice | None":
+    """A launch that names no format, started with TUNDRA_KV_TYPE set: the server stores that format (unless the model's
+    run config names one), and the memory plan of the launch did not count it. One line says so."""
+    if s.kv_type:
+        return None
+    try:
+        import modular_flags
+        found = modular_flags.kv_variable(os.environ if environ is None else environ)
+    except (ImportError, AttributeError):
+        return None
+    word = modular_flags.kv_type(found[1]) if found else None
+    if found and word is None:                               # the server reads the variable and stops on a word that is no format
+        return Notice("warn", f"{found[0]}={found[1]} is not a KV format ({modular_flags.kv_expected()}): the server stops at its start with exit code 2, "
+                              "unless the model's run config names a format.",
+                      f"Unset {found[0]}, or name the format with --kv-type.")
+    if not word or word == "auto":
+        return None
+    return Notice("warn", f"{found[0]}={word} is set: the server stores the KV cache as {word}, and the memory plan of this launch did not count it.",
+                  f"To plan with it, add --kv-type {word}.")
+
+
+def kv_format(s: "LaunchSettings") -> str | None:
+    """The format --kv-type named at this launch (fp16, bf16, fp8, q8 or q4), for a plan that counts its bits; None for
+    auto, for a choice made with the family's own --kv word, and when nothing was named."""
+    return s.kv_type if s.kv_type and s.kv_type != "auto" else None
+
+
+def kv_run_config(s: "LaunchSettings") -> str | None:
+    """The "kv_type" a launch writes into its run config: the format --kv-type named; auto when the person chose with
+    --kv or --kv-type auto; None, nothing written, when the launch says nothing about the format."""
+    return s.kv_type or None
+
+
 def inkling_kv_modes(backend: str | None = None) -> tuple[str, ...]:
     """KV cache formats supported by strata-inkling for `backend` (fp16/fp8 on HIP/Metal/SYCL; fp16/fp8/k8v8/k8v4 on CUDA)."""
     return INKLING_KV_MODES_SAFE if str(backend or "").strip().lower() in ("hip", "metal", "sycl") else INKLING_KV_MODES_CUDA
@@ -181,6 +310,7 @@ class LaunchSettings:
     gpu_roles: dict[str, str] | None = None    # {"1": "main", "0": "helper", "2": "off"}: a role for every card; None = the recommendation
     context: int | None = None
     kv: str | None = None                      # None = int8 above 8K, as setup
+    kv_type: str | None = None                 # --kv-type: the format every family names the same way (auto, fp16, bf16, fp8, q8, q4); auto: `kv` above was chosen; None = not asked
     vision: str | None = None                  # None = the default (on when the model can read pictures and the engine has the reader), off | on | gpu | cpu
     parallel: int | None = None                # None = fit to the card
     drafting: str | None = None                # None = Auto (recommended): the table in strata_control/drafting.py; mtp | dflash2 | off choose one. Saved in the launch config
@@ -609,7 +739,8 @@ def check_nemochonk(s: LaunchSettings, *, vram_gb: float | None, ram_gb: float |
         plan_backend = {"amd": "hip", "intel": "sycl"}.get(str(vendor or "").lower(), "cuda")          # the drafting default is per backend and card (nemochonk_family.default_dmtp5); a Mac keeps its own rule below
         p = nemochonk_fit.plan(build, gcards, float(ram_gb or 0.0), ctx=int(s.context or nemochonk_family.DEFAULT_CONTEXT), unified=is_unified, mac=mac,
                                vision=s.vision not in ("off", "no"), vision_device_choice=s.vision if s.vision in ("cpu", "gpu") else None,
-                               dmtp5=nemochonk_mtp_choice(s), kv=s.kv or nemochonk_family.DEFAULT_KV, tier=s.tier or "auto", backend=plan_backend)
+                               dmtp5=nemochonk_mtp_choice(s), kv=s.kv or nemochonk_family.DEFAULT_KV, tier=s.tier or "auto", backend=plan_backend,
+                               kv_type=kv_format(s))          # a format that was named: counted with the row the engine stores it in (nemochonk_fit KV_TYPE_LAYER_BYTES), not with the nearest --kv word
     except Exception:                                         # noqa: BLE001 - a plan that cannot be worked out stays silent rather than wrong
         return out
     backend = {"amd": "hip", "intel": "sycl", "apple": "metal"}.get(str(vendor or "").lower(), "cuda")
@@ -985,8 +1116,12 @@ def flags_text(s: LaunchSettings, *, preset: str | None = None) -> str:
             parts.append("--resident-experts")
         if s.context:
             parts.append(f"--context {context_label(s.context).lower()}")
-        if s.kv:
+        if s.kv_type and s.kv_type != "auto":
+            parts.append(f"--kv-type {s.kv_type}")
+        elif s.kv:
             parts.append(f"--kv {s.kv}")
+        elif s.kv_type:                                      # `--kv-type auto` was typed: it stands against TUNDRA_KV_TYPE
+            parts.append("--kv-type auto")
         if s.vision:
             parts.append(f"--vision {s.vision}")
         if s.parallel:

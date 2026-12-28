@@ -47,7 +47,7 @@ SLOT_MIB = 1.243
 MARGIN_MIB = 64                         # the estimate's error (the measurements agree to +-25 MiB)
 HEAD_MIB = 110
 SESSION_FIXED_MIB = 121
-KV_BYTES = {"fp16": 2112, "int8": 1056, "q4_0": 576, "k8v4": 816}   # per token per attention layer (13) = setup.UD_FIT_KV_BYTES
+KV_BYTES = {"fp16": 2112, "bf16": 2112, "int8": 1056, "q8": 1056, "fp8": 1056, "q4_0": 576, "q4": 576, "k8v4": 816}   # per token per attention layer (13) = setup.UD_FIT_KV_BYTES; bf16 is 16 bits as fp16, fp8 one byte as int8; q8 and q4 are the engine's other words for int8 and q4_0
 KV_MEASURED_FACTOR = 1.054              # the engine's session is 5.4% over the bare cache (scales)
 PROMPT_BASE_MIB = 170
 PROMPT_PER_TOKEN_MIB = 0.66
@@ -296,6 +296,19 @@ def kqp_parallel_requested(env: dict | None = None) -> bool:
     return str(have.get("STRATA_KQP_PARALLEL", "") or "").strip() not in ("", "0")
 
 
+def kv_of(args) -> str | None:
+    """The K/V word the engine's arguments name, in lower case: `--kv WORD` or `--kv=WORD`, the last one on the line, as the
+    program reads it.  None when the arguments name none."""
+    word = None
+    for at, arg in enumerate(args):
+        text = str(arg)
+        if text == "--kv" and at + 1 < len(args):
+            word = str(args[at + 1])
+        elif text.startswith("--kv="):
+            word = text[len("--kv="):]
+    return word.strip().lower() if word else None
+
+
 def batch_mtp_fit(cfg: dict, args: list, vram_mib: float | None, backend: str | None) -> tuple[int | None, str]:
     """Per-chat MTP (--batch-mtp / STRATA_BATCH_MTP=1) with "parallel" 2 or more on one card: how many chats fit WITH a per-slot MTP drafter
     (None: all of them, or nothing to say) and the line about it.  Owner, 2026-12-16: never fewer requests - when per-chat MTP does not fit, the
@@ -323,7 +336,7 @@ def batch_mtp_fit(cfg: dict, args: list, vram_mib: float | None, backend: str | 
     kv_resident = int(res_s) if res_s and str(res_s).isdigit() else 0
     reserve_s = flag("--vram-reserve-mib")
     reserve = int(reserve_s) if reserve_s and str(reserve_s).isdigit() else 700
-    kv = flag("--kv") or "int8"
+    kv = kv_of(args) or "int8"
     pf = flag("--prefill") or "auto"
     model = str(cfg.get("model_name") or flag("--native") or "")
     low = model.lower().replace("_", "-")
@@ -389,7 +402,7 @@ def fit_start(cfg: dict, args: list, vram_mib: float | None, backend: str | None
         b = flag("--batch") or flag("--slots") or "0"
         n = int(b) if str(b).isdigit() and int(b) >= 2 else 0
     pf = flag("--prefill") or "auto"
-    fr = plan(model, float(vram_mib) / 1024.0, ctx, flag("--kv") or "int8", reserve, pf, vendor, title=str(cfg.get("model_name") or "This model"),
+    fr = plan(model, float(vram_mib) / 1024.0, ctx, kv_of(args) or "int8", reserve, pf, vendor, title=str(cfg.get("model_name") or "This model"),
               ctx_fixed=True, reserve_fixed=(vendor in SINGLE_MEASURED_VENDORS) or ("--vram-reserve-mib" in user),
               prefill_fixed=not str(pf).startswith("auto"), slots=n, kv_resident=kv_resident, drafter=drafter_of(args),
               kv_fixed="--kv-resident" in user)

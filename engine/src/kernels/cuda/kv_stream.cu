@@ -586,44 +586,21 @@ __device__ __forceinline__ void copy_flat_body(const int32_t* __restrict__ ctl,
                                                const FlatRuns<N_RUNS>& r) {
     const int need = ctl[2];
     if (need <= 0) return;
-    bool fits_one_wave = true;
-    #pragma unroll
-    for (int a = 0; a < N_RUNS; ++a)
-        if ((r.len[a] >> 4) > BLOCK) fits_one_wave = false;
-    if (fits_one_wave) {
-        for (int k = blockIdx.x; k < need; k += gridDim.x) {
-            const long long b = miss_block[k], sl = miss_slot[k];
-            uint4 vals[N_RUNS];
-            #pragma unroll
-            for (int a = 0; a < N_RUNS; ++a) {
-                const int n16 = r.len[a] >> 4;
-                if ((int) threadIdx.x < n16)
-                    vals[a] = ld_cs_u4(reinterpret_cast<const uint4*>(r.src[a] + b * r.len[a]) + threadIdx.x);
-            }
-            #pragma unroll
-            for (int a = 0; a < N_RUNS; ++a) {
-                const int n16 = r.len[a] >> 4;
-                if ((int) threadIdx.x < n16)
-                    st_cs_u4(reinterpret_cast<uint4*>(r.dst[a] + sl * r.len[a]) + threadIdx.x, vals[a]);
-            }
-        }
-        return;
-    }
+    // Wide pages use extra planes of the grid, not a second copy loop.
+    // Keep the independent PCIe reads together before issuing any stores.
+    const int i = blockIdx.z * BLOCK + threadIdx.x;
     for (int k = blockIdx.x; k < need; k += gridDim.x) {
         const long long b = miss_block[k], sl = miss_slot[k];
+        uint4 vals[N_RUNS];
         #pragma unroll
         for (int a = 0; a < N_RUNS; ++a) {
-            const uint4* sp = reinterpret_cast<const uint4*>(r.src[a] + b * r.len[a]);
-            uint4* dp = reinterpret_cast<uint4*>(r.dst[a] + sl * r.len[a]);
-            const int n16 = r.len[a] >> 4;
-            int i = threadIdx.x;
-            for (; i + BLOCK < n16; i += 2 * BLOCK) {
-                const uint4 v0 = ld_cs_u4(sp + i);
-                const uint4 v1 = ld_cs_u4(sp + i + BLOCK);
-                st_cs_u4(dp + i, v0);
-                st_cs_u4(dp + i + BLOCK, v1);
-            }
-            for (; i < n16; i += BLOCK) st_cs_u4(dp + i, ld_cs_u4(sp + i));
+            if (i < (r.len[a] >> 4))
+                vals[a] = ld_cs_u4(reinterpret_cast<const uint4*>(r.src[a] + b * r.len[a]) + i);
+        }
+        #pragma unroll
+        for (int a = 0; a < N_RUNS; ++a) {
+            if (i < (r.len[a] >> 4))
+                st_cs_u4(reinterpret_cast<uint4*>(r.dst[a] + sl * r.len[a]) + i, vals[a]);
         }
     }
 }
@@ -656,7 +633,7 @@ void launch_copy_fast(const KvStreamMap& m, const Runs& r, unsigned grid, cudaSt
     if (max16 <= 128)
         copy_fast_kernel<N_RUNS, 128><<<grid, 128, 0, cs>>>(m.ctl, m.miss_block, m.miss_slot, fr);
     else
-        copy_fast_kernel<N_RUNS, 256><<<grid, 256, 0, cs>>>(m.ctl, m.miss_block, m.miss_slot, fr);
+        copy_fast_kernel<N_RUNS, 256><<<dim3(grid, 1, (max16 + 255) / 256), 256, 0, cs>>>(m.ctl, m.miss_block, m.miss_slot, fr);
 }
 
 template <int N_RUNS>
@@ -675,7 +652,7 @@ void launch_copy_groups_fast(const KvCopyGroups& cg, unsigned copy_x, cudaStream
             if ((cg.runs[i].len[a] >> 4) > max16) max16 = cg.runs[i].len[a] >> 4;
         }
     }
-    const dim3 grid(copy_x, (unsigned) fg.ng);
+    const dim3 grid(copy_x, (unsigned) fg.ng, std::max(1, (max16 + 255) / 256));
     if (max16 <= 128)
         copy_groups_fast_kernel<N_RUNS, 128><<<grid, 128, 0, cs>>>(fg);
     else

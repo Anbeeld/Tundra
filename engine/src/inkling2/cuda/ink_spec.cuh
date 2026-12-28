@@ -63,6 +63,7 @@ __global__ void __launch_bounds__(256) k_ink_commit_sconv_all48(
 }
 
 // Commit accepted path[0..n_acc-1] of K, V across ALL 48 visits in ONE kernel launch!
+// Legacy kernel (fmt <= 3) stays verbatim to b93c07edc; extended formats (4=BF16, 5=Q8, 6=Q4) use k_ink_commit_kv_all48_t<FMT>.
 // Grid: (48 visits, 8 kv_heads), Block: 128 threads (1 dim per thread)
 __global__ void __launch_bounds__(128) k_ink_commit_kv_all48(
     const InkKvVisitDesc* __restrict__ kv_descs,  // [48]
@@ -88,10 +89,61 @@ __global__ void __launch_bounds__(128) k_ink_commit_kv_all48(
         const size_t sbase = (((size_t)v * tree_cap + node) * kInkKVHeads + h) * kInkHeadDim + d;
         const float kv_val = stage_k[sbase];
         const float vv_val = stage_v[sbase];
-        ink_kv_store_128(kv, slot0, p_idx, h, d, kv_val, true, sk);
-        ink_kv_store_128(kv, slot0, p_idx, h, d, vv_val, false, sv);
+        ink_kv_store_128_legacy(kv, slot0, p_idx, h, d, kv_val, true, sk);
+        ink_kv_store_128_legacy(kv, slot0, p_idx, h, d, vv_val, false, sv);
         if (kv.kv_fmt != 0) __syncthreads();
     }
+}
+
+template <int FMT>
+__global__ void __launch_bounds__(128) k_ink_commit_kv_all48_t(
+    const InkKvVisitDesc* __restrict__ kv_descs,  // [48]
+    const float* __restrict__ stage_k,            // [48, tree_cap, 1024]
+    const float* __restrict__ stage_v,            // [48, tree_cap, 1024]
+    const int32_t* __restrict__ path,             // [n_acc]
+    int p0,
+    int n_acc,
+    int slot0,
+    int tree_cap) {
+    const int v = blockIdx.x;  // 0..47
+    const int h = blockIdx.y;  // 0..7
+    const int d = threadIdx.x; // 0..127
+    if (v >= kInkVisits || h >= kInkKVHeads) return;
+
+    const InkKvVisitDesc kv = kv_descs[v];
+    __shared__ float sk[4], sv[4];
+    for (int k = 0; k < n_acc; ++k) {
+        const int node = path[k];
+        const int p = p0 + k;
+        if (p < 0 || (!kv.is_swa && p >= kv.cap_pos)) continue;
+        const int p_idx = kv.is_swa ? (p % kv.cap_pos) : p;
+        const size_t sbase = (((size_t)v * tree_cap + node) * kInkKVHeads + h) * kInkHeadDim + d;
+        const float kv_val = stage_k[sbase];
+        const float vv_val = stage_v[sbase];
+        ink_kv_store_128_fmt<FMT>(kv, slot0, p_idx, h, d, kv_val, true, sk);
+        ink_kv_store_128_fmt<FMT>(kv, slot0, p_idx, h, d, vv_val, false, sv);
+        if constexpr (FMT != 4) __syncthreads();
+    }
+}
+
+template <int FMT>
+inline void ink_commit_kv_all48_launch_one(
+    dim3 g, cudaStream_t st,
+    const InkKvVisitDesc* kv_descs, const float* stage_k, const float* stage_v,
+    const int32_t* path, int p0, int n_acc, int slot0, int tree_cap) {
+    k_ink_commit_kv_all48_t<FMT><<<g, 128, 0, st>>>(
+        kv_descs, stage_k, stage_v, path, p0, n_acc, slot0, tree_cap);
+}
+
+inline void launch_ink_commit_kv_all48(
+    int kv_fmt, dim3 g, cudaStream_t st,
+    const InkKvVisitDesc* kv_descs, const float* stage_k, const float* stage_v,
+    const int32_t* path, int p0, int n_acc, int slot0, int tree_cap) {
+    INK_KV_DISPATCH_EXT_FMT(
+        kv_fmt,
+        (k_ink_commit_kv_all48<<<g, 128, 0, st>>>(kv_descs, stage_k, stage_v, path, p0, n_acc, slot0, tree_cap)),
+        ink_commit_kv_all48_launch_one,
+        g, st, kv_descs, stage_k, stage_v, path, p0, n_acc, slot0, tree_cap);
 }
 
 // Compact accepted path's taps [4, M, 2304] -> [4, n_acc, 2304] in-place (for DSpark ingest_taps!)
@@ -181,7 +233,7 @@ inline int ink_spec_step_block8(
     INK_CK(cudaMemcpyAsync(runner.d_acc_path, path, (size_t)n_acc_nodes * 4, cudaMemcpyHostToDevice, runner.st));
     k_ink_commit_sconv_all48<<<dim3(kInkVisits, 4), 256, 0, runner.st>>>(
         runner.d_sconv_pool_arr, runner.d_stage_sconv, runner.d_acc_path, n_acc_nodes, 0, runner.max_slots, runner.tree_cap);
-    k_ink_commit_kv_all48<<<dim3(kInkVisits, kInkKVHeads), 128, 0, runner.st>>>(
+    launch_ink_commit_kv_all48(runner.kv_desc[0].kv_fmt, dim3(kInkVisits, kInkKVHeads), runner.st,
         runner.d_kv_desc_arr, runner.d_stage_k, runner.d_stage_v, runner.d_acc_path, pos, n_acc_nodes, 0, runner.tree_cap);
     for (int t = 0; t < 4; ++t) {
         k_ink_compact_taps<<<n_acc_nodes, 256, 0, runner.st>>>(runner.d_taps[t], runner.d_taps_compact[t], runner.d_acc_path, n_acc_nodes);
@@ -281,7 +333,7 @@ inline int ink_spec_step_tree(
     INK_CK(cudaMemcpyAsync(runner.d_acc_path, path, (size_t)n_acc_nodes * 4, cudaMemcpyHostToDevice, runner.st));
     k_ink_commit_sconv_all48<<<dim3(kInkVisits, 4), 256, 0, runner.st>>>(
         runner.d_sconv_pool_arr, runner.d_stage_sconv, runner.d_acc_path, n_acc_nodes, 0, runner.max_slots, runner.tree_cap);
-    k_ink_commit_kv_all48<<<dim3(kInkVisits, kInkKVHeads), 128, 0, runner.st>>>(
+    launch_ink_commit_kv_all48(runner.kv_desc[0].kv_fmt, dim3(kInkVisits, kInkKVHeads), runner.st,
         runner.d_kv_desc_arr, runner.d_stage_k, runner.d_stage_v, runner.d_acc_path, pos, n_acc_nodes, 0, runner.tree_cap);
     for (int t = 0; t < 4; ++t) {
         k_ink_compact_taps<<<n_acc_nodes, 256, 0, runner.st>>>(runner.d_taps[t], runner.d_taps_compact[t], runner.d_acc_path, n_acc_nodes);
@@ -347,7 +399,7 @@ inline int ink_spec_step_beam_tree(
     INK_CK(cudaMemcpyAsync(runner.d_acc_path, path, (size_t)n_acc_nodes * 4, cudaMemcpyHostToDevice, runner.st));
     k_ink_commit_sconv_all48<<<dim3(kInkVisits, 4), 256, 0, runner.st>>>(
         runner.d_sconv_pool_arr, runner.d_stage_sconv, runner.d_acc_path, n_acc_nodes, 0, runner.max_slots, runner.tree_cap);
-    k_ink_commit_kv_all48<<<dim3(kInkVisits, kInkKVHeads), 128, 0, runner.st>>>(
+    launch_ink_commit_kv_all48(runner.kv_desc[0].kv_fmt, dim3(kInkVisits, kInkKVHeads), runner.st,
         runner.d_kv_desc_arr, runner.d_stage_k, runner.d_stage_v, runner.d_acc_path, pos, n_acc_nodes, 0, runner.tree_cap);
     for (int t = 0; t < 4; ++t) {
         k_ink_compact_taps<<<n_acc_nodes, 256, 0, runner.st>>>(runner.d_taps[t], runner.d_taps_compact[t], runner.d_acc_path, n_acc_nodes);

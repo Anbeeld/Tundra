@@ -35,8 +35,12 @@ if(STRATA_BUILD_TESTS)
   endforeach()
   add_executable(glimmer86_layout tests/reference/layout.cpp)
   target_link_libraries(glimmer86_layout PRIVATE glimmer86)
+  add_executable(glimmer86_kv_policy tests/test_kv_policy.cpp)
+  target_include_directories(glimmer86_kv_policy PRIVATE .)
+  target_compile_features(glimmer86_kv_policy PRIVATE cxx_std_20)
   add_test(NAME glimmer86_requests COMMAND glimmer86_requests)
   add_test(NAME glimmer86_layout COMMAND glimmer86_layout)
+  add_test(NAME glimmer86_kv_policy COMMAND glimmer86_kv_policy)
 endif()
 
 # Optional external headers only. No FlashInfer or CUTLASS sources are vendored.

@@ -26,6 +26,17 @@ inline const char* brand_getenv(const char* canonical_suffix, const char* legacy
 // Never mutate environ while walking its pointers.
 inline void import_brand_env() {
     const std::string prefix = STRATA_BRAND_PREFIX;
+    // KV readers also check the original names directly. Treat blank values
+    // as absent before importing aliases or taking configuration snapshots.
+    for (const char* key : {STRATA_BRAND_PREFIX "KV_TYPE", "STRATA_KV_TYPE"}) {
+        const char* value = std::getenv(key);
+        if (!value || std::string(value).find_first_not_of(" \t\r\n\v\f") != std::string::npos) continue;
+#ifdef _WIN32
+        _putenv_s(key, "");
+#else
+        unsetenv(key);
+#endif
+    }
     std::vector<std::string> suffixes;
 #ifdef _WIN32
     auto env = _environ;

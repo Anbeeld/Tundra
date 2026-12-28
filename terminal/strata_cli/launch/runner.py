@@ -440,10 +440,10 @@ def apply_nemochonk_choices(cfg: dict, args: list, s: S.LaunchSettings) -> dict:
     flags = NFIT.ENGINE_FLAGS
     if s.kv and str(s.kv).lower() in NF.KV_FORMATS:
         kv = str(s.kv).lower()
-        if kv == NF.DEFAULT_KV:
-            drop(flags["kv"])                                # the engine's own default
+        if kv == NF.DEFAULT_KV and NFIT.kv_program(cfg.get("exe")) == "sm86":
+            drop(flags["kv"])                                # strata-nemochonk-sm86 stores bf16 when nothing is said, at every context; one before --kv-type has no --kv
         else:
-            put(flags["kv"], kv)
+            put(flags["kv"], kv)                             # bf16 too: with no --kv the engine stores q8_0 above 32768 tokens (nc_main.cpp), so a format that was named is written
     if s.context:
         ctx = max(NFIT.MIN_CONTEXT, min(int(s.context), NF.MAX_CONTEXT))
         put(flags["ctx"], str(ctx))
@@ -478,6 +478,7 @@ def apply_choices(cfg: dict, s: S.LaunchSettings) -> dict:
     preview and the comparison use this; the start itself goes through setup, which writes the same values."""
     import copy
     cfg = copy.deepcopy(cfg)
+    stamp_kv_type(cfg, s)                                    # here, not at the end: every family below returns this copy from its own branch
     args = [str(a) for a in cfg.get("args") or []]
 
     def put(flag: str, value: str) -> None:
@@ -600,6 +601,14 @@ def apply_choices(cfg: dict, s: S.LaunchSettings) -> dict:
         args.append("--vision")
     cfg["args"] = args
     return cfg
+
+
+def stamp_kv_type(cfg: dict, s: S.LaunchSettings) -> None:
+    """--kv-type or --kv of this launch, in the run config's "kv_type" (terminal/modular_flags.py): the server reads the key
+    before TUNDRA_KV_TYPE, so the choice of the launch is the one that starts. A launch that says nothing writes nothing."""
+    word = S.kv_run_config(s)
+    if word:
+        cfg["kv_type"] = word
 
 
 def as_started(cfg: dict) -> dict:
@@ -752,7 +761,8 @@ def fit_parallel_for(catalog, s: S.LaunchSettings, vram_gb: float | None, backen
                 # the card's total memory is not what is free: the driver and the desktop keep about 0.75 GiB
                 return inkling_fit.launch_parallel(str(s.model), max(0.0, float(vram_gb or 0.0) - 0.75), float(comp.ram_gb or 0.0),
                                                    int(s.context or inkling_fit.DEFAULT_CONTEXT),
-                                                   table, backend="cuda", sm=int(arch) if arch.isdigit() else None)
+                                                   table, backend="cuda", sm=int(arch) if arch.isdigit() else None,
+                                                   **({"kv_type": S.kv_format(s)} if S.kv_format(s) else {}))      # --kv-type named a K/V format: the slots are counted with its bits
         except Exception:                                    # noqa: BLE001 - the table as before when the plan cannot be made
             return table
         return table
@@ -2032,6 +2042,8 @@ class Runner:
             eff_kv, _ = S.safe_inkling_kv(s.kv, be)
             if eff_kv:
                 args += ["--kv", eff_kv]
+        if (self.is_inkling() or self.is_nemochonk()) and S.kv_format(s):
+            args += ["--kv-type", S.kv_format(s)]            # a K/V format was named: the plan of the install counts its own bytes (inkling_fit, nemochonk_fit kv_type)
         if self.is_inkling() and str(s.drafting or "").strip().lower() == "off":
             args += ["--drafter", "off"]
         if (self.is_inkling() or self.is_glimmer()) and s.parallel and int(s.parallel) > 1:
@@ -2831,7 +2843,7 @@ class Runner:
                                    context=s.context or 32768, kv=s.kv, model_name=(custom_alias(s) if s.custom_id else f"{fam.get('name', s.family)}-{s.model.lower()}"), family_def=fam,
                                    log=cat.root / f"strata-{tag}.log", backend=backend,
                                    vram_gb=float(cat.computer().main_vram_gb or 0), notes=self.notices, pack_name=tag.lower(),
-                                   drafting=s.drafting, ram_gb=float(cat.computer().ram_gb or 0), ple=s.ple, loop=s.loop)
+                                   drafting=s.drafting, ram_gb=float(cat.computer().ram_gb or 0), ple=s.ple, loop=s.loop, kv_type=S.kv_format(s))
         if cfg is None:
             if backend == "sycl":
                 raise LaunchError("Strata cannot start this model on the Intel Arc card yet: " + "; ".join(problems) + ".",
@@ -3263,6 +3275,7 @@ class Runner:
         out = launch_dir() / f"{self.name}.json"
         refuse_other_models_launch(previous, cfg, out)       # never replace another model's saved launch (#7911)
         from strata_control import arg_layers
+        stamp_kv_type(cfg, self.s)                           # --kv-type / --kv of this launch: the run config's "kv_type" (the server reads it before TUNDRA_KV_TYPE)
         arg_layers.stamp(cfg)                                # what this launch wrote: a later change to "args" is a hand edit (kept next time)
         write_private(out, cfg)
         self.config_path = out

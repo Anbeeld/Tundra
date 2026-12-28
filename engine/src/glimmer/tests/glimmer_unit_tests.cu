@@ -3279,16 +3279,21 @@ static void test_cpu_ffn_and_shared_kv_pool(const TempDir& tmp) {
         const auto man_path = (tmp.path / "kv_manifest.bin").string();
         TieredKvTracker tr;
         tr.configure(1024, 2048, 65536, man_path);
-        KvSsdSlabRecord rec{};
+        KvSsdSlabRecord rec{}, rec_fp8{};
         const KvPageHashKey key{1, 2, 3};
         CHECK_TRUE(tr.add_ssd_slab(key, 0, kKvSsdSlabTokens, 12345, 4, 0xDEADBEEFu, rec), "add_ssd_slab failed");
+        CHECK_TRUE(tr.add_ssd_slab(key, 0, kKvSsdSlabTokens, 12345, 7, 0xCAFEBABEu, rec_fp8), "add_ssd_slab fp8 failed");
         CHECK_EQ(rec.aligned_bytes, kKvDirectAlignBytes, "SSD slab must align up to 16 KiB");
         CHECK_EQ(rec.file_offset % kKvDirectAlignBytes, 0ULL, "SSD slab offset must be 16 KiB aligned");
         CHECK_TRUE(tr.save_manifest_atomic(), "save_manifest_atomic failed");
         TieredKvTracker tr2;
         CHECK_TRUE(tr2.load_manifest(man_path), "load_manifest failed");
-        const auto* found = tr2.find_ssd_slab(key);
-        CHECK_TRUE(found != nullptr && found->crc32 == 0xDEADBEEFu, "Manifest round-trip mismatch");
+        const auto* found_q4 = tr2.find_ssd_slab(key, 4);
+        const auto* found_fp8 = tr2.find_ssd_slab(key, 7);
+        const auto* found_miss = tr2.find_ssd_slab(key, 1);
+        CHECK_TRUE(found_q4 != nullptr && found_q4->crc32 == 0xDEADBEEFu, "Manifest qtype=4 round-trip mismatch");
+        CHECK_TRUE(found_fp8 != nullptr && found_fp8->crc32 == 0xCAFEBABEu, "Manifest qtype=7 round-trip mismatch");
+        CHECK_TRUE(found_miss == nullptr, "Manifest lookup must reject mismatched kv_qtype");
     }
 
     std::printf("[PASS] test_cpu_ffn_and_shared_kv_pool\n");
@@ -4931,6 +4936,103 @@ static void test_gather_embed_superblock() {
     std::printf("[PASS] test_gather_embed_superblock (Q2_K, Q4_K, Q6_K, IQ3_XXS)\n");
 }
 
+// Regression test for P1-3: GLIMMER_PREFILL_CHUNK=512 from env (with opts.prefill_chunk == 0)
+// must size runtime SWA ring identically to planner for both C1 (2560 rows) and C4 (2304 rows).
+static void test_swa_env_prefill_chunk_runtime_parity(const TempDir& tmp) {
+    struct EnvRestore {
+        std::string saved;
+        bool had = false;
+        explicit EnvRestore(const char* name) : key(name) {
+            if (const char* v = std::getenv(name)) {
+                had = true;
+                saved = v;
+            }
+        }
+        ~EnvRestore() {
+            if (had) set_env_var(key, saved.c_str());
+            else (void)unset_env_var_nothrow(key);
+        }
+        const char* key;
+    };
+
+    SynthTargetSpec spec;
+    spec.n_layers = 4;
+    spec.n_embd = 256;
+    spec.n_ff = 512;
+    spec.n_head = 2;
+    spec.n_kv = 2;
+    spec.head_dim = 128;
+    spec.vocab = 256;
+    spec.sw_win = 2048;
+    spec.mat_type = 1;
+    const auto p = tmp.path / "target_swa_env_chunk.gguf";
+    write_synthetic_target_gguf(p, spec);
+
+    EnvRestore guard("GLIMMER_PREFILL_CHUNK");
+    set_env_var("GLIMMER_PREFILL_CHUNK", "512");
+
+    // 1) C1 with env GLIMMER_PREFILL_CHUNK=512 and NO CLI override (opts.prefill_chunk = 0)
+    {
+        GlimmerEngineOptions eopt{};
+        eopt.target_gguf = p.string();
+        eopt.max_context = 65536;
+        eopt.parallel_slots = 1;
+        eopt.kv_mode = KvMode::Q8_0;
+        eopt.swa_kv_mode = KvMode::Bf16;
+        eopt.prefill_chunk = 0; // env-only override!
+        GlimmerEngine eng(eopt);
+        const auto& rt = eng.runtime_info();
+        CHECK_EQ(rt.swa_ring_cap, 2560, "C1 env GLIMMER_PREFILL_CHUNK=512 must produce swa_ring_cap=2560");
+    }
+
+    // 2) C4 paged batch with env GLIMMER_PREFILL_CHUNK=512 and NO CLI override (opts.prefill_chunk = 0)
+    {
+        GlimmerEngineOptions eopt{};
+        eopt.target_gguf = p.string();
+        eopt.max_context = 65536;
+        eopt.parallel_slots = 4;
+        eopt.kv_mode = KvMode::Q8_0;
+        eopt.swa_kv_mode = KvMode::Bf16;
+        eopt.prefill_chunk = 0; // env-only override!
+        GlimmerEngine eng(eopt);
+        const auto& rt = eng.runtime_info();
+        CHECK_TRUE(rt.paged_batch_active, "C4 must enable paged batch");
+        CHECK_EQ(rt.swa_ring_cap, 2304, "C4 env GLIMMER_PREFILL_CHUNK=512 must produce swa_ring_cap=2304 (351 MiB on 39 SWA layers)");
+    }
+
+    // 3) Control: unset env + no CLI override.
+    //    - On C1 with ample VRAM, dynamic chunk scaling promotes chunk >= 1024 and ample_headroom applies (>= 4096).
+    //    - On C4, preferred_batch_chunk = 256 (< 512), so planner & runtime both select compact swa_ring_cap = 2304.
+    unset_env_var("GLIMMER_PREFILL_CHUNK");
+    {
+        GlimmerEngineOptions eopt{};
+        eopt.target_gguf = p.string();
+        eopt.max_context = 65536;
+        eopt.parallel_slots = 1;
+        eopt.kv_mode = KvMode::Q8_0;
+        eopt.swa_kv_mode = KvMode::Bf16;
+        eopt.prefill_chunk = 0;
+        GlimmerEngine eng(eopt);
+        const auto& rt = eng.runtime_info();
+        CHECK_TRUE(rt.swa_ring_cap >= 4096, "C1 without override must keep dynamic/ample_headroom swa_ring_cap >= 4096");
+    }
+    {
+        GlimmerEngineOptions eopt{};
+        eopt.target_gguf = p.string();
+        eopt.max_context = 65536;
+        eopt.parallel_slots = 4;
+        eopt.kv_mode = KvMode::Q8_0;
+        eopt.swa_kv_mode = KvMode::Bf16;
+        eopt.prefill_chunk = 0;
+        GlimmerEngine eng(eopt);
+        const auto& rt = eng.runtime_info();
+        CHECK_TRUE(rt.paged_batch_active, "C4 control must enable paged batch");
+        CHECK_EQ(rt.swa_ring_cap, 2304, "C4 without override uses auto preferred_batch_chunk=256 -> swa_ring_cap=2304");
+    }
+
+    std::printf("[PASS] test_swa_env_prefill_chunk_runtime_parity (C1_env512=2560, C4_env512=2304, C1_auto>=4096, C4_auto=2304)\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -4987,6 +5089,7 @@ int main(int argc, char** argv) {
         run_if("test_kvq_tc_split_s1_parity", [&]() { test_kvq_tc_split_s1_parity(prop); });
         run_if("test_batch_sync_consolidate_parity", [&]() { test_batch_sync_consolidate_parity(); });
         run_if("test_sm86_tiled_kernels", [&]() { test_sm86_tiled_kernels(prop); });
+        run_if("test_swa_env_prefill_chunk_runtime_parity", [&]() { test_swa_env_prefill_chunk_runtime_parity(tmp); });
 
         if (!filter.empty() && ran == 0) {
             std::fprintf(stderr, "[glimmer_unit_tests] no tests matched --filter '%s'\n", filter.c_str());

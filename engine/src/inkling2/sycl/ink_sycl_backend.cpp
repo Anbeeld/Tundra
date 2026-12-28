@@ -88,8 +88,9 @@ public:
     }
 
     bool init(const InkModelFile& model, const BackendOpts& opts, std::string& err) override {
-        if (kv_dtype_is_int_quant(opts.kv_dtype)) {
-            err = "sycl: --kv k8v4/k8v8 is not supported on the SYCL backend (allocates fp16-sized pages); use --kv fp8 or fp16";
+        if (kv_dtype_is_int_quant(opts.kv_dtype) || opts.kv_dtype == KvDtype::BF16) {
+            err = std::string("sycl: --kv ") + kv_dtype_name(opts.kv_dtype) +
+                  " is not supported on the SYCL backend; use --kv fp8 or fp16";
             return false;
         }
         ink_sycl::apply_gpu_index(opts.gpu_index, opts.gpus);

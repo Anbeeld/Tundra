@@ -131,7 +131,7 @@ class Session final : public core::IModelSession, private native::IExpertPredict
         chain_->drafter()->commit_accepted(tree_, path_, accepted, next);
     }
 public:
-    Session(const core::RuntimeContext& ctx, core::ExecutionConfig config)
+    Session(const core::RuntimeContext& ctx, core::ExecutionConfig config, std::optional<native::KvFormat> kv)
         : chain_(ctx.hooks), store_(ctx.expert_store) {
         const parallel::Topology topology(config);
         const auto& team = ctx.parallel ? ctx.parallel->topology() : topology;
@@ -164,7 +164,7 @@ public:
         // A caller-supplied hook owns its predictor. A standalone GPU
         // predictor would prefetch into a store the native cache never reads.
         if (chain_ && chain_->has_predictor()) config.expert_predictor_path.clear();
-        native::SessionPlan plan(config, team.size());
+        native::SessionPlan plan(config, team.size(), 0, kv);
         context_ = plan.context;
         if (team.size() == 1) plan.args.insert(plan.args.end(), {"--hy4-device", std::to_string(team.device(0))});
         if (external) plan.args.insert(plan.args.end(), {"--draft-tokens", std::to_string(
@@ -218,11 +218,19 @@ public:
 #endif
 
 std::unique_ptr<core::IModelSession> Hy41Adapter::create_session(const core::RuntimeContext& ctx) {
+    return create_session(ctx, {});
+}
+
+std::unique_ptr<core::IModelSession> Hy41Adapter::create_session(const core::RuntimeContext& ctx,
+                                                               std::string_view kv_type) {
     if (!ctx.config || !fs::is_regular_file(ctx.config->model_path))
         throw std::invalid_argument("Hy4.1 requires a readable model file");
 #ifdef HY41_NATIVE_SESSION
-    return std::make_unique<Session>(ctx, *ctx.config);
+    std::optional<native::KvFormat> kv;
+    if (!kv_type.empty()) kv = native::parse_kv_type(kv_type, "Hy41Adapter::create_session");
+    return std::make_unique<Session>(ctx, *ctx.config, kv);
 #else
+    (void) kv_type;
     throw std::runtime_error("Hy4.1 requires the native CUDA direct engine");
 #endif
 }

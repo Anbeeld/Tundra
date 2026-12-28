@@ -1,5 +1,6 @@
 #include "strata/core/conversation_snapshot.hpp"
 #include "strata/core/conversation_file.hpp"
+#include "strata/kernels/kv_fp8.hpp"
 #include "strata/kernels/kv_q4.hpp"
 #include <cuda_runtime.h>
 
@@ -683,7 +684,29 @@ int main() {
             }
             auto bad=a; bad.head_dim++;
             check(!conversation_kv_restore(bad,f.state,f.g,upto,index,err),"reject incompatible geometry");
+            if (fmt==kKvF16) {
+                ConversationKv bf;
+                f.state.storage=strata::memory::KvFormat::Bf16;
+                check(conversation_kv_save(bf,f.state,f.g,upto,index,err),"save BF16");
+                check(!conversation_kv_restore(a,f.state,f.g,upto,index,err),"reject FP16 into BF16");
+                check(conversation_kv_restore(bf,f.state,f.g,upto,index,err),"restore BF16");
+                f.state.storage=strata::memory::KvFormat::Fp16;
+                check(!conversation_kv_restore(bf,f.state,f.g,upto,index,err),"reject BF16 into FP16");
+                // Even without pooled bytes in the image, their layout bit cannot alias BF16.
+                f.state.idx_pooled_f16=true;
+                check(!conversation_kv_restore(bf,f.state,f.g,upto,index,err),"reject BF16 into FP16 with half index");
+                f.state.idx_pooled_f16=false;
+            }
             if (fmt==kKvInt8) {
+                if (kKvFp8Built) {
+                    ConversationKv fp8;
+                    kv_set_fp8(true);
+                    check(conversation_kv_save(fp8,f.state,f.g,upto,index,err),"save E4M3");
+                    check(!conversation_kv_restore(a,f.state,f.g,upto,index,err),"reject INT8 into E4M3");
+                    check(conversation_kv_restore(fp8,f.state,f.g,upto,index,err),"restore E4M3");
+                    kv_set_fp8(false);
+                    check(!conversation_kv_restore(fp8,f.state,f.g,upto,index,err),"reject E4M3 into INT8");
+                }
                 // #293: INT8 K/V saved through the Hadamard rotation (STRATA_KV_ROT=1) never restores into a state
                 // without it, nor the reverse
                 f.state.kv_rot=true;

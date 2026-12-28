@@ -23,8 +23,9 @@ __device__ __forceinline__ void mm(float* o,Word a,Word b,Word c,Word d,Word x,W
 __global__ void expand(Cache c,int rows,uint4* k,uint4* v){
     int i=blockIdx.x*blockDim.x+threadIdx.x;
     if((c.error&&*c.error)||i>=(*c.pos+rows)*c.kv()*16)return;
-    k[i]=dequant(c.k,i/4,i%4,c.wide);
-    v[i]=dequant(c.v,i/4,i%4,c.wide);
+    const KvFormat fmt=c.resolved_fmt();
+    k[i]=dequant(c.k,i/4,i%4,fmt);
+    v[i]=dequant(c.v,i/4,i%4,fmt);
 }
 __device__ __forceinline__ void cp(B* dst,const B* src,int count){
     asm volatile("cp.async.cg.shared.global [%0],[%1],16,%2;" ::
@@ -181,8 +182,8 @@ __global__ void combine(int n,const Partial* p,const B* gate,B* out,int stride){
     #pragma unroll 8
     for(int i=0;i<n;i++){
         float v=den[i]?p[i].y[d]:0.f;
-        y=y*a[i]+v*w[i];
-        mass=mass*a[i]+den[i]*w[i];
+        y=__fmaf_rn(y,a[i],__fmul_rn(v,w[i]));
+        mass=__fmaf_rn(mass,a[i],__fmul_rn(den[i],w[i]));
     }
     B sig=B(1.f/(1.f+expf(-float(gate[idx]))));
     out[idx]=B(float(B(y/mass))*float(sig));
@@ -215,26 +216,38 @@ void prefill_attention(Cache c,int m,int chunk,Workspace& w,Quant z,cudaStream_t
         }
         prepare(c,stride,q,w.k+i*c.kv()*128,w.v+i*c.kv()*128,st);
         int off=i*c.heads*128;
-        if(n>1024||(c.global&&!w.decoded_k)||std::getenv("GLIMMER_STRICT_FP32")){
-            for(int j=0;j<stride;j+=128){
+        const int uchunk=unified_chunk(c,chunk);
+        const int ns=splits(c,uchunk);
+        const bool raw_bf16=c.global&&c.resolved_fmt()==KvFormat::Bf16;
+        if(ns>1024||(c.global&&(!w.decoded_k||raw_bf16))||std::getenv("GLIMMER_STRICT_FP32")){
+            int step=128;
+            if(c.cells&&ns>0){
+                const int max_rows=c.cells/(c.heads*ns);
+                if(max_rows<step)step=std::max(16,(max_rows/16)*16);
+            }
+            for(int j=0;j<stride;j+=step){
+                const int rows=std::min(stride-j,step);
                 offset<<<1,1,0,st>>>(w.cursor,pos,i+j);
                 auto sub=c;sub.pos=w.cursor;
-                attention(sub,128,chunk,q+j*c.heads*128,w.gate+off+j*c.heads*128,
+                attention(sub,rows,uchunk,q+j*c.heads*128,w.gate+off+j*c.heads*128,
                           w.x+off+j*c.heads*128,w.partial,{},st);
             }
         }else{
             dim3 grid(n,c.heads/4,stride/16);
             if(c.global){
-                expand<<<(c.bucket*c.kv()*16+255)/256,256,0,st>>>(c,stride,(uint4*)w.decoded_k,(uint4*)w.decoded_v);
+                B* dk=raw_bf16?static_cast<B*>(c.k):w.decoded_k;
+                B* dv=raw_bf16?static_cast<B*>(c.v):w.decoded_v;
+                if(!raw_bf16)
+                    expand<<<(c.bucket*c.kv()*16+255)/256,256,0,st>>>(c,stride,(uint4*)dk,(uint4*)dv);
 #ifdef GLIMMER_LONG_FA
                 // Only the global, fully decoded BF16 workspace has the FA2 layout.
                 if (!std::getenv("GLIMMER_LONG_EXACT") && stride%128==0 && c.bucket>=8192) {
-                    long_fa(c,stride,q,w.decoded_k,w.decoded_v,w.gate+off,w.x+off,st);
+                    long_fa(c,stride,q,dk,dv,w.gate+off,w.x+off,st);
                     continue;
                 }
 #endif
                 auto view=c;
-                view.k=w.decoded_k;view.v=w.decoded_v;
+                view.k=dk;view.v=dv;
                 if(!c.cells)flash<true,4><<<grid,128,0,st>>>(view,stride,chunk,q,w.partial);
                 else for(int j=0;j<stride;j+=128){
                     // A bounded workspace takes the rows and splits in turns.

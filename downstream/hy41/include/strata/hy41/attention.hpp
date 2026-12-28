@@ -98,8 +98,8 @@ inline std::size_t mla_cache_scratch_bytes(int latent, int value, int heads, int
     return dense > sparse ? dense : sparse;
 }
 
-/// `kv_cmpr` and `k_pe` are the cache's rows in `kv_format` (a KvFormat, kv_cache.hpp): F32, F16, or a Q8_0
-/// latent with an F16 rope key. A `bool` still means F32 / F16 (KvCache::fp16).
+/// Both cache planes follow the physical KvFormat in kv_format.hpp.
+/// Legacy bool callers still select F32 / F16.
 void mla_attention(const float* q_absorbed, const float* q_pe, const void* kv_cmpr, const void* k_pe,
                    int kv_format,
                    const float* sinks, const void* wv_b, int wv_b_type, int kv_lora, int n_rot, int v_head,

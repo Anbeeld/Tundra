@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace ink2 {
@@ -14,10 +16,13 @@ constexpr int kMaxParallelSlots = 64;
 constexpr int kKvPageTokens = 64;  // 64-token pages for on-demand SWA-1024 & Global KV allocation
 
 enum class KvDtype : uint8_t {
-    FP16     = 0, // 32 KiB/tok Global (8 visits x 8 kv_heads x 128 dim x 2 x 2B), 160 MiB max SWA-1024
-    FP8_E4M3 = 1, // 16 KiB/tok Global (64 MiB per 4K slot!), 80 MiB max SWA-1024 -> 64 slots fit in 16-32 GB GPU!
-    K8V8     = 2, // 16.5 KiB/tok Global: symmetric INT8 K & INT8 V with per-64 FP16 scales (#6520 / @merbanan)
-    K8V4     = 3, // 12.75 KiB/tok Global: symmetric INT8 K + 4-bit asymmetric V with per-64 FP16 scale & min (#6520 / @merbanan)
+    FP16     = 0, // 32 KiB/tok Global (8 visits x 4096 B: 8 kv_heads x 128 dim x K&V x 2B), 160 MiB max SWA-1024
+    FP8_E4M3 = 1, // 16.5 KiB/tok Global (8 visits x 2112 B: 8 heads x 128 x 1B + 1 FP32 scale/head), 82.5 MiB max SWA-1024
+    K8V8     = 2, // 16.5 KiB/tok Global (2112 B/visit on CUDA: 1 FP32 scale/head; CPU legacy per-64 FP32 scales)
+    K8V4     = 3, // 12.5 KiB/tok Global (1600 B/visit on CUDA: INT8 K + signed 4-bit V, 1 FP32 scale/head)
+    BF16     = 4, // 32 KiB/tok Global (8 visits x 4096 B: 16-bit bfloat16 uncompressed KV, max dynamic range)
+    Q8       = 5, // 17 KiB/tok Global (2176 B/visit: 4 groups of 32/head symmetric INT8 + 4 FP16 scales/head)
+    Q4       = 6, // 9 KiB/tok Global (9216 B/tok, 1152 B/visit: 2 groups of 64/head asym 4-bit + 2 (FP16 step, FP16 min)/head -> 2.25 GiB @ 256K)
 };
 
 inline const char* kv_dtype_name(KvDtype dt) noexcept {
@@ -26,14 +31,170 @@ inline const char* kv_dtype_name(KvDtype dt) noexcept {
         case KvDtype::FP8_E4M3: return "fp8";
         case KvDtype::K8V8:     return "k8v8";
         case KvDtype::K8V4:     return "k8v4";
+        case KvDtype::BF16:     return "bf16";
+        case KvDtype::Q8:       return "q8";
+        case KvDtype::Q4:       return "q4";
         default:                return "fp16";
     }
 }
 
-// Integer quantized KV modes (K8V8/K8V4) have dedicated storage on CPU and CUDA;
+inline bool kv_dtype_is_16bit(KvDtype dt) noexcept {
+    return dt == KvDtype::FP16 || dt == KvDtype::BF16;
+}
+
+// Integer quantized KV modes (K8V8/K8V4/Q8/Q4) have dedicated storage on CPU and CUDA;
 // HIP, Metal, and SYCL pools currently allocate FP16/FP8 pages only and reject integer modes at init (#6681).
 inline bool kv_dtype_is_int_quant(KvDtype dt) noexcept {
-    return dt == KvDtype::K8V8 || dt == KvDtype::K8V4;
+    return dt == KvDtype::K8V8 || dt == KvDtype::K8V4 || dt == KvDtype::Q8 || dt == KvDtype::Q4;
+}
+
+inline const char* kv_supported_formats_list() noexcept {
+    return "auto, fp16 (f16), bf16, fp8 (fp8_e4m3, e4m3), q8 (int8, q8_0, i8), q4 (int4, q4_0, q4_1, i4), k8v8, k8v4";
+}
+
+struct KvTypeParseResult {
+    bool ok = false;
+    bool is_auto = false;
+    KvDtype dtype = KvDtype::FP16;
+};
+
+inline KvTypeParseResult parse_kv_type(const char* raw) noexcept {
+    KvTypeParseResult res{};
+    if (!raw) return res;
+    const char* s = raw;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') ++s;
+    const char* e = s + std::strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) --e;
+    const size_t len = static_cast<size_t>(e - s);
+    if (len == 0 || len >= 32u) return res;
+    char norm[32];
+    for (size_t i = 0; i < len; ++i) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+        norm[i] = static_cast<char>(c);
+    }
+    norm[len] = '\0';
+    auto eq = [&](const char* lit) noexcept { return std::strcmp(norm, lit) == 0; };
+    if (eq("auto")) {
+        res.ok = true;
+        res.is_auto = true;
+        return res;
+    }
+    if (eq("fp16") || eq("f16")) {
+        res.ok = true;
+        res.dtype = KvDtype::FP16;
+        return res;
+    }
+    if (eq("bf16")) {
+        res.ok = true;
+        res.dtype = KvDtype::BF16;
+        return res;
+    }
+    if (eq("fp8") || eq("fp8_e4m3") || eq("e4m3")) {
+        res.ok = true;
+        res.dtype = KvDtype::FP8_E4M3;
+        return res;
+    }
+    // Note: q8/int8/q8_0/i8 map to group-32 symmetric INT8 (KvDtype::Q8, 2176 B/visit).
+    // Legacy per-head INT8 remains explicitly selectable via k8v8 (2112 B/visit).
+    if (eq("q8") || eq("int8") || eq("q8_0") || eq("i8")) {
+        res.ok = true;
+        res.dtype = KvDtype::Q8;
+        return res;
+    }
+    // Note: q4/int4/q4_0/q4_1/i4 are CLI aliases for Inkling's group-64 asymmetric 4-bit KV
+    // (KvDtype::Q4, 1152 B/visit, 9216 B/tok global; not byte-identical to GGUF q4_0/q4_1 blocks).
+    if (eq("q4") || eq("int4") || eq("q4_0") || eq("q4_1") || eq("i4")) {
+        res.ok = true;
+        res.dtype = KvDtype::Q4;
+        return res;
+    }
+    if (eq("k8v8")) {
+        res.ok = true;
+        res.dtype = KvDtype::K8V8;
+        return res;
+    }
+    if (eq("k8v4")) {
+        res.ok = true;
+        res.dtype = KvDtype::K8V4;
+        return res;
+    }
+    return res;
+}
+
+inline const char* kv_getenv_raw(const char* key) noexcept {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996)
+    return std::getenv(key);
+#pragma warning(pop)
+#else
+    return std::getenv(key);
+#endif
+}
+
+inline bool kv_env_non_blank(const char* val) noexcept {
+    if (!val) return false;
+    while (*val == ' ' || *val == '\t' || *val == '\r' || *val == '\n') ++val;
+    return *val != '\0';
+}
+
+inline KvTypeParseResult resolve_kv_type_from_env(const char** env_name_out = nullptr,
+                                                  const char** env_val_out = nullptr) noexcept {
+    const char* name = nullptr;
+    const char* val = nullptr;
+#ifdef STRATA_BRAND_PREFIX
+    {
+        static const char kBrandKey[] = STRATA_BRAND_PREFIX "KV_TYPE";
+        const char* bv = kv_getenv_raw(kBrandKey);
+        if (kv_env_non_blank(bv)) {
+            name = kBrandKey;
+            val = bv;
+        }
+    }
+#endif
+    if (!name) {
+        const char* tv = kv_getenv_raw("TUNDRA_KV_TYPE");
+        if (kv_env_non_blank(tv)) {
+            name = "TUNDRA_KV_TYPE";
+            val = tv;
+        }
+    }
+    if (!name) {
+        const char* sv = kv_getenv_raw("STRATA_KV_TYPE");
+        if (kv_env_non_blank(sv)) {
+            name = "STRATA_KV_TYPE";
+            val = sv;
+        }
+    }
+    if (env_name_out) *env_name_out = name;
+    if (env_val_out) *env_val_out = val;
+    if (!name) {
+        KvTypeParseResult def{};
+        def.ok = true;
+        def.is_auto = true;
+        return def;
+    }
+    return parse_kv_type(val);
+}
+
+inline size_t kv_bytes_per_visit_pos(KvDtype dt) noexcept {
+    constexpr size_t kKvDim = 8u * 128u;
+    constexpr size_t kKvHeads = 8u;
+    switch (dt) {
+        case KvDtype::FP16:
+        case KvDtype::BF16:     return kKvDim * 4u;                                       // 4096 B
+        case KvDtype::FP8_E4M3:
+        case KvDtype::K8V8:     return kKvDim * 2u + 2u * kKvHeads * 4u;                  // 2112 B
+        case KvDtype::K8V4:     return kKvDim + (kKvDim / 2u) + 2u * kKvHeads * 4u;       // 1600 B
+        case KvDtype::Q8:       return kKvDim * 2u + 2u * kKvHeads * 8u;                  // 2176 B (4x fp16 scale/head)
+        case KvDtype::Q4:       return (kKvDim / 2u) * 2u + 2u * kKvHeads * 8u;           // 1152 B (2x (fp16 sc, fp16 min)/head)
+        default:                return kKvDim * 4u;
+    }
+}
+
+inline size_t kv_bytes_per_token_global(KvDtype dt, int n_global_visits = 8) noexcept {
+    return static_cast<size_t>(std::max(1, n_global_visits)) * kv_bytes_per_visit_pos(dt);
 }
 
 // ---- Scalar FP16 / BF16 / FP8 E4M3FN conversion helpers (portable across CPU & GPU host prep) ----
@@ -47,6 +208,9 @@ inline float bf16_to_f32(uint16_t b) noexcept {
 inline uint16_t f32_to_bf16(float f) noexcept {
     uint32_t u;
     std::memcpy(&u, &f, 4);
+    if ((u & 0x7FFFFFFFu) > 0x7F800000u) {
+        return static_cast<uint16_t>((u >> 16) | 0x0040u);  // preserve quiet NaN
+    }
     uint32_t lsb = (u >> 16) & 1u;
     u += 0x7FFFu + lsb;
     return static_cast<uint16_t>(u >> 16);
@@ -74,20 +238,35 @@ inline float fp16_to_f32(uint16_t h) noexcept {
     return out;
 }
 
+// IEEE-754 binary16 round-to-nearest-even (matches CUDA __float2half_rn / x86 _cvtss_sh RN).
 inline uint16_t f32_to_fp16(float f) noexcept {
     uint32_t u;
     std::memcpy(&u, &f, 4);
-    uint16_t sign = static_cast<uint16_t>((u >> 16) & 0x8000u);
-    int exp = static_cast<int>((u >> 23) & 0xFFu) - 127 + 15;
-    uint32_t mant = u & 0x7FFFFFu;
+    const uint16_t sign = static_cast<uint16_t>((u >> 16) & 0x8000u);
+    const uint32_t exp_u = (u >> 23) & 0xFFu;
+    const uint32_t mant = u & 0x7FFFFFu;
+    if (exp_u == 0xFFu) {
+        if (mant == 0u) return static_cast<uint16_t>(sign | 0x7C00u);
+        return static_cast<uint16_t>(sign | 0x7E00u | static_cast<uint16_t>(mant >> 13));
+    }
+    const int exp = static_cast<int>(exp_u) - 127 + 15;
     if (exp <= 0) {
         if (exp < -10) return sign;
-        mant |= 0x800000u;
-        uint32_t shift = static_cast<uint32_t>(14 - exp);
-        return static_cast<uint16_t>(sign | ((mant + (1u << (shift - 1))) >> shift));
+        const uint32_t m = mant | 0x800000u;
+        const uint32_t shift = static_cast<uint32_t>(14 - exp);
+        const uint32_t half_bit = 1u << (shift - 1u);
+        const uint32_t rem = m & ((1u << shift) - 1u);
+        uint32_t h_mant = m >> shift;
+        if (rem > half_bit || (rem == half_bit && (h_mant & 1u) != 0u)) {
+            ++h_mant;
+        }
+        return static_cast<uint16_t>(sign | h_mant);
     }
     if (exp >= 31) return static_cast<uint16_t>(sign | 0x7C00u);
-    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | ((mant + 0x1000u) >> 13));
+    const uint32_t round_bias = 0x0FFFu + ((mant >> 13) & 1u);
+    const uint32_t rounded = (static_cast<uint32_t>(exp) << 10) + ((mant + round_bias) >> 13);
+    if (rounded >= 0x7C00u) return static_cast<uint16_t>(sign | 0x7C00u);
+    return static_cast<uint16_t>(sign | rounded);
 }
 
 // IEEE-style FP8 E4M3FN (max finite 448.0, zero NaN emission on clamp)
@@ -143,10 +322,12 @@ inline SlotMemBudget estimate_slot_bytes(int max_ctx, KvDtype kv_dtype, bool wit
     const size_t kv_dim = 8u * 128u;  // 1024
     const size_t swa_len = static_cast<size_t>(std::min(max_ctx, 1024));
     // Bytes per token per visit for K + V combined
-    size_t kv_tok_bytes = 2u * kv_dim * 2u;  // FP16: 4096 B
+    size_t kv_tok_bytes = 2u * kv_dim * 2u;  // FP16 / BF16: 4096 B
     if (kv_dtype == KvDtype::FP8_E4M3) kv_tok_bytes = 2u * kv_dim;
     else if (kv_dtype == KvDtype::K8V8) kv_tok_bytes = 2u * kv_dim + 2u * (kv_dim / 64u) * 2u;
     else if (kv_dtype == KvDtype::K8V4) kv_tok_bytes = kv_dim + (kv_dim / 2u) + (kv_dim / 64u) * 2u + (kv_dim / 64u) * 4u;
+    else if (kv_dtype == KvDtype::Q8)   kv_tok_bytes = 2u * kv_dim + 2u * (kv_dim / 32u) * 2u;
+    else if (kv_dtype == KvDtype::Q4)   kv_tok_bytes = kv_dim + 2u * (kv_dim / 64u) * 4u;
     SlotMemBudget b;
     b.swa_kv_bytes    = 40u * swa_len * kv_tok_bytes;
     b.global_kv_bytes = 8u * static_cast<size_t>(max_ctx) * kv_tok_bytes;
@@ -213,10 +394,13 @@ struct SlotKvPages {
     int seq_len = 0;
 
     // Each page stores kKvPageTokens rows:
-    //   FP16: kv_dim * 2 B for K, kv_dim * 2 B for V
-    //   FP8_E4M3: kv_dim B for K, kv_dim B for V; 1 float scale/token
-    //   K8V8: kv_dim B int8 K, kv_dim B int8 V; (kv_dim/64) float scales/token
-    //   K8V4: kv_dim B int8 K, (kv_dim/2) B packed u4 V; (kv_dim/64) scales for K, 2*(kv_dim/64) (scale, min) for V
+    //   FP16 / BF16: kv_dim * 2 B for K, kv_dim * 2 B for V (0 scales)
+    //   FP8_E4M3:    kv_dim B for K, kv_dim B for V; 1 float scale/token (CPU stores 1 per token vs 8 heads on CUDA)
+    //   K8V8:        kv_dim B int8 K, kv_dim B int8 V; (kv_dim/64) float scales/token (legacy CPU layout)
+    //   K8V4:        kv_dim B int8 K, (kv_dim/2) B packed u4 V; (kv_dim/64) float scales for K, 2*(kv_dim/64) floats (scale, min) for V
+    //   Q8:          kv_dim B int8 K, kv_dim B int8 V; (kv_dim/32) packed FP16 scales stored in (ng+1)/2 floats (2176 B/visit)
+    //   Q4:          (kv_dim/2) B packed u4 K & V; (kv_dim/64) packed (FP16 step, FP16 min) pairs stored in ng floats (1152 B/visit)
+    static_assert(sizeof(float) == 4, "SlotKvPages packed FP16 scale storage assumes 32-bit float");
     int max_swa_pages = 16;  // 1024 / 64 = 16
     std::vector<std::vector<uint8_t>> swa_k_pages;  // [n_swa_visits * max_swa_pages]
     std::vector<std::vector<uint8_t>> swa_v_pages;
@@ -249,115 +433,207 @@ struct SlotKvPages {
 
     void reset() { seq_len = 0; }
 
+    int int_group_size() const noexcept {
+        return (dtype == KvDtype::Q8) ? 32 : kGroupSize;
+    }
+
     size_t k_row_bytes() const noexcept {
-        return (dtype == KvDtype::FP16) ? static_cast<size_t>(kv_dim) * 2u : static_cast<size_t>(kv_dim);
+        if (kv_dtype_is_16bit(dtype)) return static_cast<size_t>(kv_dim) * 2u;
+        if (dtype == KvDtype::Q4) return static_cast<size_t>(kv_dim) / 2u;
+        return static_cast<size_t>(kv_dim);
     }
     size_t v_row_bytes() const noexcept {
-        if (dtype == KvDtype::FP16) return static_cast<size_t>(kv_dim) * 2u;
-        if (dtype == KvDtype::K8V4) return static_cast<size_t>(kv_dim) / 2u;
+        if (kv_dtype_is_16bit(dtype)) return static_cast<size_t>(kv_dim) * 2u;
+        if (dtype == KvDtype::K8V4 || dtype == KvDtype::Q4) return static_cast<size_t>(kv_dim) / 2u;
         return static_cast<size_t>(kv_dim);
     }
     size_t k_scales_per_tok() const noexcept {
-        if (dtype == KvDtype::FP16) return 0u;
+        if (kv_dtype_is_16bit(dtype)) return 0u;
         if (dtype == KvDtype::FP8_E4M3) return 1u;
-        return static_cast<size_t>((kv_dim + kGroupSize - 1) / kGroupSize);
+        const int gs = int_group_size();
+        const size_t ng = static_cast<size_t>((kv_dim + gs - 1) / gs);
+        if (dtype == KvDtype::Q8) return (ng + 1u) / 2u;  // packed uint16_t FP16 scales
+        if (dtype == KvDtype::Q4) return ng;              // packed (uint16_t step, uint16_t min) per group
+        return ng;
     }
     size_t v_scales_per_tok() const noexcept {
-        if (dtype == KvDtype::FP16) return 0u;
+        if (kv_dtype_is_16bit(dtype)) return 0u;
         if (dtype == KvDtype::FP8_E4M3) return 1u;
-        if (dtype == KvDtype::K8V4) return 2u * static_cast<size_t>((kv_dim + kGroupSize - 1) / kGroupSize);
-        return static_cast<size_t>((kv_dim + kGroupSize - 1) / kGroupSize);
+        const int gs = int_group_size();
+        const size_t ng = static_cast<size_t>((kv_dim + gs - 1) / gs);
+        if (dtype == KvDtype::Q8) return (ng + 1u) / 2u;
+        if (dtype == KvDtype::Q4) return ng;
+        return (dtype == KvDtype::K8V4) ? (2u * ng) : ng;
+    }
+    // Exact CPU allocated bytes per visit-position (data + scale vectors)
+    size_t allocated_bytes_per_visit_pos() const noexcept {
+        return k_row_bytes() + v_row_bytes() + (k_scales_per_tok() + v_scales_per_tok()) * sizeof(float);
     }
 
-    void write_k_vec(uint8_t* page, float* scales, int slot_in_page, const float* src) const noexcept {
-        if (dtype == KvDtype::FP16) {
-            uint16_t* dst = reinterpret_cast<uint16_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
-            for (int i = 0; i < kv_dim; ++i) dst[i] = f32_to_fp16(src[i]);
-        } else if (dtype == KvDtype::FP8_E4M3) {
-            float amax = 0.0f;
-            for (int i = 0; i < kv_dim; ++i) amax = std::max(amax, std::fabs(src[i]));
-            const float sc = (amax > 1e-12f) ? (amax / 448.0f) : 1.0f;
-            const float inv = 1.0f / sc;
-            scales[slot_in_page] = sc;
-            uint8_t* dst = page + static_cast<size_t>(slot_in_page) * kv_dim;
-            for (int i = 0; i < kv_dim; ++i) dst[i] = f32_to_fp8_e4m3(src[i] * inv);
-        } else {
-            // K8V8 & K8V4 both store K as symmetric per-64 INT8 with FP16-rounded scale
-            const int ng = (kv_dim + kGroupSize - 1) / kGroupSize;
-            float* sc_row = scales + static_cast<size_t>(slot_in_page) * ng;
-            int8_t* dst = reinterpret_cast<int8_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
-            for (int g = 0; g < ng; ++g) {
-                const int i0 = g * kGroupSize;
-                const int i1 = std::min(kv_dim, i0 + kGroupSize);
-                float amax = 0.0f;
-                for (int i = i0; i < i1; ++i) amax = std::max(amax, std::fabs(src[i]));
-                const float sc = fp16_to_f32(f32_to_fp16(amax / 127.0f));
-                sc_row[g] = sc;
-                const float inv = (sc > 0.0f) ? (1.0f / sc) : 0.0f;
-                for (int i = i0; i < i1; ++i) {
-                    int q = static_cast<int>(std::nearbyintf(src[i] * inv));
-                    dst[i] = static_cast<int8_t>(std::clamp(q, -127, 127));
+    static void store_packed_u16(float* base, size_t u16_index, uint16_t v) noexcept {
+        uint8_t* p = reinterpret_cast<uint8_t*>(base) + u16_index * sizeof(uint16_t);
+        std::memcpy(p, &v, sizeof(uint16_t));
+    }
+    static uint16_t load_packed_u16(const float* base, size_t u16_index) noexcept {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(base) + u16_index * sizeof(uint16_t);
+        uint16_t v = 0;
+        std::memcpy(&v, p, sizeof(uint16_t));
+        return v;
+    }
+
+    // Group-64 asymmetric 4-bit KV (KvDtype::Q4): matches CUDA ink_kv_store_128_fmt<6>.
+    // Scales and mins are stored as packed FP16 pairs (1152 B/visit for kv_dim=1024).
+    // Policy on non-finite values: NaN is ignored in min/max and quantized to 0; +/-Inf clamps to +/-65504 step and 15/0.
+    void write_q4_vec(uint8_t* page, float* scales, int slot_in_page, const float* src) const noexcept {
+        const int ng = (kv_dim + kGroupSize - 1) / kGroupSize;
+        float* sc_row = scales + static_cast<size_t>(slot_in_page) * static_cast<size_t>(ng);
+        uint8_t* dst = page + static_cast<size_t>(slot_in_page) * (kv_dim / 2);
+        for (int g = 0; g < ng; ++g) {
+            const int i0 = g * kGroupSize;
+            const int i1 = std::min(kv_dim, i0 + kGroupSize);
+            float vmin = 0.0f, vmax = 0.0f;
+            bool has_val = false;
+            for (int i = i0; i < i1; ++i) {
+                const float x = src[i];
+                if (std::isnan(x)) continue;
+                if (!has_val) { vmin = vmax = x; has_val = true; }
+                else {
+                    if (x < vmin) vmin = x;
+                    if (x > vmax) vmax = x;
                 }
+            }
+            const uint16_t mn_h = f32_to_fp16(std::clamp(vmin, -65504.0f, 65504.0f));
+            const float mn = fp16_to_f32(mn_h);
+            const float span = (vmax > mn) ? (vmax - mn) : 0.0f;
+            const float raw_sc = std::isinf(span) ? 65504.0f : std::min(span * (1.0f / 15.0f), 65504.0f);
+            const uint16_t sc_h = f32_to_fp16(raw_sc);
+            const float sc = fp16_to_f32(sc_h);
+            store_packed_u16(sc_row, static_cast<size_t>(2 * g + 0), sc_h);
+            store_packed_u16(sc_row, static_cast<size_t>(2 * g + 1), mn_h);
+            const float inv = (sc > 0.0f) ? (1.0f / sc) : 0.0f;
+            auto quant = [&](float x) noexcept -> int {
+                float qf;
+                if (std::isnan(x)) qf = 0.0f;
+                else if (std::isinf(x)) qf = (x > 0.0f) ? 15.0f : 0.0f;
+                else qf = std::clamp((x - mn) * inv, 0.0f, 15.0f);
+                return static_cast<int>(std::nearbyintf(qf));
+            };
+            for (int i = i0; i < i1; i += 2) {
+                const int q0 = quant(src[i]);
+                const int q1 = (i + 1 < i1) ? quant(src[i + 1]) : 0;
+                dst[i / 2] = static_cast<uint8_t>((q0 & 0x0F) | ((q1 & 0x0F) << 4));
             }
         }
     }
 
-    void write_v_vec(uint8_t* page, float* scales, int slot_in_page, const float* src) const noexcept {
-        if (dtype != KvDtype::K8V4) {
-            write_k_vec(page, scales, slot_in_page, src);
-            return;
+    void read_q4_vec(const uint8_t* page, const float* scales, int slot_in_page, float* dst) const noexcept {
+        const int ng = (kv_dim + kGroupSize - 1) / kGroupSize;
+        const float* sc_row = scales + static_cast<size_t>(slot_in_page) * static_cast<size_t>(ng);
+        const uint8_t* src = page + static_cast<size_t>(slot_in_page) * (kv_dim / 2);
+        for (int g = 0; g < ng; ++g) {
+            const int i0 = g * kGroupSize;
+            const int i1 = std::min(kv_dim, i0 + kGroupSize);
+            const float sc = fp16_to_f32(load_packed_u16(sc_row, static_cast<size_t>(2 * g + 0)));
+            const float mn = fp16_to_f32(load_packed_u16(sc_row, static_cast<size_t>(2 * g + 1)));
+            for (int i = i0; i < i1; i += 2) {
+                const uint8_t b = src[i / 2];
+                dst[i] = static_cast<float>(b & 0x0Fu) * sc + mn;
+                if (i + 1 < i1) dst[i + 1] = static_cast<float>((b >> 4) & 0x0Fu) * sc + mn;
+            }
         }
-        // K8V4 V path: per-64 asymmetric 4-bit (0..15) with FP16-rounded (scale, min)
+    }
+
+    // Group-32 symmetric INT8 KV (KvDtype::Q8): matches CUDA ink_kv_store_128_fmt<5>.
+    // Scales are stored as packed FP16 values (2176 B/visit for kv_dim=1024).
+    // Policy on non-finite values: NaN is ignored in amax and quantized to 0; +/-Inf clamps step to 65504 and value to +/-127.
+    void write_q8_vec(uint8_t* page, float* scales, int slot_in_page, const float* src) const noexcept {
+        constexpr int gs = 32;
+        const int ng = (kv_dim + gs - 1) / gs;
+        const size_t sc_stride = static_cast<size_t>((ng + 1) / 2);
+        float* sc_row = scales + static_cast<size_t>(slot_in_page) * sc_stride;
+        int8_t* dst = reinterpret_cast<int8_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
+        for (int g = 0; g < ng; ++g) {
+            const int i0 = g * gs;
+            const int i1 = std::min(kv_dim, i0 + gs);
+            float amax = 0.0f;
+            for (int i = i0; i < i1; ++i) {
+                const float x = src[i];
+                if (std::isnan(x)) continue;
+                const float ax = std::fabs(x);
+                if (ax > amax) amax = ax;
+            }
+            const float raw_sc = std::min(amax * (1.0f / 127.0f), 65504.0f);
+            const uint16_t sc_h = f32_to_fp16(raw_sc);
+            const float sc = fp16_to_f32(sc_h);
+            store_packed_u16(sc_row, static_cast<size_t>(g), sc_h);
+            const float inv = (sc > 0.0f) ? (1.0f / sc) : 0.0f;
+            for (int i = i0; i < i1; ++i) {
+                const float x = src[i];
+                float qf;
+                if (std::isnan(x)) qf = 0.0f;
+                else if (std::isinf(x)) qf = (x > 0.0f) ? 127.0f : -127.0f;
+                else qf = std::clamp(x * inv, -127.0f, 127.0f);
+                dst[i] = static_cast<int8_t>(static_cast<int>(std::nearbyintf(qf)));
+            }
+        }
+    }
+
+    void read_q8_vec(const uint8_t* page, const float* scales, int slot_in_page, float* dst) const noexcept {
+        constexpr int gs = 32;
+        const int ng = (kv_dim + gs - 1) / gs;
+        const size_t sc_stride = static_cast<size_t>((ng + 1) / 2);
+        const float* sc_row = scales + static_cast<size_t>(slot_in_page) * sc_stride;
+        const int8_t* src = reinterpret_cast<const int8_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
+        for (int g = 0; g < ng; ++g) {
+            const int i0 = g * gs;
+            const int i1 = std::min(kv_dim, i0 + gs);
+            const float sc = fp16_to_f32(load_packed_u16(sc_row, static_cast<size_t>(g)));
+            for (int i = i0; i < i1; ++i) dst[i] = static_cast<float>(src[i]) * sc;
+        }
+    }
+
+    // Legacy K8V4 V path (preserved formula: span = vmax - vmin from unrounded vmin, with float-domain clamping).
+    void write_k8v4_v_vec(uint8_t* page, float* scales, int slot_in_page, const float* src) const noexcept {
         const int ng = (kv_dim + kGroupSize - 1) / kGroupSize;
         float* sc_row = scales + static_cast<size_t>(slot_in_page) * (2u * ng);
         uint8_t* dst = page + static_cast<size_t>(slot_in_page) * (kv_dim / 2);
         for (int g = 0; g < ng; ++g) {
             const int i0 = g * kGroupSize;
             const int i1 = std::min(kv_dim, i0 + kGroupSize);
-            float vmin = src[i0], vmax = src[i0];
-            for (int i = i0 + 1; i < i1; ++i) {
-                vmin = std::min(vmin, src[i]);
-                vmax = std::max(vmax, src[i]);
+            float vmin = 0.0f, vmax = 0.0f;
+            bool has_val = false;
+            for (int i = i0; i < i1; ++i) {
+                const float x = src[i];
+                if (std::isnan(x)) continue;
+                if (!has_val) { vmin = vmax = x; has_val = true; }
+                else {
+                    if (x < vmin) vmin = x;
+                    if (x > vmax) vmax = x;
+                }
             }
-            const float sc = fp16_to_f32(f32_to_fp16((vmax - vmin) / 15.0f));
-            const float mn = fp16_to_f32(f32_to_fp16(vmin));
+            const float span = vmax - vmin;
+            const float raw_sc = std::isinf(span) ? 65504.0f : std::min(std::max(span, 0.0f) / 15.0f, 65504.0f);
+            const float sc = fp16_to_f32(f32_to_fp16(raw_sc));
+            const float mn = fp16_to_f32(f32_to_fp16(std::clamp(vmin, -65504.0f, 65504.0f)));
             sc_row[2 * g + 0] = sc;
             sc_row[2 * g + 1] = mn;
             const float inv = (sc > 0.0f) ? (1.0f / sc) : 0.0f;
+            auto quant = [&](float x) noexcept -> int {
+                float qf;
+                if (std::isnan(x)) qf = 0.0f;
+                else if (std::isinf(x)) qf = (x > 0.0f) ? 15.0f : 0.0f;
+                else qf = std::clamp((x - mn) * inv, 0.0f, 15.0f);
+                return static_cast<int>(std::nearbyintf(qf));
+            };
             for (int i = i0; i < i1; i += 2) {
-                int q0 = std::clamp(static_cast<int>(std::nearbyintf((src[i] - mn) * inv)), 0, 15);
-                int q1 = (i + 1 < i1) ? std::clamp(static_cast<int>(std::nearbyintf((src[i + 1] - mn) * inv)), 0, 15) : 0;
+                const int q0 = quant(src[i]);
+                const int q1 = (i + 1 < i1) ? quant(src[i + 1]) : 0;
                 dst[i / 2] = static_cast<uint8_t>((q0 & 0x0F) | ((q1 & 0x0F) << 4));
             }
         }
     }
 
-    void read_k_vec(const uint8_t* page, const float* scales, int slot_in_page, float* dst) const noexcept {
-        if (dtype == KvDtype::FP16) {
-            const uint16_t* src = reinterpret_cast<const uint16_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
-            for (int i = 0; i < kv_dim; ++i) dst[i] = fp16_to_f32(src[i]);
-        } else if (dtype == KvDtype::FP8_E4M3) {
-            const float sc = scales[slot_in_page];
-            const uint8_t* src = page + static_cast<size_t>(slot_in_page) * kv_dim;
-            for (int i = 0; i < kv_dim; ++i) dst[i] = fp8_e4m3_to_f32(src[i]) * sc;
-        } else {
-            const int ng = (kv_dim + kGroupSize - 1) / kGroupSize;
-            const float* sc_row = scales + static_cast<size_t>(slot_in_page) * ng;
-            const int8_t* src = reinterpret_cast<const int8_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
-            for (int g = 0; g < ng; ++g) {
-                const int i0 = g * kGroupSize;
-                const int i1 = std::min(kv_dim, i0 + kGroupSize);
-                const float sc = sc_row[g];
-                for (int i = i0; i < i1; ++i) dst[i] = static_cast<float>(src[i]) * sc;
-            }
-        }
-    }
-
-    void read_v_vec(const uint8_t* page, const float* scales, int slot_in_page, float* dst) const noexcept {
-        if (dtype != KvDtype::K8V4) {
-            read_k_vec(page, scales, slot_in_page, dst);
-            return;
-        }
+    void read_k8v4_v_vec(const uint8_t* page, const float* scales, int slot_in_page, float* dst) const noexcept {
         const int ng = (kv_dim + kGroupSize - 1) / kGroupSize;
         const float* sc_row = scales + static_cast<size_t>(slot_in_page) * (2u * ng);
         const uint8_t* src = page + static_cast<size_t>(slot_in_page) * (kv_dim / 2);
@@ -372,6 +648,106 @@ struct SlotKvPages {
                 if (i + 1 < i1) dst[i + 1] = static_cast<float>((b >> 4) & 0x0Fu) * sc + mn;
             }
         }
+    }
+
+    void write_k_vec(uint8_t* page, float* scales, int slot_in_page, const float* src) const noexcept {
+        if (dtype == KvDtype::FP16) {
+            uint16_t* dst = reinterpret_cast<uint16_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
+            for (int i = 0; i < kv_dim; ++i) dst[i] = f32_to_fp16(src[i]);
+        } else if (dtype == KvDtype::BF16) {
+            uint16_t* dst = reinterpret_cast<uint16_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
+            for (int i = 0; i < kv_dim; ++i) dst[i] = f32_to_bf16(src[i]);
+        } else if (dtype == KvDtype::FP8_E4M3) {
+            float amax = 0.0f;
+            for (int i = 0; i < kv_dim; ++i) {
+                if (!std::isnan(src[i])) amax = std::max(amax, std::fabs(src[i]));
+            }
+            const float sc = (amax > 1e-12f) ? (amax / 448.0f) : 1.0f;
+            const float inv = 1.0f / sc;
+            scales[slot_in_page] = sc;
+            uint8_t* dst = page + static_cast<size_t>(slot_in_page) * kv_dim;
+            for (int i = 0; i < kv_dim; ++i) dst[i] = f32_to_fp8_e4m3(src[i] * inv);
+        } else if (dtype == KvDtype::Q4) {
+            write_q4_vec(page, scales, slot_in_page, src);
+        } else if (dtype == KvDtype::Q8) {
+            write_q8_vec(page, scales, slot_in_page, src);
+        } else {
+            // Legacy K8V8 and K8V4 (K): per-64 symmetric INT8 with FP16-rounded scale
+            const int ng = (kv_dim + kGroupSize - 1) / kGroupSize;
+            float* sc_row = scales + static_cast<size_t>(slot_in_page) * ng;
+            int8_t* dst = reinterpret_cast<int8_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
+            for (int g = 0; g < ng; ++g) {
+                const int i0 = g * kGroupSize;
+                const int i1 = std::min(kv_dim, i0 + kGroupSize);
+                float amax = 0.0f;
+                for (int i = i0; i < i1; ++i) {
+                    if (!std::isnan(src[i])) amax = std::max(amax, std::fabs(src[i]));
+                }
+                const float sc = fp16_to_f32(f32_to_fp16(std::min(amax / 127.0f, 65504.0f)));
+                sc_row[g] = sc;
+                const float inv = (sc > 0.0f) ? (1.0f / sc) : 0.0f;
+                for (int i = i0; i < i1; ++i) {
+                    const float x = src[i];
+                    float qf;
+                    if (std::isnan(x)) qf = 0.0f;
+                    else if (std::isinf(x)) qf = (x > 0.0f) ? 127.0f : -127.0f;
+                    else qf = std::clamp(x * inv, -127.0f, 127.0f);
+                    dst[i] = static_cast<int8_t>(static_cast<int>(std::nearbyintf(qf)));
+                }
+            }
+        }
+    }
+
+    void write_v_vec(uint8_t* page, float* scales, int slot_in_page, const float* src) const noexcept {
+        if (dtype == KvDtype::Q4) {
+            write_q4_vec(page, scales, slot_in_page, src);
+            return;
+        }
+        if (dtype == KvDtype::K8V4) {
+            write_k8v4_v_vec(page, scales, slot_in_page, src);
+            return;
+        }
+        write_k_vec(page, scales, slot_in_page, src);
+    }
+
+    void read_k_vec(const uint8_t* page, const float* scales, int slot_in_page, float* dst) const noexcept {
+        if (dtype == KvDtype::FP16) {
+            const uint16_t* src = reinterpret_cast<const uint16_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
+            for (int i = 0; i < kv_dim; ++i) dst[i] = fp16_to_f32(src[i]);
+        } else if (dtype == KvDtype::BF16) {
+            const uint16_t* src = reinterpret_cast<const uint16_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
+            for (int i = 0; i < kv_dim; ++i) dst[i] = bf16_to_f32(src[i]);
+        } else if (dtype == KvDtype::FP8_E4M3) {
+            const float sc = scales[slot_in_page];
+            const uint8_t* src = page + static_cast<size_t>(slot_in_page) * kv_dim;
+            for (int i = 0; i < kv_dim; ++i) dst[i] = fp8_e4m3_to_f32(src[i]) * sc;
+        } else if (dtype == KvDtype::Q4) {
+            read_q4_vec(page, scales, slot_in_page, dst);
+        } else if (dtype == KvDtype::Q8) {
+            read_q8_vec(page, scales, slot_in_page, dst);
+        } else {
+            const int ng = (kv_dim + kGroupSize - 1) / kGroupSize;
+            const float* sc_row = scales + static_cast<size_t>(slot_in_page) * ng;
+            const int8_t* src = reinterpret_cast<const int8_t*>(page) + static_cast<size_t>(slot_in_page) * kv_dim;
+            for (int g = 0; g < ng; ++g) {
+                const int i0 = g * kGroupSize;
+                const int i1 = std::min(kv_dim, i0 + kGroupSize);
+                const float sc = sc_row[g];
+                for (int i = i0; i < i1; ++i) dst[i] = static_cast<float>(src[i]) * sc;
+            }
+        }
+    }
+
+    void read_v_vec(const uint8_t* page, const float* scales, int slot_in_page, float* dst) const noexcept {
+        if (dtype == KvDtype::Q4) {
+            read_q4_vec(page, scales, slot_in_page, dst);
+            return;
+        }
+        if (dtype == KvDtype::K8V4) {
+            read_k8v4_v_vec(page, scales, slot_in_page, dst);
+            return;
+        }
+        read_k_vec(page, scales, slot_in_page, dst);
     }
 
     void store_swa(int swa_slot, int pos, const float* k, const float* v) {

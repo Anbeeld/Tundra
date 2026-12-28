@@ -32,6 +32,7 @@ struct CliLaunch {
         const bool offload = requested("--offload", "OFFLOAD");
         const bool replace_draft = spec && c.specdec_kind != SpecDecKind::Auto;
         int context = 0;
+        std::optional<KvFormat> kv;
         args.emplace_back(raw[0]);
         for (size_t i = 0; i < a.size(); ++i) {
             std::string_view word(a[i]);
@@ -44,6 +45,11 @@ struct CliLaunch {
                 return a[++i];
             };
             if (key == "--native" || key == "--model") c.model_path = value();
+            else if (key == "--kv-type" || key == "--kv") {
+                if (eq == word.npos && (i + 1 == a.size() || a[i + 1].starts_with("--")))
+                    throw std::invalid_argument("Hy4.1 --kv-type/--kv needs auto, fp16, bf16, fp8, q8 or q4");
+                kv = parse_kv_type(value());
+            }
             else if (key == "--context" || key == "--max-context") context = SessionPlan::parse_context(value());
             else if (key == "--vision-shard") {
                 const auto file = value();
@@ -74,7 +80,7 @@ struct CliLaunch {
             c.drafter_path.clear();
         }
         const int ranks = std::max(c.tp_degree, c.ep_degree);
-        SessionPlan plan(c, ranks, context);
+        SessionPlan plan(c, ranks, context, kv);
         settings = std::move(plan.settings);
         if (!c.defaults.prompt_cache) settings["STRATA_HY4_FLASH_NO_REUSE"] = "1";
         // Tool schemas and thinking templates belong to the text frontend.

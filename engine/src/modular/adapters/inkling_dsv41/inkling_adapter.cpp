@@ -94,8 +94,22 @@ public:
         if (cfg.tp_degree != 1 || cfg.ep_degree > 2)
             throw std::invalid_argument("Inkling CUDA currently implements single GPU and two-way expert parallelism, not tensor sharding");
         opts.layer_hooks = hooks.layers();
-        opts.kv_dtype = ink2::KvDtype::FP8_E4M3;
-        opts.kv_dtype_auto = false;
+        {
+            const char* env_name = nullptr;
+            const char* env_val = nullptr;
+            const ink2::KvTypeParseResult kv_res = ink2::resolve_kv_type_from_env(&env_name, &env_val);
+            if (!kv_res.ok) {
+                throw std::invalid_argument(std::string("unknown ") + (env_name ? env_name : "TUNDRA_KV_TYPE") +
+                    " value '" + (env_val ? env_val : "") + "' (supported: " + ink2::kv_supported_formats_list() + ")");
+            }
+            if (env_name && !kv_res.is_auto) {
+                opts.kv_dtype = kv_res.dtype;
+                opts.kv_dtype_auto = false;
+            } else {
+                opts.kv_dtype = ink2::KvDtype::FP8_E4M3;
+                opts.kv_dtype_auto = false;
+            }
+        }
         opts.enable_dspark = cfg.specdec_kind == SpecDecKind::DSpark && !hooks.external_drafter();
         opts.dspark_path = opts.enable_dspark ? cfg.drafter_path : "";
         opts.vision_path = cfg.vision_path;

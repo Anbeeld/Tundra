@@ -4231,11 +4231,12 @@ __global__ void gate_attn_kernel(const float* __restrict__ a, const float* __res
 
 // one block per (token, kv head, 64-value group); 64 threads. KV streaming: the pool page only if the block is
 // resident (table >= 0), and the host copy and the prompt path's staging pool (both identity layout) when given.
+template <bool FP8>
 __global__ void kv_append_kernel(const float* __restrict__ K, const float* __restrict__ V, int64_t pos0,
                                  const int32_t* __restrict__ table, int64_t page_size, uint16_t* k_pool,
                                  uint16_t* v_pool, int8_t* k_q, int8_t* v_q, uint16_t* k_scale, uint16_t* v_scale,
                                  strata::kernels::KvHostPools host, strata::kernels::KvHostPools stage,
-                                 int64_t ld_kv, memory::KvFormat storage STRATA_KVF8_PARAM(fp8)) {
+                                 int64_t ld_kv, memory::KvFormat storage) {
     const int64_t t = blockIdx.x;
     const int kvh = blockIdx.y, g = blockIdx.z >> 1;
     const bool is_v = (blockIdx.z & 1) != 0;
@@ -4258,10 +4259,10 @@ __global__ void kv_append_kernel(const float* __restrict__ K, const float* __res
     if ((threadIdx.x & 31) == 0) wm[threadIdx.x >> 5] = a;
     pf_lds_barrier();
     const float amax = fmaxf(wm[0], wm[1]);
-    const uint16_t sb = hf(amax / (STRATA_KVF8_IS(fp8) ? strata::kernels::kKvFp8Max : 127.0f));
+    const uint16_t sb = hf(amax / (FP8 ? strata::kernels::kKvFp8Max : 127.0f));
     const float sf = __half2float(__ushort_as_half(sb));
     int q = 0;
-    if (STRATA_KVF8_IS(fp8)) {   // --kv fp8: E4M3 bytes in the int8 layout (kv_fp8.hpp)
+    if constexpr (FP8) {
         if (sf > 0.0f) q = (int) (int8_t) strata::kernels::kv_fp8_from_f32(x / sf);
     } else
     if (sf > 0.0f) { q = __float2int_rn(x / sf); q = q < -127 ? -127 : (q > 127 ? 127 : q); }
@@ -5239,12 +5240,14 @@ void kv_append(const float* K, const float* V, int64_t T, int64_t pos0, const in
                void* stream, const strata::kernels::KvHostPools* host, const strata::kernels::KvHostPools* stage,
                int64_t ld_kv, memory::KvFormat storage) {
     if (T <= 0) return;
-    strata::dispatch::Stats::get().note(!k_pool?"kv_prefill_int8":
+    const bool fp8 = !k_pool && strata::kernels::kv_fp8_enabled();
+    strata::dispatch::Stats::get().note(fp8 ? "kv_prefill_fp8" : !k_pool ? "kv_prefill_int8" :
         storage==memory::KvFormat::Bf16?"kv_prefill_bf16":"kv_prefill_fp16");
-    kv_append_kernel<<<dim3((unsigned) T, 2, 8), 64, 0, (cudaStream_t) stream>>>(
+    const auto append = fp8 ? kv_append_kernel<true> : kv_append_kernel<false>;
+    append<<<dim3((unsigned) T, 2, 8), 64, 0, (cudaStream_t) stream>>>(
         K, V, pos0, page_table, page_size, k_pool, v_pool, k_q, v_q, k_scale, v_scale,
         host ? *host : strata::kernels::KvHostPools{}, stage ? *stage : strata::kernels::KvHostPools{},
-        ld_kv > 0 ? ld_kv : 512, storage STRATA_KVF8_ARG);
+        ld_kv > 0 ? ld_kv : 512, storage);
     check("kv_append");
 }
 void set_act_f16(bool on) {

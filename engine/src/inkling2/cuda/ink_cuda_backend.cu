@@ -184,6 +184,9 @@ static VramPlan plan_vram_reserve(const VramPlanIn& in) {
         if (d == KvDtype::FP8_E4M3) return strata::ink::InkKvDtype::FP8;
         if (d == KvDtype::K8V8)     return strata::ink::InkKvDtype::K8V8;
         if (d == KvDtype::K8V4)     return strata::ink::InkKvDtype::K8V4;
+        if (d == KvDtype::BF16)     return strata::ink::InkKvDtype::BF16;
+        if (d == KvDtype::Q8)       return strata::ink::InkKvDtype::Q8;
+        if (d == KvDtype::Q4)       return strata::ink::InkKvDtype::Q4;
         return strata::ink::InkKvDtype::FP16;
     };
     p.cuda_kvd = map_kvd(p.kv_dtype);
@@ -676,9 +679,17 @@ public:
         }
         kv_dtype_ = plan.kv_dtype;
         {   // the one start-up line: the K/V type and why
-            const strata::core::InkKvKind kk = plan.kv_dtype == KvDtype::K8V8 ? strata::core::InkKvKind::K8V8 : plan.kv_dtype == KvDtype::K8V4 ? strata::core::InkKvKind::K8V4
-                                             : plan.kv_dtype == KvDtype::FP8_E4M3 ? strata::core::InkKvKind::FP8 : strata::core::InkKvKind::FP16;
-            std::fprintf(stderr, "%s\n", strata::core::ink_kv_choice_line("cuda", kk, !opts.kv_dtype_auto, plan.kv_why).c_str());
+            if (plan.kv_dtype == KvDtype::BF16 || plan.kv_dtype == KvDtype::Q8 || plan.kv_dtype == KvDtype::Q4) {
+                if (!opts.kv_dtype_auto) {
+                    std::fprintf(stderr, "[kv] cuda: K/V cache %s (--kv given)\n", kv_dtype_name(plan.kv_dtype));
+                } else {
+                    std::fprintf(stderr, "[kv] cuda: K/V cache %s (auto: %s)\n", kv_dtype_name(plan.kv_dtype), plan.kv_why.c_str());
+                }
+            } else {
+                const strata::core::InkKvKind kk = plan.kv_dtype == KvDtype::K8V8 ? strata::core::InkKvKind::K8V8 : plan.kv_dtype == KvDtype::K8V4 ? strata::core::InkKvKind::K8V4
+                                                 : plan.kv_dtype == KvDtype::FP8_E4M3 ? strata::core::InkKvKind::FP8 : strata::core::InkKvKind::FP16;
+                std::fprintf(stderr, "%s\n", strata::core::ink_kv_choice_line("cuda", kk, !opts.kv_dtype_auto, plan.kv_why).c_str());
+            }
         }
         const auto cuda_kvd = plan.cuda_kvd;
         const bool build_screen = plan_in.build_screen;
@@ -916,6 +927,25 @@ public:
         }
         std::fprintf(stderr, "[InkCUDA] memory: %.0f MiB free after load, runner+KV took %.0f MiB (max_batch=%d), DSpark took %.0f MiB, %.0f MiB free now\n",
                      led_loaded, led_loaded - led_runner, runner_->max_batch, led_runner - free_mib(), free_mib());
+        {
+            const size_t per_visit_b = strata::ink::ink_kv_bytes_per_visit_pos(runner_->kv_dtype);
+            int n_glob = 0, n_swa = 0;
+            for (int v = 0; v < strata::ink::kInkVisits; ++v) {
+                if (runner_->kv_desc[v].is_swa) ++n_swa; else ++n_glob;
+            }
+            const size_t per_tok_b = (size_t)std::max(1, n_glob) * per_visit_b;
+            const double glob_vram_mib = (double)((size_t)n_glob * (size_t)max_slots_ * (size_t)runner_->kv_dev_ctx * per_visit_b) / 1048576.0;
+            const double glob_host_mib = (double)((size_t)n_glob * (size_t)max_slots_ * (size_t)runner_->kv_host_ctx * per_visit_b) / 1048576.0;
+            const double swa_mib = (double)((size_t)n_swa * (size_t)max_slots_ * (size_t)runner_->swa_ring * per_visit_b) / 1048576.0;
+            std::fprintf(stderr,
+                         "[kv] layout: format=%s bytes_per_token=%zu (per_visit=%zu) | global_kv: vram=%d tok (%.1f MiB) + host=%d tok (%.1f MiB) | swa_kv: %.1f MiB (%s) | max_ctx=%d slots=%d%s\n",
+                         kv_dtype_name(kv_dtype_), per_tok_b, per_visit_b,
+                         runner_->kv_dev_ctx, glob_vram_mib,
+                         runner_->kv_host_ctx, glob_host_mib,
+                         swa_mib, runner_->swa_in_host ? "host" : "vram",
+                         eff_max_ctx_, max_slots_,
+                         runner_->kv_vmm ? " [vmm-elastic]" : "");
+        }
 
         runner_->pick_cold_lane();   // STRATA_INK_EXACT unset: time the CPU lane and the copy-in lane for the cold experts once, keep the faster
 
@@ -1055,15 +1085,17 @@ public:
             for (int v = 0; v < strata::ink::kInkVisits; ++v) {
                 const auto& kv = runner_->kv_desc[v];
                 if (!kv.is_swa) continue;
-                if (kv.kv_fmt == 0) {
+                if (strata::ink::ink_kv_is_16bit(kv.kv_fmt)) {
                     nk += (size_t)n_pos * strata::ink::kInkKVDim * sizeof(__half);
                     nv += (size_t)n_pos * strata::ink::kInkKVDim * sizeof(__half);
                 } else {
-                    const size_t v_stride = (kv.kv_fmt == 3) ? (strata::ink::kInkKVDim / 2) : strata::ink::kInkKVDim;
-                    nk += (size_t)n_pos * strata::ink::kInkKVDim;
+                    const size_t k_stride  = strata::ink::ink_kv_k_row_bytes(kv.kv_fmt);
+                    const size_t v_stride  = strata::ink::ink_kv_v_row_bytes(kv.kv_fmt);
+                    const size_t sc_floats = strata::ink::ink_kv_sc_floats_per_pos(kv.kv_fmt);
+                    nk += (size_t)n_pos * k_stride;
                     nv += (size_t)n_pos * v_stride;
-                    nks += (size_t)n_pos * strata::ink::kInkKVHeads * sizeof(float);
-                    nvs += (size_t)n_pos * strata::ink::kInkKVHeads * sizeof(float);
+                    nks += (size_t)n_pos * sc_floats * sizeof(float);
+                    nvs += (size_t)n_pos * sc_floats * sizeof(float);
                 }
             }
             ck.swa_k.reserve(nk); ck.swa_v.reserve(nv); ck.swa_ksc.reserve(nks); ck.swa_vsc.reserve(nvs);
@@ -1089,15 +1121,17 @@ public:
                                            (size_t)seg2 * stride_elems * elem_b, cudaMemcpyDeviceToHost, vs));
                 }
             };
-            if (kv.kv_fmt == 0) {
+            if (strata::ink::ink_kv_is_16bit(kv.kv_fmt)) {
                 copy_d2h(kv.k_f16, sizeof(__half), strata::ink::kInkKVDim, ck.swa_k);
                 copy_d2h(kv.v_f16, sizeof(__half), strata::ink::kInkKVDim, ck.swa_v);
             } else {
-                const size_t v_stride = (kv.kv_fmt == 3) ? (strata::ink::kInkKVDim / 2) : strata::ink::kInkKVDim;
-                copy_d2h(kv.k_f8, 1, strata::ink::kInkKVDim, ck.swa_k);
+                const size_t k_stride  = strata::ink::ink_kv_k_row_bytes(kv.kv_fmt);
+                const size_t v_stride  = strata::ink::ink_kv_v_row_bytes(kv.kv_fmt);
+                const size_t sc_floats = strata::ink::ink_kv_sc_floats_per_pos(kv.kv_fmt);
+                copy_d2h(kv.k_f8, 1, k_stride, ck.swa_k);
                 copy_d2h(kv.v_f8, 1, v_stride, ck.swa_v);
-                copy_d2h(kv.k_sc, sizeof(float), strata::ink::kInkKVHeads, ck.swa_ksc);
-                copy_d2h(kv.v_sc, sizeof(float), strata::ink::kInkKVHeads, ck.swa_vsc);
+                copy_d2h(kv.k_sc, sizeof(float), sc_floats, ck.swa_ksc);
+                copy_d2h(kv.v_sc, sizeof(float), sc_floats, ck.swa_vsc);
             }
         }
         // 3. Save DSpark SWA-1025 context KV (layers 0 & 2) + f_rnn row at seq_len-1 for slot 0
@@ -1186,15 +1220,17 @@ public:
                 }
                 off += (size_t)n_pos * stride_elems * elem_b;
             };
-            if (kv.kv_fmt == 0) {
+            if (strata::ink::ink_kv_is_16bit(kv.kv_fmt)) {
                 copy_h2d(kv.k_f16, sizeof(__half), strata::ink::kInkKVDim, ck.swa_k, ok);
                 copy_h2d(kv.v_f16, sizeof(__half), strata::ink::kInkKVDim, ck.swa_v, ov);
             } else {
-                const size_t v_stride = (kv.kv_fmt == 3) ? (strata::ink::kInkKVDim / 2) : strata::ink::kInkKVDim;
-                copy_h2d(kv.k_f8, 1, strata::ink::kInkKVDim, ck.swa_k, ok);
+                const size_t k_stride  = strata::ink::ink_kv_k_row_bytes(kv.kv_fmt);
+                const size_t v_stride  = strata::ink::ink_kv_v_row_bytes(kv.kv_fmt);
+                const size_t sc_floats = strata::ink::ink_kv_sc_floats_per_pos(kv.kv_fmt);
+                copy_h2d(kv.k_f8, 1, k_stride, ck.swa_k, ok);
                 copy_h2d(kv.v_f8, 1, v_stride, ck.swa_v, ov);
-                copy_h2d(kv.k_sc, sizeof(float), strata::ink::kInkKVHeads, ck.swa_ksc, oks);
-                copy_h2d(kv.v_sc, sizeof(float), strata::ink::kInkKVHeads, ck.swa_vsc, ovs);
+                copy_h2d(kv.k_sc, sizeof(float), sc_floats, ck.swa_ksc, oks);
+                copy_h2d(kv.v_sc, sizeof(float), sc_floats, ck.swa_vsc, ovs);
             }
         }
         // 3. Restore DSpark SWA-1025 context KV + f_rnn row for slot 0
@@ -1253,15 +1289,16 @@ public:
         auto put = [&](int i, void* d, void* h, size_t row) {
             out[i].dev = d; out[i].host = h; out[i].row = row; out[i].dev_stride = dstride; out[i].host_stride = (size_t)kv.host_cap; out[i].dev_rows = dev_rows;
         };
-        if (kv.kv_fmt == 0) {
+        if (strata::ink::ink_kv_is_16bit(kv.kv_fmt)) {
             put(0, kv.k_f16, kv.h_k_f16, kvdim * sizeof(__half));
             put(1, kv.v_f16, kv.h_v_f16, kvdim * sizeof(__half));
             return 2;
         }
-        put(0, kv.k_f8, kv.h_k_f8, kvdim);
-        put(1, kv.v_f8, kv.h_v_f8, kv.kv_fmt == 3 ? kvdim / 2 : kvdim);
-        put(2, kv.k_sc, kv.h_k_sc, (size_t)strata::ink::kInkKVHeads * sizeof(float));
-        put(3, kv.v_sc, kv.h_v_sc, (size_t)strata::ink::kInkKVHeads * sizeof(float));
+        const size_t sc_bytes = strata::ink::ink_kv_sc_floats_per_pos(kv.kv_fmt) * sizeof(float);
+        put(0, kv.k_f8, kv.h_k_f8, strata::ink::ink_kv_k_row_bytes(kv.kv_fmt));
+        put(1, kv.v_f8, kv.h_v_f8, strata::ink::ink_kv_v_row_bytes(kv.kv_fmt));
+        put(2, kv.k_sc, kv.h_k_sc, sc_bytes);
+        put(3, kv.v_sc, kv.h_v_sc, sc_bytes);
         return 4;
     }
     size_t kv_park_bytes(int n) const {
@@ -1300,12 +1337,23 @@ public:
         }
         return true;
     }
+    uint64_t kv_layout_hash() const noexcept {
+        if (!runner_) return 0;
+        uint64_t layout = 1469598103934665603ull;
+        for (int v = 0; v < strata::ink::kInkVisits; ++v) {
+            const auto& kv = runner_->kv_desc[v];
+            layout = (layout ^ static_cast<uint64_t>(kv.kv_fmt * 4 + (kv.is_swa ? 1 : 0) + 2)) * 1099511628211ull;
+        }
+        return layout;
+    }
     bool can_park() const override { return initialized_ && !model_.ls_active; }
     std::unique_ptr<ParkedState> park_slot(int slot, int seq_len) override {
         if (!initialized_ || model_.ls_active || slot < 0 || slot >= max_slots_ || seq_len <= 0 || slot >= (int)prompt_ckpts_.size()) return nullptr;
         auto& ck = prompt_ckpts_[slot];
         if (!ck.valid || ck.seq_len != seq_len) return nullptr;
         auto parked = std::make_unique<CudaParked>();
+        parked->kv_dtype = static_cast<int32_t>(kv_dtype_);
+        parked->layout_hash = kv_layout_hash();
         try {
             parked->kv.resize(kv_park_bytes(seq_len));
             if (!kv_park_io(true, slot, seq_len, parked->kv.data())) return nullptr;
@@ -1316,15 +1364,12 @@ public:
         ck = PromptCkpt{};                 // the slot has no checkpoint now (the conversation lives in `parked`)
         return parked;
     }
-    // 0.2.25 item 1: a parked state read back from a conversation file. The layout checks beyond the file's identity string: the K/V bytes must be exactly what this engine's
-    // kv_park_io writes for that many positions, and the checkpoint arrays must have the sizes save_checkpoint gives (ShortConv for 48 visits, the same K/V formats).
+    // 0.2.25 item 1: a parked state read back from a conversation file or raw bytes. Validates dtype, per-visit layout hash,
+    // global K/V size, ShortConv size, and SWA checkpoint array sizes so equal-sized formats (e.g. FP16 vs BF16) cannot alias.
     std::unique_ptr<ParkedState> parked_from_bytes(const uint8_t* p, size_t n) override {
         if (!initialized_ || model_.ls_active || !runner_) return nullptr;
         auto cp = CudaParked::from_bytes(p, n);
-        if (!cp) return nullptr;
-        if (cp->ck.seq_len > eff_max_ctx_ || cp->kv.size() != kv_park_bytes(cp->ck.seq_len)) return nullptr;
-        if (cp->ck.sconv.size() != (size_t)strata::ink::kInkVisits * 3 * strata::ink::kInkSconvCh) return nullptr;
-        if (cp->ck.swa_len != cp->ck.seq_len - std::max(0, cp->ck.seq_len - strata::ink::kInkSwaWin) || cp->ck.swa_start != std::max(0, cp->ck.seq_len - strata::ink::kInkSwaWin)) return nullptr;
+        if (!cp || !validate_parked_meta(*cp, -1)) return nullptr;
         return cp;
     }
     // What a file's bytes depend on besides the model: the K/V type and per-visit layout, the K/V bytes per position, the sliding window, the classic drafter's state in the checkpoint.
@@ -1334,11 +1379,7 @@ public:
         const uint16_t one = 1;
         if (*reinterpret_cast<const uint8_t*>(&one) != 1) return std::string();
         if (strata::ink::ink_elastic_1m_enabled(gpu_id_)) return std::string();
-        uint64_t layout = 1469598103934665603ull;
-        for (int v = 0; v < strata::ink::kInkVisits; ++v) {
-            const auto& kv = runner_->kv_desc[v];
-            layout = (layout ^ static_cast<uint64_t>(kv.kv_fmt * 4 + (kv.is_swa ? 1 : 0) + 2)) * 1099511628211ull;
-        }
+        const uint64_t layout = kv_layout_hash();
         char b[256];
         std::snprintf(b, sizeof b, "cuda;kvdtype=%d;kvbytes=%zu;layout=%016llx;visits=%d;swa=%d;dspark=%d", static_cast<int>(kv_dtype_), kv_park_bytes(1),
                       static_cast<unsigned long long>(layout), strata::ink::kInkVisits, strata::ink::kInkSwaWin, (dspark_ && dspark_->ready && !dspark_->df2) ? 1 : 0);
@@ -1347,7 +1388,7 @@ public:
     bool unpark_slot(int slot, int seq_len, ParkedState& st) override {
         if (!initialized_ || model_.ls_active || slot < 0 || slot >= max_slots_ || slot >= (int)prompt_ckpts_.size()) return false;
         auto* parked = dynamic_cast<CudaParked*>(&st);
-        if (!parked || !parked->ck.valid || parked->ck.seq_len != seq_len || parked->kv.size() != kv_park_bytes(seq_len)) return false;
+        if (!parked || !validate_parked_meta(*parked, seq_len)) return false;
         // The global K/V grows with the context: an engine that has just started (a conversation read back from a file) has not grown it to this conversation yet; the session that parked
         // a conversation in memory had. Grow it first (the same call the decode paths make); false (no room) = the caller reads the prompt from the start.
         if (!runner_->ensure_global_kv_cap(seq_len + 1)) return false;
@@ -1802,7 +1843,7 @@ public:
                     INK_CK(cudaMemcpyAsync(runner_->d_acc_path, path, (size_t)M * 4, cudaMemcpyHostToDevice, runner_->st));
                     strata::ink::k_ink_commit_sconv_all48<<<dim3(strata::ink::kInkVisits, 4), 256, 0, runner_->st>>>(
                         runner_->d_sconv_pool_arr, runner_->d_stage_sconv, runner_->d_acc_path, M, slot, runner_->max_slots, runner_->tree_cap);
-                    strata::ink::k_ink_commit_kv_all48<<<dim3(strata::ink::kInkVisits, strata::ink::kInkKVHeads), 128, 0, runner_->st>>>(
+                    strata::ink::launch_ink_commit_kv_all48(runner_->kv_desc[0].kv_fmt, dim3(strata::ink::kInkVisits, strata::ink::kInkKVHeads), runner_->st,
                         runner_->d_kv_desc_arr, runner_->d_stage_k, runner_->d_stage_v, runner_->d_acc_path, p0, M, slot, runner_->tree_cap);
                     runner_->elastic_kv.commit_tier2_tree(
                         runner_->d_stage_k, runner_->d_stage_v, runner_->d_acc_path, p0, M, slot, runner_->tree_cap, runner_->st);
@@ -2154,7 +2195,7 @@ public:
             INK_CK(cudaMemcpyAsync(runner_->d_acc_path, path, (size_t)n_emit * 4, cudaMemcpyHostToDevice, runner_->st));
             strata::ink::k_ink_commit_sconv_all48<<<dim3(strata::ink::kInkVisits, 4), 256, 0, runner_->st>>>(
                 runner_->d_sconv_pool_arr, runner_->d_stage_sconv, runner_->d_acc_path, n_emit, 0, runner_->max_slots, runner_->tree_cap);
-            strata::ink::k_ink_commit_kv_all48<<<dim3(strata::ink::kInkVisits, strata::ink::kInkKVHeads), 128, 0, runner_->st>>>(
+            strata::ink::launch_ink_commit_kv_all48(runner_->kv_desc[0].kv_fmt, dim3(strata::ink::kInkVisits, strata::ink::kInkKVHeads), runner_->st,
                 runner_->d_kv_desc_arr, runner_->d_stage_k, runner_->d_stage_v, runner_->d_acc_path, anchor_pos, n_emit, 0, runner_->tree_cap);
             runner_->elastic_kv.commit_tier2_tree(
                 runner_->d_stage_k, runner_->d_stage_v, runner_->d_acc_path, anchor_pos, n_emit, 0, runner_->tree_cap, runner_->st);
@@ -2525,7 +2566,7 @@ public:
         INK_CK(cudaMemcpyAsync(runner_->d_acc_path, path, (size_t)n_emit * 4, cudaMemcpyHostToDevice, runner_->st));
         strata::ink::k_ink_commit_sconv_all48<<<dim3(strata::ink::kInkVisits, 4), 256, 0, runner_->st>>>(
             runner_->d_sconv_pool_arr, runner_->d_stage_sconv, runner_->d_acc_path, n_emit, 0, runner_->max_slots, runner_->tree_cap);
-        strata::ink::k_ink_commit_kv_all48<<<dim3(strata::ink::kInkVisits, strata::ink::kInkKVHeads), 128, 0, runner_->st>>>(
+        strata::ink::launch_ink_commit_kv_all48(runner_->kv_desc[0].kv_fmt, dim3(strata::ink::kInkVisits, strata::ink::kInkKVHeads), runner_->st,
             runner_->d_kv_desc_arr, runner_->d_stage_k, runner_->d_stage_v, runner_->d_acc_path, anchor_pos, n_emit, 0, runner_->tree_cap);
         runner_->elastic_kv.commit_tier2_tree(
             runner_->d_stage_k, runner_->d_stage_v, runner_->d_acc_path, anchor_pos, n_emit, 0, runner_->tree_cap, runner_->st);
@@ -2956,23 +2997,25 @@ private:
     struct CudaParked final : ParkedState {
         PromptCkpt ck;
         std::vector<uint8_t> kv;
+        int32_t kv_dtype = -1;
+        uint64_t layout_hash = 0;
         size_t bytes() const override {
             return kv.size() + ck.sconv.size() * sizeof(float) + ck.swa_k.size() + ck.swa_v.size() + ck.swa_ksc.size() + ck.swa_vsc.size()
                  + ck.dspark_k.size() + ck.dspark_v.size() + ck.dspark_frnn.size() * sizeof(float);
         }
-        // 0.2.25 item 1 (--conversation-cache-dir): the file payload. Little-endian host layout: "CPK1", {seq_len, swa_start, swa_len, has_dspark} as int32, nine uint64 element counts
-        // (sconv floats, swa_k, swa_v, swa_ksc, swa_vsc bytes, dspark_k, dspark_v bytes, dspark_frnn floats, kv bytes), then the nine arrays in that order. The identity string of the file
-        // (conversation_identity) decides whether the bytes mean the same on the engine that reads them; from_bytes() only checks that they are well formed.
-        static constexpr uint32_t kMagic = 0x314B5043u;
+        // 0.2.25 item 1 (--conversation-cache-dir): the file payload. Little-endian host layout: "CPK2", {seq_len, swa_start, swa_len, has_dspark, kv_dtype} as int32,
+        // layout_hash as uint64 (matching conversation_identity), nine uint64 element counts (sconv floats, swa_k, swa_v, swa_ksc, swa_vsc bytes, dspark_k, dspark_v bytes,
+        // dspark_frnn floats, kv bytes), then the nine arrays in that order. Embedding kv_dtype + layout_hash protects raw parked_from_bytes/unpark_slot against equal-size format aliasing (e.g. FP16 vs BF16).
+        static constexpr uint32_t kMagic = 0x324B5043u;  // "CPK2"
         bool serialize(std::vector<uint8_t>& out) const override {
-            if (!ck.valid) return false;
+            if (!ck.valid || kv_dtype < 0 || layout_hash == 0) return false;
             out.clear();
-            out.reserve(bytes() + 128);
+            out.reserve(bytes() + 144);
             auto put = [&](const void* p, size_t n) { const uint8_t* b = static_cast<const uint8_t*>(p); out.insert(out.end(), b, b + n); };
-            const int32_t hdr[4] = { ck.seq_len, ck.swa_start, ck.swa_len, ck.has_dspark ? 1 : 0 };
+            const int32_t hdr[5] = { ck.seq_len, ck.swa_start, ck.swa_len, ck.has_dspark ? 1 : 0, kv_dtype };
             const uint64_t cnt[9] = { ck.sconv.size(), ck.swa_k.size(), ck.swa_v.size(), ck.swa_ksc.size(), ck.swa_vsc.size(),
                                       ck.dspark_k.size(), ck.dspark_v.size(), ck.dspark_frnn.size(), kv.size() };
-            put(&kMagic, 4); put(hdr, sizeof hdr); put(cnt, sizeof cnt);
+            put(&kMagic, 4); put(hdr, sizeof hdr); put(&layout_hash, sizeof layout_hash); put(cnt, sizeof cnt);
             put(ck.sconv.data(), ck.sconv.size() * sizeof(float));
             put(ck.swa_k.data(), ck.swa_k.size()); put(ck.swa_v.data(), ck.swa_v.size());
             put(ck.swa_ksc.data(), ck.swa_ksc.size()); put(ck.swa_vsc.data(), ck.swa_vsc.size());
@@ -2982,15 +3025,18 @@ private:
             return true;
         }
         static std::unique_ptr<CudaParked> from_bytes(const uint8_t* p, size_t n) {
-            constexpr size_t kHead = 4 + 4 * 4 + 9 * 8;
+            constexpr size_t kHead = 4 + 5 * 4 + 8 + 9 * 8;
             uint32_t magic = 0;
-            int32_t hdr[4];
+            int32_t hdr[5];
+            uint64_t lh = 0;
             uint64_t cnt[9];
             if (!p || n < kHead) return nullptr;
             std::memcpy(&magic, p, 4);
             std::memcpy(hdr, p + 4, sizeof hdr);
-            std::memcpy(cnt, p + 4 + sizeof hdr, sizeof cnt);
-            if (magic != kMagic || hdr[0] <= 0 || hdr[1] < 0 || hdr[2] < 0 || (hdr[3] != 0 && hdr[3] != 1)) return nullptr;
+            std::memcpy(&lh, p + 4 + sizeof hdr, sizeof lh);
+            std::memcpy(cnt, p + 4 + sizeof hdr + sizeof lh, sizeof cnt);
+            if (magic != kMagic || hdr[0] <= 0 || hdr[1] < 0 || hdr[2] < 0 ||
+                (hdr[3] != 0 && hdr[3] != 1) || hdr[4] < 0 || lh == 0) return nullptr;
             const size_t mul[9] = { sizeof(float), 1, 1, 1, 1, 1, 1, sizeof(float), 1 };
             size_t total = kHead;
             for (int i = 0; i < 9; ++i) {                                  // each count against what is left, so a damaged count cannot overflow the sum
@@ -3000,6 +3046,7 @@ private:
             if (total != n) return nullptr;
             auto cp = std::make_unique<CudaParked>();
             cp->ck.seq_len = hdr[0]; cp->ck.swa_start = hdr[1]; cp->ck.swa_len = hdr[2]; cp->ck.has_dspark = hdr[3] == 1;
+            cp->kv_dtype = hdr[4]; cp->layout_hash = lh;
             const uint8_t* q = p + kHead;
             auto take = [&](auto& vec, size_t elems, size_t esz) { vec.resize(elems); if (elems) std::memcpy(vec.data(), q, elems * esz); q += elems * esz; };
             take(cp->ck.sconv, cnt[0], sizeof(float));
@@ -3011,6 +3058,38 @@ private:
             return cp;
         }
     };
+    bool validate_parked_meta(const CudaParked& cp, int expected_seq_len) const noexcept {
+        if (!runner_ || !cp.ck.valid || cp.ck.seq_len <= 0 || cp.ck.seq_len > eff_max_ctx_) return false;
+        if (expected_seq_len > 0 && cp.ck.seq_len != expected_seq_len) return false;
+        if (cp.kv_dtype != static_cast<int32_t>(kv_dtype_)) return false;
+        if (cp.layout_hash != kv_layout_hash()) return false;
+        if (cp.kv.size() != kv_park_bytes(cp.ck.seq_len)) return false;
+        if (cp.ck.sconv.size() != (size_t)strata::ink::kInkVisits * 3 * strata::ink::kInkSconvCh) return false;
+        const int exp_swa_start = std::max(0, cp.ck.seq_len - strata::ink::kInkSwaWin);
+        const int exp_swa_len = cp.ck.seq_len - exp_swa_start;
+        if (cp.ck.swa_start != exp_swa_start || cp.ck.swa_len != exp_swa_len) return false;
+        size_t exp_sk = 0, exp_sv = 0, exp_sksc = 0, exp_svsc = 0;
+        for (int v = 0; v < strata::ink::kInkVisits; ++v) {
+            const auto& kv = runner_->kv_desc[v];
+            if (!kv.is_swa) continue;
+            if (strata::ink::ink_kv_is_16bit(kv.kv_fmt)) {
+                const size_t rb = (size_t)strata::ink::kInkKVDim * sizeof(__half);
+                exp_sk += (size_t)exp_swa_len * rb;
+                exp_sv += (size_t)exp_swa_len * rb;
+            } else {
+                const size_t scb = strata::ink::ink_kv_sc_floats_per_pos(kv.kv_fmt) * sizeof(float);
+                exp_sk   += (size_t)exp_swa_len * strata::ink::ink_kv_k_row_bytes(kv.kv_fmt);
+                exp_sv   += (size_t)exp_swa_len * strata::ink::ink_kv_v_row_bytes(kv.kv_fmt);
+                exp_sksc += (size_t)exp_swa_len * scb;
+                exp_svsc += (size_t)exp_swa_len * scb;
+            }
+        }
+        if (cp.ck.swa_k.size() != exp_sk || cp.ck.swa_v.size() != exp_sv ||
+            cp.ck.swa_ksc.size() != exp_sksc || cp.ck.swa_vsc.size() != exp_svsc) {
+            return false;
+        }
+        return true;
+    }
 
     bool initialized_ = false;
     int gpu_id_ = 0;

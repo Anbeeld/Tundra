@@ -33,9 +33,9 @@ __global__ void partial(Cache c,int rows,int chunk,const B *q,Partial *p) {
                 if(token<end) {
                     int slot=c.index(token,group);
                     if(Global) {
-                        int b=slot*4+d/32;
-                        keys[i]=((KV32*)c.k)[b].get(d%32);
-                        values[i]=((KV32*)c.v)[b].get(d%32);
+                        const KvFormat fmt=c.resolved_fmt();
+                        keys[i]=dequant_elem(c.k,slot,d,fmt);
+                        values[i]=dequant_elem(c.v,slot,d,fmt);
                     } else {
                         keys[i]=((B*)c.k)[slot*128+d];
                         values[i]=((B*)c.v)[slot*128+d];
@@ -126,8 +126,9 @@ __global__ void query_warp(Cache c,int chunk,const B* q,Partial* p){
             int off=slot*128+j*32+lane;
             float k;
             if constexpr(Global){
-                k=float(((KV32*)c.k)[off/32].get(lane));
-                y[j]=float(((KV32*)c.v)[off/32].get(lane));
+                const KvFormat fmt=c.resolved_fmt();
+                k=float(dequant_elem(c.k,slot,j*32+lane,fmt));
+                y[j]=float(dequant_elem(c.v,slot,j*32+lane,fmt));
             }else{
                 k=float(((B*)c.k)[off]);y[j]=float(((B*)c.v)[off]);
             }
@@ -147,23 +148,29 @@ __global__ void query_warp(Cache c,int chunk,const B* q,Partial* p){
 }
 
 // Slow control: scalar FP32 QK, normalized FP32 probabilities and FP32
-// weighted sum. The first part uses a full buffer so the KV ring is never
-// read outside the live prefix. No tensor-core rounding of probabilities.
+// weighted sum. Dynamic shared memory holds a[chunk] up to kMaxAttentionChunk
+// so long contexts (e.g. 256K with chunk=2048/4096) never overflow.
+static_assert(size_t(kMaxAttentionChunk)*sizeof(float)+128*sizeof(float)+16<=48*1024,
+              "ordered_attention shared memory must fit within 48 KiB");
 template<bool Global>
 __global__ void ordered_attention(Cache c,int chunk,const B* query,Partial* p){
+    extern __shared__ float a[];
+    __shared__ float q[128],mass,peak;
     int r=blockIdx.z,h=blockIdx.y,d=threadIdx.x,pos=*c.pos+r;
-    int first=(Global?0:max(0,pos-2047))+blockIdx.x*chunk;
+    int first=(Global?0:max(0,pos-2047))+(c.first+int(blockIdx.x))*chunk;
     int n=min(pos+1-first,chunk);
-    auto& dst=p[(r*c.heads+h)*gridDim.x+blockIdx.x];
-    if(n<=0||(c.error&&*c.error)){if(!d)dst.mass=0;return;}
-    __shared__ float a[1024],q[128],mass,peak;
+    int stride=c.stride?c.stride:int(gridDim.x);
+    auto& dst=p[(r*c.heads+h)*stride+blockIdx.x];
+    if(n<=0||chunk>kMaxAttentionChunk||(c.error&&*c.error)){if(!d)dst.mass=0;return;}
     q[d]=float(query[(r*c.heads+h)*128+d]);
     __syncthreads();
     for(int j=d;j<n;j+=128){
-        int off=c.index(first+j,h/16)*128;
+        int slot=c.index(first+j,h/16);
+        int off=slot*128;
         float v=0;
+        const KvFormat fmt=c.resolved_fmt();
         for(int k=0;k<128;k++){
-            float key=Global?float(((KV32*)c.k)[(off+k)/32].get(k%32)):float(((B*)c.k)[off+k]);
+            float key=Global?float(dequant_elem(c.k,slot,k,fmt)):float(((B*)c.k)[off+k]);
             v=__fmaf_rn(q[k],key,v);
         }
         a[j]=v*0.08838834764831845f;
@@ -188,8 +195,9 @@ __global__ void ordered_attention(Cache c,int chunk,const B* query,Partial* p){
     __syncthreads();
     float inv=1.f/mass,y=0;
     for(int j=0;j<n;j++){
-        int off=c.index(first+j,h/16)*128+d;
-        float val=Global?float(((KV32*)c.v)[off/32].get(d%32)):float(((B*)c.v)[off]);
+        int slot=c.index(first+j,h/16);
+        int off=slot*128+d;
+        float val=Global?float(dequant_elem(c.v,slot,d,c.resolved_fmt())):float(((B*)c.v)[off]);
         y=__fmaf_rn(a[j]*inv,val,y);
     }
     dst.y[d]=y;
@@ -297,7 +305,15 @@ __global__ void post(B* out,Quant z){
     emit(v,N*512,nullptr,z);
 }
 template<int G,bool S> auto pick(const Cache& c){
-    return !c.global?flash<false,G,S,false,false>:c.wide?flash<true,G,S,false,true>:flash<true,G,S,false,false>;
+    if(!c.global)return flash<false,G,S,false,KvFormat::Q4>;
+    switch(c.resolved_fmt()){
+        case KvFormat::Int8: return flash<true,G,S,false,KvFormat::Int8>;
+        case KvFormat::Fp8:  return flash<true,G,S,false,KvFormat::Fp8>;
+        case KvFormat::Bf16: return flash<true,G,S,false,KvFormat::Bf16>;
+        case KvFormat::Fp16: return flash<true,G,S,false,KvFormat::Fp16>;
+        case KvFormat::Q4:
+        default:             return flash<true,G,S,false,KvFormat::Q4>;
+    }
 }
 template<int G,bool S>
 void launch(Cache c,int m,int chunk,const B *q,Partial *p,cudaStream_t stream){
@@ -306,7 +322,9 @@ void launch(Cache c,int m,int chunk,const B *q,Partial *p,cudaStream_t stream){
 }
 constexpr int smem=(16*16+16)*128*2;
 void init_attention() {
-    for(auto f:{parallel_slab<true,true>,parallel_slab<true,false>,parallel_slab<false,false>}){
+    for(auto f:{parallel_slab<true,KvFormat::Q4>,parallel_slab<true,KvFormat::Int8>,
+                parallel_slab<true,KvFormat::Fp8>,parallel_slab<true,KvFormat::Bf16>,
+                parallel_slab<true,KvFormat::Fp16>,parallel_slab<false,KvFormat::Q4>}){
         auto e=cudaFuncSetAttribute(f,cudaFuncAttributeMaxDynamicSharedMemorySize,sizeof(SlabTile));
         if(e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));
     }
@@ -322,16 +340,44 @@ void run(Cache c,int m,int chunk,const B *q,Partial *p,cudaStream_t stream) {
 }
 void attention(Cache c,int m,int chunk,const B *q,const B *gate,B *out,
                Partial *p,Quant z,cudaStream_t stream) {
+    chunk=unified_chunk(c,chunk);
+    static const bool ordered=std::getenv("GLIMMER_STRICT_FP32")!=nullptr;
     // One query row has no parallelism besides its splits. Spread them over
     // the SMs, within the limit of the coefficient table in combine(). Packed
-    // weights keep the common splits, so cached and new prompts agree exactly.
+    // weights and selectable GGUF raw KV formats keep common splits so cached,
+    // cold, serial (M=1), and speculative (M=16) paths agree bit-for-bit.
     if(c.fine&&m==1&&chunk>16)
         for(int k=16;k<=chunk;k*=2)if(splits(c,k)<=1024){chunk=k;break;}
-    if(c.cells&&m>1&&m<=128&&out&&splits(c,chunk)>c.cells/(m*c.heads)){
+    if(m<1 || m>128 || (chunk!=16 && chunk!=32 && chunk!=64 && chunk!=128 && chunk!=256 && chunk!=512 && chunk!=1024 && chunk!=2048 && chunk!=4096)
+       || (c.heads!=8 && c.heads!=16 && c.heads!=32))
+        throw std::invalid_argument("attention geometry");
+    const int n_splits=splits(c,chunk);
+    const int room=c.cells?(c.cells/(m*c.heads)):0;
+    if(c.cells&&out&&(n_splits>room||n_splits>1024)){
         auto turns=waves(c,m,chunk);
+        if(ordered&&chunk>kMaxAttentionChunk)
+            throw std::invalid_argument("strict FP32 attention chunk exceeds buffer");
         fold_waves(c,m,chunk,turns,p,stream,[&](Cache v,int count,Partial* dst){
-            dim3 grid(count,c.heads/4,(m+15)/16);
-            pick<4,false>(c)<<<grid,128,0,stream>>>(v,m,chunk,q,dst,nullptr,nullptr);
+            if(ordered){
+                dim3 grid(count,c.heads,m);
+                const size_t smem_bytes=size_t(chunk)*sizeof(float);
+                if(c.global)ordered_attention<true><<<grid,128,smem_bytes,stream>>>(v,chunk,q,dst);
+                else ordered_attention<false><<<grid,128,smem_bytes,stream>>>(v,chunk,q,dst);
+            }else if(m==1){
+                if(count<=256){
+                    dim3 grid(count,c.heads/4,1);
+                    pick<4,true>(c)<<<grid,32,0,stream>>>(v,m,chunk,q,dst,nullptr,nullptr);
+                }else if(c.heads==8){
+                    dim3 grid(count,1,1);
+                    pick<8,true>(c)<<<grid,32,0,stream>>>(v,m,chunk,q,dst,nullptr,nullptr);
+                }else{
+                    dim3 grid(count,c.heads/16,1);
+                    pick<16,true>(c)<<<grid,32,0,stream>>>(v,m,chunk,q,dst,nullptr,nullptr);
+                }
+            }else{
+                dim3 grid(count,c.heads/4,(m+15)/16);
+                pick<4,false>(c)<<<grid,128,0,stream>>>(v,m,chunk,q,dst,nullptr,nullptr);
+            }
         });
         combine<<<m*c.heads,128,0,stream>>>(turns.merged,p,gate,out,turns.stride);
         if(z.a||z.amax){
@@ -341,34 +387,44 @@ void attention(Cache c,int m,int chunk,const B *q,const B *gate,B *out,
         }
         return;
     }
-    if(m<1 || m>128 || (chunk!=16 && chunk!=32 && chunk!=64 && chunk!=128 && chunk!=256 && chunk!=512 && chunk!=1024)
-       || (c.heads!=8 && c.heads!=16 && c.heads!=32))
-        throw std::invalid_argument("attention geometry");
     static const bool grouped=std::getenv("GLIMMER_LEGACY_ATTENTION")!=nullptr;
     static const bool plain=std::getenv("GLIMMER_WARP_ATTENTION")!=nullptr;
     // More independent CTAs beat the extra KV reuse on SM86 at H=32.
     // Keep the wide tiles selectable for TP and occupancy experiments.
     static const int override_gqa=getenv("GLIMMER_GQA")?atoi(getenv("GLIMMER_GQA")):0;
     const int pack=override_gqa?override_gqa:(c.global?4:2);
-    static const bool ordered=std::getenv("GLIMMER_STRICT_FP32")!=nullptr;
-    if(c.wide&&(ordered||grouped||plain))throw std::invalid_argument("diagnostic attention reads 4-bit KV");
     // One resident 87 KiB CTA per SM. Once there are more than 82
     // populated tiles, GQA sharing wins back throughput.
     static const int slab=getenv("GLIMMER_SLAB")?atoi(getenv("GLIMMER_SLAB")):-1;
     const bool few=splits(c,chunk)*c.heads<=82;
     if((slab>=0?slab:few)&&!ordered&&!override_gqa&&!grouped&&!plain&&m==16&&chunk==256){
         dim3 grid(splits(c,chunk),c.heads);
-        (!c.global?parallel_slab<false,false>:c.wide?parallel_slab<true,true>:parallel_slab<true,false>)
-            <<<grid,512,sizeof(SlabTile),stream>>>(c,q,p);
+        auto fn=parallel_slab<false,KvFormat::Q4>;
+        if(c.global){
+            switch(c.resolved_fmt()){
+                case KvFormat::Int8: fn=parallel_slab<true,KvFormat::Int8>; break;
+                case KvFormat::Fp8:  fn=parallel_slab<true,KvFormat::Fp8>;  break;
+                case KvFormat::Bf16: fn=parallel_slab<true,KvFormat::Bf16>; break;
+                case KvFormat::Fp16: fn=parallel_slab<true,KvFormat::Fp16>; break;
+                case KvFormat::Q4:
+                default:             fn=parallel_slab<true,KvFormat::Q4>;   break;
+            }
+        }
+        fn<<<grid,512,sizeof(SlabTile),stream>>>(c,q,p);
     }else if(ordered){
+        if(chunk>kMaxAttentionChunk)
+            throw std::invalid_argument("strict FP32 attention chunk exceeds buffer");
+        if(c.cells&&splits(c,chunk)>c.cells/(m*c.heads))
+            throw std::invalid_argument("strict FP32 attention workspace");
         dim3 grid(splits(c,chunk),c.heads,m);
-        if(c.global)ordered_attention<true><<<grid,128,0,stream>>>(c,chunk,q,p);
-        else ordered_attention<false><<<grid,128,0,stream>>>(c,chunk,q,p);
+        const size_t smem_bytes=size_t(chunk)*sizeof(float);
+        if(c.global)ordered_attention<true><<<grid,128,smem_bytes,stream>>>(c,chunk,q,p);
+        else ordered_attention<false><<<grid,128,smem_bytes,stream>>>(c,chunk,q,p);
     }else if(m>16||(!grouped&&!plain)){
         if(m==1){
             // A CTA is one warp here. Share the KV load among all heads of a
             // group only once the splits alone fill the SMs.
-            if(c.fine&&splits(c,chunk)<=256)launch<4,true>(c,m,chunk,q,p,stream);
+            if(splits(c,chunk)<=256)launch<4,true>(c,m,chunk,q,p,stream);
             else if(c.heads==8)launch<8,true>(c,m,chunk,q,p,stream);
             else launch<16,true>(c,m,chunk,q,p,stream);
         }else if(pack==16&&c.heads>=16)launch<16,false>(c,m,chunk,q,p,stream);

@@ -125,7 +125,8 @@ void print_usage() {
         "  --vram-reserve-gb F    VRAM headroom per GPU in GiB (default: 0.375)\n"
         "  --elastic 0|1          CUDA VMM KV borrowing (automatic above 32768 tokens on CUDA)\n"
         "  --kv-init N            Initial mapped KV tokens when --elastic 1 (default: 4096)\n"
-        "  --kv bf16|q8_0|q4_0    DSA KV format (default: q8_0 above 32768 tokens, bf16 otherwise)\n"
+        "  --kv-type F, --kv F    K/V: auto (q8_0 above 32768, else bf16), bf16/fp16, fp8, q8/int8, q4/int4\n"
+        "                         Index stays BF16 for every format; --kv-type=F also accepted\n"
         "  --promote N            Dynamic LRU expert promotion threshold in decode (default: 3, 0 = off)\n"
         "  --expert-profile P     Hot-expert preload: auto (writable cache) | off | PATH (read-only)\n"
         "  --overlap 0|1          Shortcut MoE CPU/GPU overlap (default: 1)\n"
@@ -764,7 +765,8 @@ int main(int argc, char** argv) {
     int bench_tg = 128;
     int bench_repeats = 1;
     bool explicit_gpu_ids = false, prompt_cache = true;
-    bool elastic_given = false, kv_given = false;
+    bool elastic_given = false;
+    std::optional<std::string> kv;
     bool peer_auto = false;
     int num_gpus_flag = -1;
     float temp = 0.0f, top_p = 1.0f, min_p = 0.005f;
@@ -814,18 +816,8 @@ int main(int argc, char** argv) {
             elastic_given = true;
         }
         else if (a == "--kv-init") opts.kv_init_tokens = std::max(256, std::atoi(nx().c_str()));
-        else if (a == "--kv") {
-            std::string v = nx();
-            for (char& ch : v) ch = (char)std::tolower((unsigned char)ch);
-            if (v == "bf16" || v == "f16" || v == "fp16") opts.kv_type = strata::nemochonk::NcKvType::BF16;
-            else if (v == "q8_0" || v == "q8") opts.kv_type = strata::nemochonk::NcKvType::Q8_0;
-            else if (v == "q4_0" || v == "q4") opts.kv_type = strata::nemochonk::NcKvType::Q4_0;
-            else {
-                std::fprintf(stderr, "Unknown --kv format '%s' (expected bf16, q8_0, or q4_0)\n", v.c_str());
-                return 2;
-            }
-            kv_given = true;
-        }
+        else if (a == "--kv" || a == "--kv-type") kv = nx();
+        else if (a.rfind("--kv-type=", 0) == 0 || a.rfind("--kv=", 0) == 0) kv = a.substr(a.find('=') + 1);
         else if (a == "--promote") opts.promote_thresh = std::atoi(nx().c_str());
         else if (a == "--expert-profile") opts.expert_profile = nx();
         else if (a == "--overlap") opts.shortcut_overlap = (std::atoi(nx().c_str()) != 0);
@@ -852,6 +844,8 @@ int main(int argc, char** argv) {
         else { std::fprintf(stderr, "Unknown argument: %s\n", a.c_str()); print_usage(); return 2; }
     }
 
+    if (!strata::nemochonk::nc_parse_kv(strata::nemochonk::nc_kv_env(kv, do_info), opts.kv_type, opts.max_ctx > 32768))
+        return 2;
     if (opts.model_dir.empty()) {
         std::fprintf(stderr, "ERROR: --model DIR is required\n");
         print_usage();
@@ -915,7 +909,6 @@ int main(int argc, char** argv) {
     }
 
     if (opts.max_ctx > 32768) {
-        if (!kv_given) opts.kv_type = strata::nemochonk::NcKvType::Q8_0;
 #ifndef NEMOCHONK_HIP
         if (!elastic_given) opts.elastic = true;
 #endif

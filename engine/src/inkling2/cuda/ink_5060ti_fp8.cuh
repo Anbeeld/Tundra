@@ -1392,6 +1392,13 @@ __global__ void __launch_bounds__(128) k_flash_gqa_pf_fp16acc(
                     const __half* p = is_k ? (use_host ? kv.h_k_f16 : kv.k_f16) : (use_host ? kv.h_v_f16 : kv.v_f16);
                     const uint2 h2 = *reinterpret_cast<const uint2*>(p + base);
                     dptr[0] = h2.x; dptr[1] = h2.y;
+                } else if (kv.kv_fmt == 4) {
+                    const __half* p = is_k ? (use_host ? kv.h_k_f16 : kv.k_f16) : (use_host ? kv.h_v_f16 : kv.v_f16);
+                    const uint2 b2 = *reinterpret_cast<const uint2*>(p + base);
+                    const float2 f0 = ink_bf16x2_u32_to_f32x2(b2.x);
+                    const float2 f1 = ink_bf16x2_u32_to_f32x2(b2.y);
+                    dptr[0] = pack_fp16x2_rn(f0.x, f0.y);
+                    dptr[1] = pack_fp16x2_rn(f1.x, f1.y);
                 } else if (kv.kv_fmt == 1) {
                     const uint8_t* p = is_k ? (use_host ? kv.h_k_f8 : kv.k_f8) : (use_host ? kv.h_v_f8 : kv.v_f8);
                     const __half2 sc2 = __float2half2_rn((is_k ? (use_host ? kv.h_k_sc : kv.k_sc) : (use_host ? kv.h_v_sc : kv.v_sc))[hbase]);
@@ -1400,6 +1407,20 @@ __global__ void __launch_bounds__(128) k_flash_gqa_pf_fp16acc(
                     const __half2 h1 = __hmul2(fp8x2_to_h2((uint16_t)(u >> 16)), sc2);
                     dptr[0] = *reinterpret_cast<const uint32_t*>(&h0);
                     dptr[1] = *reinterpret_cast<const uint32_t*>(&h1);
+                } else if (kv.kv_fmt == 5) {
+                    const uint8_t* p = is_k ? (use_host ? kv.h_k_f8 : kv.k_f8) : (use_host ? kv.h_v_f8 : kv.v_f8);
+                    const float* sc_base = is_k ? (use_host ? kv.h_k_sc : kv.k_sc) : (use_host ? kv.h_v_sc : kv.v_sc);
+                    const float sc = __half2float(reinterpret_cast<const __half*>(sc_base + hbase * 2u)[d4 >> 3]);
+                    const uint32_t u = *reinterpret_cast<const uint32_t*>(p + base);
+                    dptr[0] = pack_fp16x2_rn((float)(int8_t)(u & 0xFFu) * sc, (float)(int8_t)((u >> 8) & 0xFFu) * sc);
+                    dptr[1] = pack_fp16x2_rn((float)(int8_t)((u >> 16) & 0xFFu) * sc, (float)(int8_t)(u >> 24) * sc);
+                } else if (kv.kv_fmt == 6) {
+                    const uint8_t* p = is_k ? (use_host ? kv.h_k_f8 : kv.k_f8) : (use_host ? kv.h_v_f8 : kv.v_f8);
+                    const float* sc_base = is_k ? (use_host ? kv.h_k_sc : kv.k_sc) : (use_host ? kv.h_v_sc : kv.v_sc);
+                    const float2 sm = __half22float2(reinterpret_cast<const __half2*>(sc_base + hbase * 2u)[d4 >> 4]);
+                    const uint16_t vp = *reinterpret_cast<const uint16_t*>(p + hbase * (D / 2) + (size_t)d4 * 2);
+                    dptr[0] = pack_fp16x2_rn(fmaf((float)(vp & 0xFu), sm.x, sm.y), fmaf((float)((vp >> 4) & 0xFu), sm.x, sm.y));
+                    dptr[1] = pack_fp16x2_rn(fmaf((float)((vp >> 8) & 0xFu), sm.x, sm.y), fmaf((float)((vp >> 12) & 0xFu), sm.x, sm.y));
                 } else if (kv.kv_fmt == 2 || is_k) {
                     const uint8_t* p = is_k ? (use_host ? kv.h_k_f8 : kv.k_f8) : (use_host ? kv.h_v_f8 : kv.v_f8);
                     const float sc = (is_k ? (use_host ? kv.h_k_sc : kv.k_sc) : (use_host ? kv.h_v_sc : kv.v_sc))[hbase];

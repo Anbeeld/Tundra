@@ -56,6 +56,11 @@ SWA_RING_LAYERS = 30
 SWA_RING_WINDOW = 512
 SWA_KV_FP16_B_PER_SLOT = 1152            # 576 halves (512 latent + 64 RoPE)
 SWA_KV_Q8_B_PER_SLOT = 672               # 512 Q8_0 (34/32) + 64 FP16 RoPE
+#: A slot's bytes for a format of --kv-type (terminal/modular_flags.py) on a program that has the flag: rows of its own
+#: (its kv_format.hpp).  q8 there is 528 + 64 = 592; the q8_0 of STRATA_HY4_FLASH_KV above is the row of a program
+#: before it, 544 + 128 = 672.  fp8: 512 + 64 one-byte values; q4: 4-bit values with their scales.  From the program's
+#: formula, not measured here.  `kv_type` of swa_ring_kv_gib counts with these; `kv` keeps the words of before.
+SWA_KV_TYPE_B_PER_SLOT = {"fp16": 1152, "bf16": 1152, "fp8": 576, "q8": 592, "q4": 304}
 KV_GB_PER_TOKEN = 34.7e-6        # KV + context workspace (IndexPool, workspace and Engram buffers grow with it too), per token: HY4-STRIX, Strix Halo SQ-64: (66.3 - 62.2) GiB x 1.0737 / (131072 - 4096); HY4-METAL (M5 Max): +5.0 GB from 4K to 128K, KV alone 1.9 GB of it
 DRAFTER_GB = 0.44                # the 5-layer DFly2 drafter, in Section 1 already (inside every build's dense_gb): kept here to say so, not added twice
 #: HY4-CUDA's engine decides where the Vt-free sparse-layer KV rows and IndexPool state live (plan_memory in hy4_gpu_model.hip.h): `engine_plan` below
@@ -338,12 +343,14 @@ def ssd_mode_flags(build: str, vram_gib: float | None, ram_gib: float, unified: 
     }
 
 
-def swa_ring_kv_gib(ctx: int | None = None, kv: str = "fp16") -> float:
+def swa_ring_kv_gib(ctx: int | None = None, kv: str = "fp16", kv_type=None) -> float:
     """Exact Hy4.1-Flash MLA KV footprint (GiB) with 30x512 SWA ring compaction:
     12 full-history sparse layers + 30 fixed 512-slot sliding-window rings.
-    At 128K (131,072): 1.704 GiB FP16 / 0.994 GiB (< 1.0 GiB) Q8_0 (down from 5.91 GiB without SWA rings)."""
+    At 128K (131,072): 1.704 GiB FP16 / 0.994 GiB (< 1.0 GiB) Q8_0 (down from 5.91 GiB without SWA rings).
+    `kv_type`: a format --kv-type named on a program that has the flag (SWA_KV_TYPE_B_PER_SLOT); it then decides."""
     n = DEFAULT_CONTEXT if ctx is None else int(ctx)
-    row_b = SWA_KV_Q8_B_PER_SLOT if str(kv or "").lower() in ("int8", "q8", "q8_0") else SWA_KV_FP16_B_PER_SLOT
+    row_b = SWA_KV_TYPE_B_PER_SLOT.get(str(kv_type or "").strip().lower()) or (
+        SWA_KV_Q8_B_PER_SLOT if str(kv or "").lower() in ("int8", "q8", "q8_0") else SWA_KV_FP16_B_PER_SLOT)
     return round((SWA_SPARSE_LAYERS * n + SWA_RING_LAYERS * SWA_RING_WINDOW) * row_b / (2 ** 30), 3)
 
 

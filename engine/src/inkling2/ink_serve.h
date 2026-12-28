@@ -654,13 +654,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                      static_cast<long long>(cfg.slot_cache_bytes / 1048576));
     const int64_t slot_cache_eff = slot_cache_usable ? cfg.slot_cache_bytes : 0;
     const int eff_max_ctx = (backend.effective_max_ctx() > 0) ? backend.effective_max_ctx() : cfg.bopts.max_ctx;
-    const auto kv_str = [&]() -> const char* {
-        const KvDtype kd = backend.stats().kv_dtype;
-        if (kd == KvDtype::FP8_E4M3) return "fp8";
-        if (kd == KvDtype::K8V8)     return "k8v8";
-        if (kd == KvDtype::K8V4)     return "k8v4";
-        return "fp16";
-    }();
+    const char* kv_str = kv_dtype_name(backend.stats().kv_dtype);
     proto("INFO engine=strata-inkling-%s arch=inkling2_loop backend=%s model=%s layers=%d visits=%d vocab=%d chunk=%d batch_slots=%d slot_read=1 shared_prefix=%d kv_dtype=%s drafter=%s drafting=%s images=%d image_pad=%d parallel=%d ckpt_key=1 vision_reader=%s slot_cache_mib=%d cvec=%llu",
           cfg.version.c_str(), backend.backend_name(), base.c_str(), c.n_phys, c.n_visits, V, chunk_sz,
           P, backend.supports_shared_checkpoint() ? 1 : 0, kv_str,
@@ -1077,7 +1071,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             auto st = backend.stats();
             proto("STATS active_slots=%d max_slots=%d vram_experts=%zu ram_experts=%zu total_experts=%zu kv=%s expert_selections=%llu expert_misses=%llu",
                   st.active_slots, st.max_slots, st.vram_experts_loaded, st.ram_experts_loaded, st.total_experts,
-                  st.kv_dtype == KvDtype::FP8_E4M3 ? "fp8" : "fp16",
+                  kv_dtype_name(st.kv_dtype),
                   (unsigned long long)st.expert_selections, (unsigned long long)st.expert_misses);
             return true;
         }

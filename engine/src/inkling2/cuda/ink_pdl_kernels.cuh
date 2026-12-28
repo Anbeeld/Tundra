@@ -23,6 +23,9 @@ inline void register_all() {
     ADD(k_ink_rel_table);
     ADD(k_ink_rel_table_md);
     ADD(k_ink_post_qkv_fused);
+    ADD(k_ink_post_qkv_fused_t<4>);
+    ADD(k_ink_post_qkv_fused_t<5>);
+    ADD(k_ink_post_qkv_fused_t<6>);
     ADD(k_ink_rms_norm);
     ADD(k_ink_rms_norm_3x);
     ADD(k_ink_sconv4_seq);
@@ -107,6 +110,9 @@ inline void register_all() {
         ADD(k_ink_sconv4_tree);
         ADD(k_ink_moe_reduce8_sconv_tree);
         ADD(k_ink_flash_gqa_splitk);
+        ADD(k_ink_flash_gqa_splitk_t<4>);
+        ADD(k_ink_flash_gqa_splitk_t<5>);
+        ADD(k_ink_flash_gqa_splitk_t<6>);
         ADD(k_ink_flash_gqa_merge);
         ADD(rtx5090::k_ink_attn_res_3x_fused_1cta<false>);
         ADD(rtx5090::k_ink_attn_res_3x_fused_1cta<true>);

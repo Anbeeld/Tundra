@@ -1,5 +1,6 @@
 """Run the Hy4.1 direct GGUF engine from a release or a source build."""
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,62 @@ ROOT = Path(os.getenv("TUNDRA") or os.getenv("STRATA") or HERE.parent).resolve()
 
 def setting(name):
     return os.getenv("TUNDRA_" + name, os.getenv("STRATA_" + name))
+
+
+def flags_of(tree):
+    """terminal/modular_flags.py of a tree, read from its own file, when it knows the KV formats. None for a tree
+    that has no such file and for a release from before --kv-type."""
+    path = Path(tree) / "terminal" / "modular_flags.py"
+    if not path.is_file():
+        return None
+    name = "_tundra_flags_%x" % (hash(str(path)) & 0xFFFFFFFF)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module          # its dataclasses look the module up while it is read
+    try:
+        spec.loader.exec_module(module)
+    except Exception:                   # noqa: BLE001 - a file that cannot be read is a tree without the formats
+        return None
+    finally:
+        sys.modules.pop(name, None)
+    return module if hasattr(module, "kv_type") and hasattr(module, "kv_expected") else None
+
+
+def kv_type(text):
+    """--kv-type: the canonical word of a KV format. A wrong one is refused with the list. The words are read from
+    this script's own tree, then from the release that runs: an older release has no list of them."""
+    if text == "auto":                  # nothing is read for it
+        return text
+    shared = flags_of(HERE.parent) or flags_of(ROOT)
+    if shared is None:
+        raise argparse.ArgumentTypeError("no terminal/modular_flags.py that lists the KV formats was found")
+    word = shared.kv_type(text)
+    if word is None:
+        raise argparse.ArgumentTypeError(f"one of {shared.kv_expected()} is expected, got '{text}'")
+    return word
+
+
+def kv_refusal(word, start):
+    """Why the release that runs cannot take a KV format that was named, or None. Its server reads the format with
+    its own terminal/modular_flags.py: one from before --kv-type would drop it in silence. Without that file there
+    is no server to start; a config that is only printed is then left to the server that reads it."""
+    if word in (None, "auto") or flags_of(ROOT) is not None:
+        return None
+    if not start and not (ROOT / "terminal" / "modular_flags.py").is_file():
+        return None
+    return (f"--kv-type {word}: the release at {ROOT} does not take it (its terminal/modular_flags.py is from "
+            "before the KV formats). Update the release, or leave --kv-type out")
+
+
+def server_env(word, environ=None):
+    """The environment of the server this script starts. A --kv-type that was typed, auto too, is handed on as
+    `tundra serve` hands it on (terminal/modular_flags.py): it then wins over the config's "kv_type" and over a
+    TUNDRA_KV_TYPE or STRATA_KV_TYPE of the person's. Not typed: the environment as it is."""
+    env = dict(os.environ if environ is None else environ)
+    if word is not None:
+        for prefix in ("TUNDRA_", "STRATA_"):
+            env[prefix + "KV_TYPE"], env[prefix + "KV_TYPE_FLAG"] = word, "1"
+    return env
 
 
 def engine():
@@ -83,8 +140,10 @@ def configure(a):
             if not vector:
                 raise ValueError(f"{key} requires --cvec")
             args.extend([key, str(value)])
+    # A format other than auto: the start replaces TUNDRA_HY4_FLASH_KV above with it (terminal/serve/modular_env.py).
+    named = {"kv_type": a.kv_type} if a.kv_type not in (None, "auto") else {}
     return dict(arch="hy4-flash", backend="cuda", model_name="hy4-flash", port=8080, parallel=1,
-                exe=str(engine()), cwd=str(root), tokenizer=str(root / "tokenizer"), args=args, env=env)
+                exe=str(engine()), cwd=str(root), tokenizer=str(root / "tokenizer"), args=args, env=env, **named)
 
 
 def main():
@@ -99,8 +158,14 @@ def main():
     p.add_argument("--cvec")
     p.add_argument("--cvec-scale", type=float)
     p.add_argument("--cvec-layers")
+    p.add_argument("--kv-type", "--kv", type=kv_type, default=None, metavar="FORMAT",
+                   help="how the KV cache is stored: auto (the default), fp16, bf16, fp8, q8 or q4. Typed, it wins "
+                        "over TUNDRA_KV_TYPE; auto keeps the launcher's own choice")
     p.add_argument("--print-config", action="store_true")
     a, server = p.parse_known_args()
+    refusal = kv_refusal(a.kv_type, not a.print_config)
+    if refusal:
+        p.error(refusal)
     try:
         cfg = configure(a)
     except (ValueError, OSError) as error:
@@ -112,7 +177,7 @@ def main():
         config = Path(work).resolve() / "engine.json"
         config.write_text(json.dumps(cfg))
         sys.exit(subprocess.call([sys.executable, "-m", "serve.server", "--engine", "strata",
-                                  "--config", str(config), *server], cwd=ROOT / "terminal"))
+                                  "--config", str(config), *server], cwd=ROOT / "terminal", env=server_env(a.kv_type)))
 
 
 if __name__ == "__main__":

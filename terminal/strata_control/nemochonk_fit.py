@@ -57,7 +57,10 @@ ELASTIC_KV_INIT_CTX = 16_384        # ncx CUDA elastic KV + VMM shrinkable pool:
 #: card), the RAM kept free is the profile's (2 GiB, or a fifth of the RAM; the person's own number wins), and a pool shared with the system (Strix Halo, DGX Spark, a Mac) is the free RAM less that same RAM
 #: reserve.  Earlier numbers (6 GiB for the system, 45 % of the RAM as the pinned roof, 75 % of a Mac as the pool, 8 GiB on a shared-memory PC, 0.5 GiB for experts, 0.25 GiB headroom) are gone.
 SECOND_CARD_RESERVE_GIB = F.ENGINE_VRAM_MARGIN_GIB     # the engine's margin, per card
-KV_LAYER_BYTES = {"bf16": 1280, "q8_0": 672, "q4_0": 416, "fp8": 640, "k8v4": 544}      # ncx_main.cu bf16: (ATT_HD 256 + ATT_HD 256 + IDX_HD 128) * 2 = 1280 B/layer; fp8 / k8v4 listed for reference
+#: Bytes a layer and a token of --kv's words, as ncx and the portable strata-nemochonk store them (ncx_main.cu: 2 * nc_kv_row_bytes(ATT_HD 256, format) + IDX_HD 128 * 2): the K and the V row in the format
+#: (bf16 512, q8_0 272, q4_0 144: values in blocks of 32 with a 16-bit scale) and the index, which stays bf16 (256).  bf16: (256 + 256 + 128) * 2 = 1280; q8_0: 2 * 272 + 256 = 800; q4_0: 2 * 144 + 256 = 544.
+#: fp8 / k8v4 listed for reference.
+KV_LAYER_BYTES = {"bf16": 1280, "q8_0": 800, "q4_0": 544, "fp8": 640, "k8v4": 544}
 DSA_LAYERS = 8
 SMALL_CARD_GIB = 12.0               # a card under this starts without the drafter unless asked: its head and extra KV layer take room the experts need
 ELASTIC_ABOVE_CTX = 262_144
@@ -224,8 +227,8 @@ def plan_nemochonk(
             args += [(_flag("mtp_gguf") if str(mtp_gguf).lower().endswith(".gguf") else _flag("mtp_file")), str(mtp_gguf)]
     elif not pack:
         args += [_flag("mtp"), "0"]                      # PR #10138's plan, as it was; our packs write no --mtp flag unless drafting is opted in (the engine's own default is off)
-    if kv and kv != F.DEFAULT_KV and kv in F.KV_FORMATS:
-        args += [_flag("kv"), kv]
+    if kv and kv in F.KV_FORMATS:
+        args += [_flag("kv"), kv]                        # a format that is named is written, bf16 too: with no --kv the engine stores q8_0 above 32768 tokens (nc_main.cpp)
     if lookup and lookup > 0:
         args += [_flag("lookup"), str(int(lookup))]
     if elastic:
@@ -333,9 +336,47 @@ def memory_gb(build: str) -> float:
     return F.ALL_FILES[F.build_file(build)][0] / 1e9
 
 
-def kv_gib(ctx: int, kv: str = F.DEFAULT_KV, dmtp5: bool = True) -> float:
+#: Bytes a layer and a token of a format of --kv-type (terminal/modular_flags.py), by the program that stores it.
+#: "portable": strata-nemochonk and ncx.  The two K/V halves in the format with their scales, and the index, which
+#: stays bf16 (nc_kv.hpp nc_dsa_bytes(1, 256, 128, kv, bf16)): the rows of --kv's words above, and fp8 (2 * 256 + 256).
+#: "sm86": strata-nemochonk-sm86 stores the index in the format too: fp8 2 * 256 + 128, q8 2 * 272 + 136, q4 2 * 144 + 72.
+#: The row is the format's and the program's, whatever flag or spelling named it.
+KV_TYPE_LAYER_BYTES = {"bf16": 1280, "fp16": 1280, "fp8": 768, "q8": 800, "q4": 544}
+KV_TYPE_LAYER_BYTES_SM86 = {"bf16": 1280, "fp16": 1280, "fp8": 640, "q8": 680, "q4": 360}
+KV_TYPE_PROGRAM_BYTES = {"portable": KV_TYPE_LAYER_BYTES, "sm86": KV_TYPE_LAYER_BYTES_SM86}
+#: Every program stores fp16 as bf16: the same 16 bits, another number format.
+KV_TYPE_STORED = {"fp16": "bf16"}
+#: Every spelling of a format of --kv-type, in lower case (terminal/modular_flags.py KV_TYPES and KV_ALIASES; a test keeps them the same).
+KV_TYPE_WORDS = {"fp16": "fp16", "f16": "fp16", "bf16": "bf16", "fp8": "fp8", "fp8_e4m3": "fp8", "e4m3": "fp8",
+                 "q8": "q8", "int8": "q8", "q8_0": "q8", "i8": "q8", "q4": "q4", "int4": "q4", "q4_0": "q4", "q4_1": "q4", "i4": "q4"}
+
+
+def kv_type_word(kv_type) -> str | None:
+    """A format of --kv-type as a plan counts it, in any case and spelling (KV_TYPE_WORDS): the word the program stores it
+    under (fp16 is bf16).  None for auto, for nothing, and for a word that is not a format: the plan is then the one of `kv`."""
+    low = KV_TYPE_WORDS.get(str(kv_type or "").strip().lower())
+    return KV_TYPE_STORED.get(low, low) if low else None
+
+
+def kv_program(exe=None) -> str:
+    """The rows of an engine program, by its file's name (KV_TYPE_PROGRAM_BYTES): "sm86" for strata-nemochonk-sm86
+    (tundra-nemochonk-sm86), "portable" for every other one and for no name."""
+    name = str(exe or "").replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    return "sm86" if name.endswith("nemochonk-sm86") else "portable"
+
+
+def kv_layer_bytes(kv: str = F.DEFAULT_KV, kv_type=None, program=None) -> int:
+    """Bytes a layer and a token of the DSA K/V.  `kv_type`: a format that was named, in any spelling, counted with the row
+    of `program` ("portable", the default, or "sm86").  Without it `kv`, a word of --kv (bf16 for another model's word)."""
+    named = kv_type_word(kv_type)
+    if named:
+        return KV_TYPE_PROGRAM_BYTES.get(str(program or "").lower(), KV_TYPE_LAYER_BYTES)[named]
+    return KV_LAYER_BYTES.get(kv, KV_LAYER_BYTES["bf16"])
+
+
+def kv_gib(ctx: int, kv: str = F.DEFAULT_KV, dmtp5: bool = True, kv_type=None, program=None) -> float:
     layers = DSA_LAYERS + (1 if dmtp5 else 0)
-    return layers * KV_LAYER_BYTES.get(kv, KV_LAYER_BYTES["bf16"]) * int(ctx) / GIB
+    return layers * kv_layer_bytes(kv, kv_type, program) * int(ctx) / GIB
 
 
 def scratch_gib(card_gib: float | None = None) -> float:
@@ -441,8 +482,10 @@ def tier_flag(word) -> str:
 def plan(build: str, cards, ram_gib: float, *, ctx: int = F.DEFAULT_CONTEXT, slots: int = 1, vision: bool = True, dmtp5=None, kv: str = F.DEFAULT_KV,
          tier: str = "auto", unified: bool = False, mac: bool = False, disk_free_gib: float | None = None, vram_budget_gib: float | None = None, vision_device_choice=None,
          backend: str = "cuda", profile=None, ram_reserve_gib: float | None = None, ram_available_gib: float | None = None, vram_reserve_gib: float | None = None,
-         card: dict | None = None, vision_hold: bool = False) -> dict:
-    """`card`: the lead card's dict (name, arch: its engine class decides the drafting default, nemochonk_family.draft_arch).  The placement of one start under the Computer use rule (nemochonk_family.RAM_RESERVE_*): `profile` "performance" (the default: all video memory to experts, the system keeps 2 GiB of RAM) or
+         card: dict | None = None, vision_hold: bool = False, kv_type=None, program=None) -> dict:
+    """`kv_type`: a K/V format that was named, in any spelling (KV_TYPE_WORDS): the K/V is counted with the row `program` stores it in ("portable", the default: strata-nemochonk and ncx; "sm86":
+    strata-nemochonk-sm86; kv_program), and the plan says it under "kv_type"; `kv` stays the word of --kv, counted with its own row when no format is named.
+    `card`: the lead card's dict (name, arch: its engine class decides the drafting default, nemochonk_family.draft_arch).  The placement of one start under the Computer use rule (nemochonk_family.RAM_RESERVE_*): `profile` "performance" (the default: all video memory to experts, the system keeps 2 GiB of RAM) or
     "work" (a fifth of the RAM stays free, no video memory held back); `ram_reserve_gib` the person's own RAM reserve (wins over both); `ram_available_gib` the free RAM now (default: the RAM less what an
     idle PC uses); `vram_reserve_gib` the person's "GPU memory for other apps" (the only video memory held back).  The placement of one start.  `cards`: the usable cards' video memory in GiB (empty: no card, the processor runs everything); `ram_gib`: the PC's RAM; `unified`: one memory pool (Strix Halo,
     DGX Spark, a Mac; `mac` for the Metal share).  Returns a dict: tier (vram | hybrid | nvme), tier_mode (A | B | C), ctx, kv, slots (always 1 while the engine has no slot flag), dmtp5, vision,
@@ -454,6 +497,7 @@ def plan(build: str, cards, ram_gib: float, *, ctx: int = F.DEFAULT_CONTEXT, slo
         unified, mac, vision, dmtp5 = True, True, False, ("on" if dmtp5_wanted_metal(dmtp5) else "off")
     if kv not in F.KV_FORMATS:
         kv = F.DEFAULT_KV
+    kv_type = kv_type_word(kv_type)
     slots = max(1, min(int(slots or 1), F.PARALLEL_MAX))
     ram = max(0.0, float(ram_gib or 0.0))
     warnings: list[str] = []
@@ -498,14 +542,14 @@ def plan(build: str, cards, ram_gib: float, *, ctx: int = F.DEFAULT_CONTEXT, slo
     fixed = fixed_gib(slots, use_dmtp5, card_gib, cpu_only=not discrete and not unified, build=build)
     if discrete:
         room = vram - fixed
-        if room < kv_gib(MIN_CONTEXT * 2, kv, use_dmtp5) and use_dmtp5 and str(dmtp5).lower() not in ("on", "true", "1", "yes"):
+        if room < kv_gib(MIN_CONTEXT * 2, kv, use_dmtp5, kv_type, program) and use_dmtp5 and str(dmtp5).lower() not in ("on", "true", "1", "yes"):
             use_dmtp5 = False                     # no room for the drafter's extra KV layer: it is left out (unless the person asked for it)
             fixed = fixed_gib(slots, False, card_gib, build=build)
     elastic_limit = 32.5 if is_gsq else 24.5
     elastic = bool(discrete and str(backend or "cuda").lower() == "cuda" and want_ctx > ELASTIC_KV_INIT_CTX
                    and ((card_gib is not None and card_gib <= elastic_limit) or want_ctx > 131_072))   # ncx CUDA elastic KV + VMM shrinkable PoolArena
-    kv_total = kv_gib(want_ctx, kv, use_dmtp5)
-    kv_on_card = kv_gib(min(want_ctx, ELASTIC_KV_INIT_CTX), kv, use_dmtp5) if elastic else kv_total
+    kv_total = kv_gib(want_ctx, kv, use_dmtp5, kv_type, program)
+    kv_on_card = kv_gib(min(want_ctx, ELASTIC_KV_INIT_CTX), kv, use_dmtp5, kv_type, program) if elastic else kv_total
     vision_gib = F.gib_of(F.VISION_FILE) if vision else 0.0
     vision_ram = vision_gib if (vision and vdev == "cpu") else 0.0           # on the processor the shard's weights sit in RAM; on the card (or the shared pool) they are part of the card's use
     if discrete and vision and vdev == "gpu":
@@ -546,14 +590,14 @@ def plan(build: str, cards, ram_gib: float, *, ctx: int = F.DEFAULT_CONTEXT, slo
         # auto-drafting must never prevent a requested context from fitting when plain mode fits
         return plan(build, cards, ram_gib, ctx=ctx, slots=slots, vision=vision, dmtp5="off", kv=kv, tier=tier, unified=unified, mac=mac, disk_free_gib=disk_free_gib,
                     vram_budget_gib=vram_budget_gib, vision_device_choice=vision_device_choice, backend=backend, profile=profile, ram_reserve_gib=ram_reserve_gib,
-                    ram_available_gib=ram_available_gib, vram_reserve_gib=vram_reserve_gib, card=card)
+                    ram_available_gib=ram_available_gib, vram_reserve_gib=vram_reserve_gib, card=card, kv_type=kv_type, program=program)
     if (not use_dmtp5 and not vision_hold and discrete and vision and vdev == "gpu" and backend != "metal"
             and resident_pct * ENGINE_RESIDENT_FACTOR >= 100.0 * F.DRAFT_MIN_RESIDENT):
         # a plain start that keeps 40 % of the experts in VRAM turns the engine's speculative decoding on, whose state history is allocated after READY; with pictures on the card the engine's
         # pool had filled it and the picture reader then failed to allocate (live 0.2.35 engine, RTX 5090, 12-19): its 1.9 GiB are kept out of the budget too (serve's --vram-gib)
         return plan(build, cards, ram_gib, ctx=ctx, slots=slots, vision=vision, dmtp5=dmtp5, kv=kv, tier=tier, unified=unified, mac=mac, disk_free_gib=disk_free_gib,
                     vram_budget_gib=vram_budget_gib, vision_device_choice=vision_device_choice, backend=backend, profile=profile, ram_reserve_gib=ram_reserve_gib,
-                    ram_available_gib=ram_available_gib, vram_reserve_gib=vram_reserve_gib, card=card, vision_hold=True)
+                    ram_available_gib=ram_available_gib, vram_reserve_gib=vram_reserve_gib, card=card, vision_hold=True, kv_type=kv_type, program=program)
     need_more = 0.0
     fits = True
     if discrete:
@@ -587,7 +631,8 @@ def plan(build: str, cards, ram_gib: float, *, ctx: int = F.DEFAULT_CONTEXT, slo
             "profile": profile, "ram_reserve_gib": round(keep, 2), "ram_free_gib": round(free_ram, 2),
             "ram_budget_gib": F.pinned_ram_gib(experts, ram, ram_available_gib, profile=profile, user_reserve_gib=ram_reserve_gib, extra_gib=vision_ram + embd_ram) if not unified else 0.0,
             "experts_vram_gib": round(exp_vram, 2), "experts_ram_gib": round(exp_ram, 2), "resident_pct": round(resident_pct, 1), "fits": fits, "need_more_gib": round(need_more, 2),
-            "words": words, "warnings": warnings, "unified": bool(unified), "cards": used_cards, "source": "table"}
+            "words": words, "warnings": warnings, "unified": bool(unified), "cards": used_cards, "source": "table",
+            **({"kv_type": kv_type} if kv_type else {})}
 
 
 def describe(tier: str, vram_use: float, ram_use: float, ssd: float, exp_vram: float, experts: float, fits: bool, need_more: float, *, discrete: bool, unified: bool, cards: int = 1) -> str:
@@ -638,13 +683,16 @@ def recommend(cards, ram_gib: float, *, unified: bool = False, mac: bool = False
 def launch_plan(build: str, gpus: list[dict], ram_gib: float, *, backend: str = "cuda", ctx: int = F.DEFAULT_CONTEXT, kv: str = F.DEFAULT_KV, tier: str = "auto", unified: bool = False, mac: bool = False,
                 vision: bool = True, vision_device_choice=None, dmtp5=None, dmtp5_path=None, vision_path=None, lookup: int = 0, expert_profile: str | None = None, vram_budget_gib: float | None = None,
                 ram_budget_gib: float | None = None, cpu_threads: int | None = None, promote: int = 3, disk_free_gib: float | None = None,
-                profile=None, ram_reserve_gib: float | None = None, ram_available_gib: float | None = None, vram_reserve_mib: float | None = None, card: dict | None = None) -> dict:
-    """The whole plan of a start: our placement words and numbers (`plan`) with the engine arguments of a pack start (`pack_args`: ncx's flags, PACK_ENGINE_FLAGS).  `gpus`: dicts with index,
+                profile=None, ram_reserve_gib: float | None = None, ram_available_gib: float | None = None, vram_reserve_mib: float | None = None, card: dict | None = None,
+                kv_type=None, program=None) -> dict:
+    """`kv_type`, `program`: a K/V format that was named and the program that stores it, for `plan` (the K/V is counted with that row).
+    The whole plan of a start: our placement words and numbers (`plan`) with the engine arguments of a pack start (`pack_args`: ncx's flags, PACK_ENGINE_FLAGS).  `gpus`: dicts with index,
     vram_gb, compute_cap ... (empty for a unified-memory PC or no card).  The DMTP5 / Vision paths are written only when they are given (a file that is not there is no flag).
     Keys of `plan`, plus args, mode (single_gpu | peer_direct | split_pipeline), note, ram_needed_gb, ram_ok."""
     if backend == "metal":                               # a Mac: `--ctx N [--spec-pack DMTP5]` (METAL_ENGINE_FLAGS); no pictures, one pool; drafting on by default when the shard is there
         want = dmtp5_wanted_metal(dmtp5)
-        p = plan(build, [], ram_gib, ctx=ctx, vision=False, dmtp5="on" if want else "off", kv=kv, tier=tier, unified=True, mac=True, disk_free_gib=disk_free_gib, backend="metal")
+        p = plan(build, [], ram_gib, ctx=ctx, vision=False, dmtp5="on" if want else "off", kv=kv, tier=tier, unified=True, mac=True, disk_free_gib=disk_free_gib, backend="metal",
+                 kv_type=kv_type, program=program)
         use = bool(want and dmtp5_path)
         return {**p, "args": metal_args(p["ctx"], dmtp5_path if use else None), "mode": "metal_unified", "note": "Apple Silicon: one memory pool, Metal engine (serve line protocol)",
                 "ram_needed_gb": round(p["vram_use_gib"], 1), "ram_ok": float(ram_gib or 0) >= p["vram_use_gib"] * 0.9, "dmtp5": use, "dmtp5_planned": want, "mtp": use, "promote": 0}
@@ -652,7 +700,7 @@ def launch_plan(build: str, gpus: list[dict], ram_gib: float, *, backend: str = 
     reserve_gib = (float(vram_reserve_mib) / 1024.0) if vram_reserve_mib not in (None, "") and float(vram_reserve_mib) > 0 else None          # the person's "GPU memory for other apps"
     lead = card if isinstance(card, dict) else max((g for g in (gpus or []) if isinstance(g, dict)), key=_vram_gib, default=None)      # `card`: the lead card (also carries UMA dedicated_gb / vram_gb)
     p = plan(build, cards, ram_gib, ctx=ctx, vision=vision, dmtp5=dmtp5, kv=kv, backend=backend, tier=tier, unified=unified, mac=mac, vram_budget_gib=vram_budget_gib, disk_free_gib=disk_free_gib, vision_device_choice=vision_device_choice,
-             profile=profile, ram_reserve_gib=ram_reserve_gib, ram_available_gib=ram_available_gib, vram_reserve_gib=reserve_gib, card=lead)
+             profile=profile, ram_reserve_gib=ram_reserve_gib, ram_available_gib=ram_available_gib, vram_reserve_gib=reserve_gib, card=lead, kv_type=kv_type, program=program)
     chosen_gpus = list(gpus or [])
     if len(chosen_gpus) > MAX_GPUS:
         chosen_gpus = sorted(chosen_gpus, key=_vram_gib, reverse=True)[:MAX_GPUS]
@@ -671,7 +719,8 @@ def launch_plan(build: str, gpus: list[dict], ram_gib: float, *, backend: str = 
         chosen_gpus = [lead_gpu]
         cards = [_vram_gib(lead_gpu)]
         p = plan(build, cards, ram_gib, ctx=ctx, vision=vision, dmtp5=dmtp5, kv=kv, backend=backend, tier=tier, unified=unified, mac=mac, vram_budget_gib=vram_budget_gib, disk_free_gib=disk_free_gib,
-                 vision_device_choice=vision_device_choice, profile=profile, ram_reserve_gib=ram_reserve_gib, ram_available_gib=ram_available_gib, vram_reserve_gib=reserve_gib, card=lead_gpu)
+                 vision_device_choice=vision_device_choice, profile=profile, ram_reserve_gib=ram_reserve_gib, ram_available_gib=ram_available_gib, vram_reserve_gib=reserve_gib, card=lead_gpu,
+                 kv_type=kv_type, program=program)
         p["warnings"] = list(p["warnings"]) + [
             "Multi-GPU peer mode is CUDA-only; using the lead card with RAM offload instead."
             if str(backend or "cuda").lower() != "cuda" else

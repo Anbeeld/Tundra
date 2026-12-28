@@ -20,7 +20,11 @@ static void expect(bool ok, const char* why) {
 }
 
 int main(int argc, char** argv) try {
-    const bool tiered = !(argc == 2 && std::strcmp(argv[1], "linear") == 0);
+    if (argc > 3 || (argc >= 2 && std::strcmp(argv[1], "linear") && std::strcmp(argv[1], "tiered")))
+        throw std::invalid_argument("usage: direct_session_test [linear|tiered [auto|fp16|bf16|fp8|q8|q4]]");
+    const bool tiered = !(argc >= 2 && std::strcmp(argv[1], "linear") == 0);
+    const auto requested = argc == 3 ? parse_kv_type(argv[2], "session storage") : kKvQ8;
+    const int fmt = requested == kKvAuto ? kKvF16 : requested;
     constexpr int ctx = 262144, depth = ctx - 256, group = 4;
     Geometry g;
     g.idx_key_dim = 128;
@@ -35,7 +39,7 @@ int main(int argc, char** argv) try {
     }
     std::string err;
     KvCache kv;
-    if (!kv_cache_init_hybrid(kv, sliding, 512, 512, 64, ctx, 2048, kKvQ8, err, 1, tiered))
+    if (!kv_cache_init_hybrid(kv, sliding, 512, 512, 64, ctx, 2048, fmt, err, 1, tiered))
         throw std::runtime_error(err);
     auto ix = std::make_unique<IndexerCache>();
     if (!indexer_cache_init(*ix, indexed, g.idx_key_dim, group, ctx, err)) throw std::runtime_error(err);
@@ -75,7 +79,7 @@ int main(int argc, char** argv) try {
         };
         for (int b = 0; b < kv.n_blocks; ++b) {
             for (int pe : {0, 1}) {
-                const auto stride = pe ? kv_cache_pe_row_bytes(64, kKvQ8) : kv_cache_lat_row_bytes(512, kKvQ8);
+                const auto stride = pe ? kv_cache_pe_row_bytes(64, fmt) : kv_cache_lat_row_bytes(512, fmt);
                 void* dev = pe ? kv.k_pe[b] : kv.kv_cmpr[b];
                 const int cap = kv.cap_of(b), plane = b * 2 + pe;
                 for (int pos : {0, 4095, depth / 2, depth - cap, depth - 512, depth - 1}) {
@@ -125,8 +129,8 @@ int main(int argc, char** argv) try {
     visit(2, false); // 2 was the least recently used.
     visit(1, true);
     if (tiered) {
-        const auto lat = kv_cache_lat_row_bytes(512, kKvQ8);
-        const auto pe = kv_cache_pe_row_bytes(64, kKvQ8);
+        const auto lat = kv_cache_lat_row_bytes(512, fmt);
+        const auto pe = kv_cache_pe_row_bytes(64, fmt);
         const auto bytes = (lat + pe) * ctx + sizeof(unsigned) * ((ctx + 31) / 32);
         const Tokens positions{depth - 1, -1, 0, 4095, depth / 2, depth, depth - 1, depth - kv.cap_of(0)};
         int32_t* ids = nullptr;
@@ -168,6 +172,9 @@ int main(int argc, char** argv) try {
     expect(store.resume(s, nullptr, live, next, true) == depth, "trimmed parked prefix");
     expect(!store.restored_rng(rng), "trimmed parked sampler");
     return 0;
+} catch (const std::invalid_argument& e) {
+    std::fprintf(stderr, "%s\n", e.what());
+    return 2;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "session check failed: %s\n", e.what());
     return 1;

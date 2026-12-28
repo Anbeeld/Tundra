@@ -30,6 +30,8 @@ inline constexpr int kKvFp16  = 0;
 inline constexpr int kKvQ8_0  = 1;
 inline constexpr int kKvQ4_1  = 4;
 inline constexpr int kKvNvFp4 = 5;
+inline constexpr int kKvBf16  = 6;
+inline constexpr int kKvFp8   = 7;
 
 inline bool available(int sm_major, int sm_minor) noexcept {
     (void)sm_minor;
@@ -37,7 +39,8 @@ inline bool available(int sm_major, int sm_minor) noexcept {
 }
 
 inline bool supports_kv_fmt(int kv_fmt) noexcept {
-    return kv_fmt == kKvFp16 || kv_fmt == kKvQ8_0 || kv_fmt == kKvQ4_1 || kv_fmt == kKvNvFp4;
+    return kv_fmt == kKvFp16 || kv_fmt == kKvQ8_0 || kv_fmt == kKvQ4_1 || kv_fmt == kKvNvFp4 ||
+           kv_fmt == kKvBf16 || kv_fmt == kKvFp8;
 }
 
 namespace detail {
@@ -86,6 +89,15 @@ __host__ __device__ __forceinline__ int kv_nvfp4_stride(int n_kv) noexcept {
 __device__ __forceinline__ uint32_t pack_h2(float lo, float hi) {
     const __half2 h = __floats2half2_rn(lo, hi);
     return *reinterpret_cast<const uint32_t*>(&h);
+}
+
+__device__ __forceinline__ float clamp_f16_preserve_nan(float x) {
+    if (!(x == x)) return x;
+    return fmaxf(-65504.0f, fminf(65504.0f, x));
+}
+
+__device__ __forceinline__ uint32_t pack_h2_bilateral(float lo, float hi) {
+    return pack_h2(clamp_f16_preserve_nan(lo), clamp_f16_preserve_nan(hi));
 }
 
 __device__ __forceinline__ uint32_t pack_h2_sat(float lo, float hi) {
@@ -151,7 +163,16 @@ __device__ __forceinline__ void mma_f16_acc16_m16n8k16(
 
 #endif // GLIMMER_FATC_SM80
 
-// Decode 16 elements of one KV row (piece in 0..7) from Q8_0 / Q4_1 / NvFp4 into 2 x uint4 (16 FP16).
+__device__ __forceinline__ float fp8_e4m3_signed_to_f32(uint8_t c) {
+    const uint32_t mag = static_cast<uint32_t>(c & 0x7Fu);
+    if (mag == 0x7Fu) return 0.0f;
+    const float f = (mag < 8u)
+        ? (static_cast<float>(mag) * (1.0f / 512.0f))
+        : __uint_as_float((mag << 20) + 0x3C000000u);
+    return (c & 0x80u) ? -f : f;
+}
+
+// Decode 16 elements of one KV row (piece in 0..7) from Q8_0 / Q4_1 / NvFp4 / Bf16 / Fp8 into 2 x uint4 (16 FP16).
 template <int KV_FMT>
 __device__ __forceinline__ void decode_kv_piece16_to_h16(
     const uint8_t* cache_ptr, int slot, int n_kv, int kvh, int piece,
@@ -173,6 +194,38 @@ __device__ __forceinline__ void decode_kv_piece16_to_h16(
         }
         out_lo8 = make_uint4(w[0], w[1], w[2], w[3]);
         out_hi8 = make_uint4(w[4], w[5], w[6], w[7]);
+    } else if constexpr (KV_FMT == kKvFp8) {
+        const int nv = n_kv * kHeadDim;
+        const int stride = kv8_stride(n_kv);
+        const uint8_t* cell = cache_ptr + static_cast<size_t>(slot) * static_cast<size_t>(stride);
+        const uint4 raw = __ldcs(reinterpret_cast<const uint4*>(cell + kvh * kHeadDim) + piece);
+        const float sc_raw = __half2float(__ldg(reinterpret_cast<const __half*>(cell + nv) + kvh * 4 + (piece >> 1)));
+        const float sc = isfinite(sc_raw) ? sc_raw : 65504.0f;
+        const uint32_t u[4] = {raw.x, raw.y, raw.z, raw.w};
+        uint32_t w[8];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            w[2 * i + 0] = pack_h2_bilateral(
+                fp8_e4m3_signed_to_f32(static_cast<uint8_t>(u[i] & 0xFFu)) * sc,
+                fp8_e4m3_signed_to_f32(static_cast<uint8_t>((u[i] >> 8) & 0xFFu)) * sc);
+            w[2 * i + 1] = pack_h2_bilateral(
+                fp8_e4m3_signed_to_f32(static_cast<uint8_t>((u[i] >> 16) & 0xFFu)) * sc,
+                fp8_e4m3_signed_to_f32(static_cast<uint8_t>((u[i] >> 24) & 0xFFu)) * sc);
+        }
+        out_lo8 = make_uint4(w[0], w[1], w[2], w[3]);
+        out_hi8 = make_uint4(w[4], w[5], w[6], w[7]);
+    } else if constexpr (KV_FMT == kKvBf16) {
+        const size_t off = (static_cast<size_t>(slot) * n_kv + kvh) * kHeadDim + piece * 16;
+        const uint16_t* bp = reinterpret_cast<const uint16_t*>(cache_ptr) + off;
+        const uint4 r0 = __ldcs(reinterpret_cast<const uint4*>(bp));
+        const uint4 r1 = __ldcs(reinterpret_cast<const uint4*>(bp + 8));
+        auto cvt = [](uint32_t pair_u) -> uint32_t {
+            const float f0 = __uint_as_float((pair_u & 0xFFFFu) << 16);
+            const float f1 = __uint_as_float(pair_u & 0xFFFF0000u);
+            return pack_h2_bilateral(f0, f1);
+        };
+        out_lo8 = make_uint4(cvt(r0.x), cvt(r0.y), cvt(r0.z), cvt(r0.w));
+        out_hi8 = make_uint4(cvt(r1.x), cvt(r1.y), cvt(r1.z), cvt(r1.w));
     } else if constexpr (KV_FMT == kKvQ4_1) {
         const int stride = kv_q4_1_stride(n_kv);
         const int grp = piece >> 1; // 0..3
@@ -1937,8 +1990,8 @@ inline bool launch_flash_prefill_gqa16_tc(
     if (T <= 0 || head_dim != detail::kHeadDim || n_kv <= 0 || n_head <= 0 || (n_head % n_kv) != 0) return false;
     if (!supports_kv_fmt(kv_fmt)) return false;
     if ((reinterpret_cast<uintptr_t>(q) & 15u) != 0u || (reinterpret_cast<uintptr_t>(out) & 7u) != 0u) return false;
-    if (kv_fmt == kKvFp16 && ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u) return false;
-    if (kv_fmt == kKvQ8_0 && ((detail::kv8_stride(n_kv) & 15) != 0 || ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u)) return false;
+    if ((kv_fmt == kKvFp16 || kv_fmt == kKvBf16) && ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u) return false;
+    if ((kv_fmt == kKvQ8_0 || kv_fmt == kKvFp8) && ((detail::kv8_stride(n_kv) & 15) != 0 || ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u)) return false;
     if (kv_fmt == kKvQ4_1 && ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 3u) != 0u) return false;
 
     const bool use_bn64 = (sw_win <= 0 || sw_win > 2048);
@@ -1962,8 +2015,16 @@ inline bool launch_flash_prefill_gqa16_tc(
                 detail::k_flash_prefill_gqa16_tc<kKvFp16, 64><<<grid, 128, 0, stream>>>(
                     q, cache_k, cache_v, out, d_pos, T, n_head, n_kv, sw_win, kv_cap, scale);
                 break;
+            case kKvBf16:
+                detail::k_flash_prefill_gqa16_tc<kKvBf16, 64><<<grid, 128, 0, stream>>>(
+                    q, cache_k, cache_v, out, d_pos, T, n_head, n_kv, sw_win, kv_cap, scale);
+                break;
             case kKvQ8_0:
                 detail::k_flash_prefill_gqa16_tc<kKvQ8_0, 64><<<grid, 128, 0, stream>>>(
+                    q, cache_k, cache_v, out, d_pos, T, n_head, n_kv, sw_win, kv_cap, scale);
+                break;
+            case kKvFp8:
+                detail::k_flash_prefill_gqa16_tc<kKvFp8, 64><<<grid, 128, 0, stream>>>(
                     q, cache_k, cache_v, out, d_pos, T, n_head, n_kv, sw_win, kv_cap, scale);
                 break;
             case kKvQ4_1:
@@ -1983,8 +2044,16 @@ inline bool launch_flash_prefill_gqa16_tc(
                 detail::k_flash_prefill_gqa16_tc<kKvFp16, 32><<<grid, 128, 0, stream>>>(
                     q, cache_k, cache_v, out, d_pos, T, n_head, n_kv, sw_win, kv_cap, scale);
                 break;
+            case kKvBf16:
+                detail::k_flash_prefill_gqa16_tc<kKvBf16, 32><<<grid, 128, 0, stream>>>(
+                    q, cache_k, cache_v, out, d_pos, T, n_head, n_kv, sw_win, kv_cap, scale);
+                break;
             case kKvQ8_0:
                 detail::k_flash_prefill_gqa16_tc<kKvQ8_0, 32><<<grid, 128, 0, stream>>>(
+                    q, cache_k, cache_v, out, d_pos, T, n_head, n_kv, sw_win, kv_cap, scale);
+                break;
+            case kKvFp8:
+                detail::k_flash_prefill_gqa16_tc<kKvFp8, 32><<<grid, 128, 0, stream>>>(
                     q, cache_k, cache_v, out, d_pos, T, n_head, n_kv, sw_win, kv_cap, scale);
                 break;
             case kKvQ4_1:
@@ -2033,8 +2102,8 @@ inline bool launch_gqa16_splitk_tc(
     if (T <= 0 || head_dim != detail::kHeadDim || n_kv <= 0 || n_head != n_kv * 16) return false;
     if (num_splits <= 0 || num_splits > 96 || !supports_kv_fmt(kv_fmt)) return false;
     if (((reinterpret_cast<uintptr_t>(q) | reinterpret_cast<uintptr_t>(part_o)) & 7u) != 0u) return false;
-    if (kv_fmt == kKvFp16 && ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u) return false;
-    if (kv_fmt == kKvQ8_0 && ((detail::kv8_stride(n_kv) & 15) != 0 || ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u)) return false;
+    if ((kv_fmt == kKvFp16 || kv_fmt == kKvBf16) && ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u) return false;
+    if ((kv_fmt == kKvQ8_0 || kv_fmt == kKvFp8) && ((detail::kv8_stride(n_kv) & 15) != 0 || ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u)) return false;
     if (kv_fmt == kKvQ4_1 && ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 3u) != 0u) return false;
 
     const int eff_stride = (split_stride > 0) ? split_stride : num_splits;
@@ -2046,7 +2115,9 @@ inline bool launch_gqa16_splitk_tc(
     if (T == 1) {
         switch (kv_fmt) {
             case kKvFp16:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvFp16, 1);  break;
+            case kKvBf16:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvBf16, 1);  break;
             case kKvQ8_0:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvQ8_0, 1);  break;
+            case kKvFp8:   GLIMMER_FATC_SPLIT16_LAUNCH(kKvFp8, 1);   break;
             case kKvQ4_1:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvQ4_1, 1);  break;
             case kKvNvFp4: GLIMMER_FATC_SPLIT16_LAUNCH(kKvNvFp4, 1); break;
             default: return false;
@@ -2054,7 +2125,9 @@ inline bool launch_gqa16_splitk_tc(
     } else if (T <= 3) {
         switch (kv_fmt) {
             case kKvFp16:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvFp16, 2);  break;
+            case kKvBf16:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvBf16, 2);  break;
             case kKvQ8_0:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvQ8_0, 2);  break;
+            case kKvFp8:   GLIMMER_FATC_SPLIT16_LAUNCH(kKvFp8, 2);   break;
             case kKvQ4_1:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvQ4_1, 2);  break;
             case kKvNvFp4: GLIMMER_FATC_SPLIT16_LAUNCH(kKvNvFp4, 2); break;
             default: return false;
@@ -2062,7 +2135,9 @@ inline bool launch_gqa16_splitk_tc(
     } else {
         switch (kv_fmt) {
             case kKvFp16:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvFp16, 4);  break;
+            case kKvBf16:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvBf16, 4);  break;
             case kKvQ8_0:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvQ8_0, 4);  break;
+            case kKvFp8:   GLIMMER_FATC_SPLIT16_LAUNCH(kKvFp8, 4);   break;
             case kKvQ4_1:  GLIMMER_FATC_SPLIT16_LAUNCH(kKvQ4_1, 4);  break;
             case kKvNvFp4: GLIMMER_FATC_SPLIT16_LAUNCH(kKvNvFp4, 4); break;
             default: return false;
@@ -2103,8 +2178,14 @@ inline bool launch_stage_kv_to_fp16(
     const size_t total_threads = static_cast<size_t>(max_tokens) * static_cast<size_t>(n_kv) * 8u;
     const unsigned blocks = static_cast<unsigned>((total_threads + 255u) / 256u);
     switch (kv_fmt) {
+        case kKvBf16:
+            detail::k_stage_kv_to_fp16<kKvBf16><<<blocks, 256, 0, stream>>>(cache_k, cache_v, out_k, out_v, d_pos, T, n_kv, tok0);
+            break;
         case kKvQ8_0:
             detail::k_stage_kv_to_fp16<kKvQ8_0><<<blocks, 256, 0, stream>>>(cache_k, cache_v, out_k, out_v, d_pos, T, n_kv, tok0);
+            break;
+        case kKvFp8:
+            detail::k_stage_kv_to_fp16<kKvFp8><<<blocks, 256, 0, stream>>>(cache_k, cache_v, out_k, out_v, d_pos, T, n_kv, tok0);
             break;
         case kKvQ4_1:
             detail::k_stage_kv_to_fp16<kKvQ4_1><<<blocks, 256, 0, stream>>>(cache_k, cache_v, out_k, out_v, d_pos, T, n_kv, tok0);
@@ -2134,8 +2215,8 @@ inline bool launch_gqa16_paged_splitk_tc(
     if (!d_slot_ids || !d_slot_pos || B <= 0 || head_dim != detail::kHeadDim || n_kv <= 0 || n_head != n_kv * 16) return false;
     if (!supports_kv_fmt(kv_fmt)) return false;
     if (((reinterpret_cast<uintptr_t>(q) | reinterpret_cast<uintptr_t>(out)) & 7u) != 0u) return false;
-    if (kv_fmt == kKvFp16 && ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u) return false;
-    if (kv_fmt == kKvQ8_0 && ((detail::kv8_stride(n_kv) & 15) != 0 || ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u)) return false;
+    if ((kv_fmt == kKvFp16 || kv_fmt == kKvBf16) && ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u) return false;
+    if ((kv_fmt == kKvQ8_0 || kv_fmt == kKvFp8) && ((detail::kv8_stride(n_kv) & 15) != 0 || ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 15u) != 0u)) return false;
     if (kv_fmt == kKvQ4_1 && ((reinterpret_cast<uintptr_t>(cache_k) | reinterpret_cast<uintptr_t>(cache_v)) & 3u) != 0u) return false;
 
     const bool is_swa = (swa_cap > 0);
@@ -2165,7 +2246,9 @@ inline bool launch_gqa16_paged_splitk_tc(
     if (is_swa) {
         switch (kv_fmt) {
             case kKvFp16:  GLIMMER_FATC_PAGED_LAUNCH(kKvFp16, true);  break;
+            case kKvBf16:  GLIMMER_FATC_PAGED_LAUNCH(kKvBf16, true);  break;
             case kKvQ8_0:  GLIMMER_FATC_PAGED_LAUNCH(kKvQ8_0, true);  break;
+            case kKvFp8:   GLIMMER_FATC_PAGED_LAUNCH(kKvFp8, true);   break;
             case kKvQ4_1:  GLIMMER_FATC_PAGED_LAUNCH(kKvQ4_1, true);  break;
             case kKvNvFp4: GLIMMER_FATC_PAGED_LAUNCH(kKvNvFp4, true); break;
             default: return false;
@@ -2173,7 +2256,9 @@ inline bool launch_gqa16_paged_splitk_tc(
     } else {
         switch (kv_fmt) {
             case kKvFp16:  GLIMMER_FATC_PAGED_LAUNCH(kKvFp16, false);  break;
+            case kKvBf16:  GLIMMER_FATC_PAGED_LAUNCH(kKvBf16, false);  break;
             case kKvQ8_0:  GLIMMER_FATC_PAGED_LAUNCH(kKvQ8_0, false);  break;
+            case kKvFp8:   GLIMMER_FATC_PAGED_LAUNCH(kKvFp8, false);   break;
             case kKvQ4_1:  GLIMMER_FATC_PAGED_LAUNCH(kKvQ4_1, false);  break;
             case kKvNvFp4: GLIMMER_FATC_PAGED_LAUNCH(kKvNvFp4, false); break;
             default: return false;

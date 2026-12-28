@@ -162,6 +162,9 @@ SPARSE_LAYERS = 12
 SWA_LAYERS = 30
 SWA_WINDOW = 512
 KV_BYTES_PER_SLOT = {"fp16": 1152, "int8": 672}   # 576*2 B FP16 vs 512*(34/32)+64*2 = 672 B Q8_0
+#: A slot's bytes for a format of --kv-type on a program that has the flag (hy4_fit.SWA_KV_TYPE_B_PER_SLOT): q8 is 592
+#: there, not the 672 of the Q8_0 above.  `kv_type` of swa_kv_gib counts with these; `kv` keeps the words of before.
+KV_TYPE_BYTES_PER_SLOT = {"fp16": 1152, "bf16": 1152, "fp8": 576, "q8": 592, "q4": 304}
 
 _SHARD2_RE = re.compile(r"^Hy4\.1-flash-([A-Za-z0-9_.-]+)-00002-of-00002\.gguf$", re.IGNORECASE)
 
@@ -171,11 +174,12 @@ def default_kv(backend: str | None = None) -> str:
     return "fp16" if str(backend or "").lower() == "metal" else DEFAULT_KV
 
 
-def swa_kv_gib(context: int = DEFAULT_CONTEXT, kv: str = "fp16") -> float:
+def swa_kv_gib(context: int = DEFAULT_CONTEXT, kv: str = "fp16", kv_type=None) -> float:
     """Exact MLA KV cache size (GiB) with 30x512 SWA ring compaction:
-    1.70 GiB FP16 / 0.99 GiB (< 1.0 GiB) Q8_0 at 128K (instead of 5.91 GiB without SWA rings)."""
+    1.70 GiB FP16 / 0.99 GiB (< 1.0 GiB) Q8_0 at 128K (instead of 5.91 GiB without SWA rings).
+    `kv_type`: a format --kv-type named on a program that has the flag (KV_TYPE_BYTES_PER_SLOT); it then decides."""
     fmt = "int8" if str(kv or "").lower() in ("int8", "q8", "q8_0") else "fp16"
-    row_b = KV_BYTES_PER_SLOT[fmt]
+    row_b = KV_TYPE_BYTES_PER_SLOT.get(str(kv_type or "").strip().lower()) or KV_BYTES_PER_SLOT[fmt]
     total_b = (SPARSE_LAYERS * int(context) + SWA_LAYERS * SWA_WINDOW) * row_b
     return round(total_b / (2 ** 30), 3)
 

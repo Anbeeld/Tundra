@@ -63,6 +63,27 @@ class Dsv41Plan:
     note: str
 
 
+#: Bytes a token of the K/V a program that has --kv-type stores for a format (its ds4_kv.hpp): the window's row, the
+#: compressed row and the index.  auto is the layout of before, the one the reserve of `plan` was sized for.
+KV_TYPE_ROW_BYTES = {"auto": (528, 288, 80), "fp16": (1024, 1024, 256), "bf16": (1024, 1024, 256), "fp8": (528, 528, 144),
+                     "q8": (544, 544, 144), "q4": (288, 288, 80)}
+
+
+def kv_reserve_scale(kv_type=None) -> float:
+    """How many times auto's K/V reserve a named format takes: its compressed row and index against auto's, the part
+    that grows with the context.  1 for auto, for no word and for a word that is not a format; never under 1."""
+    row = KV_TYPE_ROW_BYTES.get(str(kv_type or "auto").strip().lower())
+    base = KV_TYPE_ROW_BYTES["auto"]
+    return 1.0 if row is None else max(1.0, (row[1] + row[2]) / (base[1] + base[2]))
+
+
+def kv_reserve_gib(context: int, tight: bool, kv_type=None) -> float:
+    """The memory a plan keeps for the K/V: a figure by the card's class and the context, times the named format's
+    scale.  It is a reserve, not a measurement: the engine sizes its cache itself and the start gets no memory flag."""
+    base = (0.25 if int(context) >= 262_144 else 0.15) if tight else (1.0 if int(context) <= 131_072 else 2.5)
+    return round(base * kv_reserve_scale(kv_type), 3)
+
+
 def recommend(
     vram_gb: float,
     ram_gb: float = 64.0,
@@ -92,8 +113,12 @@ def plan(
     dspark: bool | None = None,
     vision_mode: str | None = None,
     engram_format: str = "iq4_nl",
+    kv_type=None,
 ) -> Dsv41Plan:
-    """Compute a deterministic whole-PC launch plan for DeepSeek-V4.1-Flash-1214."""
+    """Compute a deterministic whole-PC launch plan for DeepSeek-V4.1-Flash-1214.
+
+    `kv_type`: a K/V format --kv-type named: the reserve kept for the K/V grows with its rows (kv_reserve_gib).  The
+    split this plan gives is for the model list and the words of the install; the engine places its memory itself."""
     card_vram = max(0.0, float(vram_gb))
     n_gpus = max(1, int(gpus))
     total_vram = card_vram * n_gpus
@@ -131,7 +156,7 @@ def plan(
     dspark_vram = fam.DSPARK_GIB if (use_dspark and dspark_mode == "on") else (fam.DSPARK_TRUNK_GIB if use_dspark else 0.0)
     dspark_ram = 0.0 if (not use_dspark or dspark_mode == "on") else (fam.DSPARK_GIB - fam.DSPARK_TRUNK_GIB)
 
-    kv_reserve = (0.25 if eff_context >= 262_144 else 0.15) if tight else (1.0 if eff_context <= 131_072 else 2.5)
+    kv_reserve = kv_reserve_gib(eff_context, tight, kv_type)
     if is_uma:
         usable_pool = max(0.0, ram - 8.0 - trunk_gib - vis_vram - dspark_vram - kv_reserve)
         vram_hot = round(min(experts_gib, usable_pool), 1)
@@ -189,8 +214,10 @@ def launch_plan(
     vision: bool = True,
     vision_mode: str | None = None,
     data_dir: str | Path | None = None,
+    kv_type=None,
 ) -> list[str]:
-    """Build the clean CLI argv for `strata-dsv41 --serve` (direct GGUF, zero user env vars)."""
+    """Build the clean CLI argv for `strata-dsv41 --serve` (direct GGUF, zero user env vars).  No argument here names
+    the K/V format or a memory size: serve hands the format on (--kv-type) and the engine sizes its cache."""
     resolved_engram: Path | None = Path(engram_path) if engram_path else None
     engram_fmt = fam.detect_engram_format(resolved_engram) if resolved_engram else None
     if resolved_engram is None:
@@ -207,6 +234,7 @@ def launch_plan(
         dspark=dspark,
         vision_mode=vision_mode,
         engram_format=engram_fmt or "iq4_nl",
+        kv_type=kv_type,
     )
 
     args = [
@@ -263,6 +291,7 @@ def fit_row(
     dspark: bool | None = None,
     backend: str = "cuda",
     feed=None,
+    kv_type=None,
 ) -> dict:
     """Catalog fit row for `strata_mcp.py` & `app/host/` (keys pinned by `DSV41_ROW_KEYS`)."""
     b = fam.resolve_build(build) or fam.DEFAULT_BUILD
@@ -276,6 +305,7 @@ def fit_row(
         gpus=gpus,
         dspark=dspark,
         vision_mode=vision_mode,
+        kv_type=kv_type,
     )
     rec = recommend(vram_gb, ram_gb, is_uma=is_uma, gpus=gpus)
     vis_ram = fam.VISION_GIB if (vision and p.vision_mode == "cpu") else 0.0

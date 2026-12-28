@@ -3183,7 +3183,7 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (!impl_->st.open(opts.model_dir, err)) return false;
     }
     if (opts.kv_type != NcKvType::BF16 && (cfg_.head_dim % 32) != 0) {
-        err = "Quantized KV cache (--kv q8_0/q4_0) requires head_dim % 32 == 0 (got " + std::to_string(cfg_.head_dim) + ")";
+        err = "Quantized KV cache requires head_dim % 32 == 0 (got " + std::to_string(cfg_.head_dim) + ")";
         return false;
     }
     if (opts.load_mtp && !opts.mtp_dir.empty()) {
@@ -3993,6 +3993,12 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     placement_.eprof_loaded = read_eprof_file(prior, cfg_.num_moe_layers, cfg_.num_experts, impl_->eprof_counts);
     impl_->eprof_path = opts.expert_profile.empty() || opts.expert_profile == "auto" ? prior : std::string{};
 
+    const size_t layer_kv = nc_dsa_bytes(opts.max_ctx, cfg_.head_dim, cfg_.dsa_head_dim, opts.kv_type, NcKvType::BF16);
+    const auto mapped_kv = [&](const DsaCache& dc) -> size_t {
+        return opts.elastic ? dc.k_vmm.mapped_bytes() + dc.v_vmm.mapped_bytes() + dc.idx_vmm.mapped_bytes() : layer_kv;
+    };
+    size_t kv_bytes = 0;
+    const size_t draft_kv_bytes = impl_->mtp.loaded ? mapped_kv(impl_->mtp.cache) : 0;
     int total_vram_exp = 0;
     int total_peer_exp = 0;
     int total_moe_exp = cfg_.num_moe_layers * cfg_.num_experts + (impl_->mtp.loaded ? cfg_.num_experts : 0);
@@ -4010,12 +4016,22 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         cudaMemGetInfo(&free_b, &tot_b);
 
         std::vector<std::pair<MoeLayerWeights*, int>> gpu_moes;
+        size_t local_kv = 0;
         for (int b = placement_.block_start[(size_t)gi]; b < placement_.block_end[(size_t)gi]; ++b) {
+            const auto& spec = impl_->blocks[(size_t)b].spec;
+            if (spec.mixer != MixerKind::GDP) local_kv += mapped_kv(impl_->dsa_caches[(size_t)spec.dsa_idx]);
             if (impl_->blocks[(size_t)b].spec.ffn == FfnKind::MOE) {
                 gpu_moes.push_back({&impl_->blocks[(size_t)b].moe, blk_moe_idx[(size_t)b]});
             }
         }
-        if (impl_->mtp.loaded && impl_->mtp.gpu_slot == gi) gpu_moes.push_back({&impl_->mtp.moe, -1});
+        kv_bytes += local_kv;
+        if (impl_->mtp.loaded && impl_->mtp.gpu_slot == gi) {
+            gpu_moes.push_back({&impl_->mtp.moe, -1});
+            local_kv += draft_kv_bytes;
+        }
+        // Only the pages actually mapped at startup are in the dense deltas.
+        placement_.dense_gib[gi] -= local_kv / 1073741824.;
+        placement_.kv_state_gib[gi] += local_kv / 1073741824.;
 
         size_t reserve_b = (size_t)(opts.vram_reserve_gib * 1024.0 * 1024.0 * 1024.0);
         size_t avail_b = (free_b > reserve_b) ? (free_b - reserve_b) : 0;
@@ -4162,6 +4178,9 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
                      impl_->fp8_linear_count, impl_->kquant_linear_count, impl_->kquant_expert_count, impl_->sk_expert_count,
                      (int)impl_->p2p_ok, (int)opts.shortcut_overlap, opts.promote_thresh, (int)impl_->mtp.loaded,
                      (int)placement_.eprof_loaded, nc_kv_type_name(opts.kv_type), opts_.max_chunk);
+        std::fprintf(stderr, "[nc] KV=%s index=bf16 kv_bytes=%zu draft_kv_bytes=%zu mapped=%.3f MiB capacity=%.3f MiB\n",
+                     nc_kv_type_name(opts.kv_type), kv_bytes, draft_kv_bytes,
+                     (kv_bytes + draft_kv_bytes) / 1048576., layer_kv * (cfg_.num_dsa_layers + int(impl_->mtp.loaded)) / 1048576.);
         for (int gi = 0; gi < n_gpus; ++gi) {
             const auto& g = impl_->gpus[(size_t)gi];
             const char* pf_tag = nc_use_fp32_prefill(g.dev_id) ? "FP32-SIMT"

@@ -34,6 +34,8 @@ public:
     DeepSeekSession(const RuntimeContext& ctx, ExecutionConfig c, ModelCapabilities caps)
         : NativeSession(ctx, std::move(c), caps, false) {
         strata::ds4::Options o;
+        if (!strata::ds4::cache::parse_kv(strata::ds4::cache::kv_env(), o.kv))
+            throw std::invalid_argument("invalid DeepSeek KV type");
         if (cfg.max_context > 0) o.max_context = cfg.max_context;
         if (fs::is_regular_file(fs::path(cfg.model_path) / "ds4.txt")) o.pack = cfg.model_path;
         else o.model = cfg.model_path;

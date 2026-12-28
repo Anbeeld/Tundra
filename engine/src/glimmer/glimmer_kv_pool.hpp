@@ -579,9 +579,9 @@ public:
         return true;
     }
 
-    const KvSsdSlabRecord* find_ssd_slab(const KvPageHashKey& key) const noexcept {
+    const KvSsdSlabRecord* find_ssd_slab(const KvPageHashKey& key, uint32_t kv_qtype) const noexcept {
         for (const auto& s : slabs_) {
-            if (s.prefix_key == key) return &s;
+            if (s.prefix_key == key && s.kv_qtype == kv_qtype) return &s;
         }
         return nullptr;
     }

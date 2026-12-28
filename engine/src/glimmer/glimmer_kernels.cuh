@@ -18,7 +18,54 @@ enum class KvCacheFmt : int {
     Q4_0  = 3,
     Q4_1  = 4,
     NvFp4 = 5,
+    Bf16  = 6,
+    Fp8   = 7,
 };
+
+inline constexpr float kKvFp8E4M3Max = 448.0f;
+
+__host__ __device__ __forceinline__ float glimmer_fp8_e4m3_to_f32(uint8_t c) {
+    const uint32_t mag = static_cast<uint32_t>(c & 0x7Fu);
+    if (mag == 0x7Fu) return 0.0f;
+    float f;
+    if (mag < 8u) {
+        f = static_cast<float>(mag) * (1.0f / 512.0f);
+    } else {
+        const uint32_t bits = (mag << 20) + 0x3C000000u;
+#if defined(__CUDA_ARCH__)
+        f = __uint_as_float(bits);
+#else
+        memcpy(&f, &bits, sizeof(f));
+#endif
+    }
+    return (c & 0x80u) ? -f : f;
+}
+
+__host__ __device__ __forceinline__ uint8_t glimmer_f32_to_fp8_e4m3(float x) {
+    const float a_raw = (x < 0.0f) ? -x : x;
+    if (!(a_raw == a_raw)) return 0u;
+    const float a = (a_raw > kKvFp8E4M3Max) ? kKvFp8E4M3Max : a_raw;
+    uint32_t code;
+    if (a < 0.015625f) {
+        const float t = a * 512.0f;
+        uint32_t r = static_cast<uint32_t>(t);
+        const float rem = t - static_cast<float>(r);
+        if (rem > 0.5f || (rem == 0.5f && (r & 1u))) ++r;
+        code = r;
+    } else {
+        uint32_t bits;
+#if defined(__CUDA_ARCH__)
+        bits = __float_as_uint(a);
+#else
+        memcpy(&bits, &a, sizeof(bits));
+#endif
+        const uint32_t r = bits + 0x7FFFFu + ((bits >> 20) & 1u);
+        code = (r >> 20) - (120u << 3);
+        if (code > 0x7Eu) code = 0x7Eu;
+    }
+    if (code == 0u) return 0u;
+    return static_cast<uint8_t>(code | (x < 0.0f ? 0x80u : 0u));
+}
 
 // Pre-SM80 safe BF16 <-> FP32 bit-shift shims (works cleanly on SM70/SM75 as well as SM80+).
 __host__ __device__ __forceinline__ float glimmer_bf16_to_f32(__nv_bfloat16 v) {
@@ -1113,6 +1160,174 @@ __global__ void k_qk_norm_rope_kv8(
             const int g_abs = (base >> 5) + grp;
             reinterpret_cast<__half*>(kcell + nv)[g_abs] = __float2half_rn(dk);
             reinterpret_cast<__half*>(vcell + nv)[g_abs] = __float2half_rn(dv);
+        }
+    }
+}
+
+// Per-head RMSNorm + RoPE + append K/V to BF16 cache (same 512 B/tok stride as FP16).
+__global__ void k_qk_norm_rope_kv_bf16(
+    float* __restrict__ q, const float* __restrict__ k, const float* __restrict__ v,
+    const float* __restrict__ q_norm, const float* __restrict__ k_norm,
+    __nv_bfloat16* __restrict__ cache_k, __nv_bfloat16* __restrict__ cache_v,
+    const int* __restrict__ d_pos, int n_head, int n_kv, int head_dim,
+    float eps, float rope_base, bool use_rope, int sw_win,
+    bool interleaved_rope = true) {
+    const int pos0 = *d_pos;
+    const int h = blockIdx.x;
+    const int row = blockIdx.y;
+    const int tid = threadIdx.x;
+    const bool is_q = (q != nullptr && h < n_head);
+    const int kv_h = (q != nullptr) ? (h - n_head) : h;
+    const int half_d = head_dim >> 1;
+    const int i0 = interleaved_rope ? (2 * tid) : tid;
+    const int i1 = interleaved_rope ? (2 * tid + 1) : (tid + half_d);
+
+    float x0, x1;
+    if (is_q) {
+        float* qr = q + (static_cast<size_t>(row) * n_head + h) * head_dim;
+        x0 = qr[i0]; x1 = qr[i1];
+    } else {
+        const float* kr = k + (static_cast<size_t>(row) * n_kv + kv_h) * head_dim;
+        x0 = kr[i0]; x1 = kr[i1];
+    }
+
+    float sq = x0 * x0 + x1 * x1;
+    __shared__ float warp_sq[2];
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+    for (int d = 16; d > 0; d >>= 1) sq += __shfl_xor_sync(0xffffffffu, sq, d);
+    if (lane == 0) warp_sq[warp] = sq;
+    __syncthreads();
+    if (tid == 0) warp_sq[0] = rsqrtf((warp_sq[0] + warp_sq[1]) / static_cast<float>(head_dim) + eps);
+    __syncthreads();
+    const float inv = warp_sq[0];
+
+    const float* nw = is_q ? q_norm : k_norm;
+    x0 = x0 * inv * nw[i0];
+    x1 = x1 * inv * nw[i1];
+
+    if (use_rope) {
+        const float freq = rope_inv_freq(tid, head_dim, rope_base);
+        float sn, cs;
+        rope_sincos(pos0 + row, freq, sn, cs);
+        const float rx0 = x0 * cs - x1 * sn;
+        const float rx1 = x0 * sn + x1 * cs;
+        x0 = rx0; x1 = rx1;
+    }
+
+    if (is_q) {
+        float* qr = q + (static_cast<size_t>(row) * n_head + h) * head_dim;
+        qr[i0] = x0; qr[i1] = x1;
+    } else {
+        const float* vr = v + (static_cast<size_t>(row) * n_kv + kv_h) * head_dim;
+        const int abs_pos = pos0 + row;
+        const int slot = sw_slot_fast(abs_pos, sw_win, sw_pow2_mask(sw_win));
+        const size_t dst = (static_cast<size_t>(slot) * n_kv + kv_h) * head_dim;
+        cache_k[dst + i0] = glimmer_f32_to_bf16(x0);
+        cache_k[dst + i1] = glimmer_f32_to_bf16(x1);
+        cache_v[dst + i0] = glimmer_f32_to_bf16(vr[i0]);
+        cache_v[dst + i1] = glimmer_f32_to_bf16(vr[i1]);
+    }
+}
+
+// Per-head RMSNorm + RoPE + append K/V to OCP FP8 E4M3FN cache (same 272 B/tok stride as Q8_0).
+__global__ void k_qk_norm_rope_kv_fp8(
+    float* __restrict__ q, const float* __restrict__ k, const float* __restrict__ v,
+    const float* __restrict__ q_norm, const float* __restrict__ k_norm,
+    uint8_t* __restrict__ cache_k8, uint8_t* __restrict__ cache_v8,
+    const int* __restrict__ d_pos, int n_head, int n_kv, int head_dim,
+    float eps, float rope_base, bool use_rope, int sw_win,
+    bool interleaved_rope = true) {
+    const int pos0 = *d_pos;
+    const int h = blockIdx.x;
+    const int row = blockIdx.y;
+    const int tid = threadIdx.x;
+    const bool is_q = (q != nullptr && h < n_head);
+    const int kv_h = (q != nullptr) ? (h - n_head) : h;
+    const int half_d = head_dim >> 1;
+    const int i0 = interleaved_rope ? (2 * tid) : tid;
+    const int i1 = interleaved_rope ? (2 * tid + 1) : (tid + half_d);
+
+    float x0, x1;
+    if (is_q) {
+        float* qr = q + (static_cast<size_t>(row) * n_head + h) * head_dim;
+        x0 = qr[i0]; x1 = qr[i1];
+    } else {
+        const float* kr = k + (static_cast<size_t>(row) * n_kv + kv_h) * head_dim;
+        x0 = kr[i0]; x1 = kr[i1];
+    }
+
+    float sq = x0 * x0 + x1 * x1;
+    __shared__ float warp_sq[2];
+    const int lane = tid & 31;
+    const int warp = tid >> 5;
+    for (int d = 16; d > 0; d >>= 1) sq += __shfl_xor_sync(0xffffffffu, sq, d);
+    if (lane == 0) warp_sq[warp] = sq;
+    __syncthreads();
+    if (tid == 0) warp_sq[0] = rsqrtf((warp_sq[0] + warp_sq[1]) / static_cast<float>(head_dim) + eps);
+    __syncthreads();
+    const float inv = warp_sq[0];
+
+    const float* nw = is_q ? q_norm : k_norm;
+    x0 = x0 * inv * nw[i0];
+    x1 = x1 * inv * nw[i1];
+
+    if (use_rope) {
+        const float freq = rope_inv_freq(tid, head_dim, rope_base);
+        float sn, cs;
+        rope_sincos(pos0 + row, freq, sn, cs);
+        const float rx0 = x0 * cs - x1 * sn;
+        const float rx1 = x0 * sn + x1 * cs;
+        x0 = rx0; x1 = rx1;
+    }
+
+    if (is_q) {
+        float* qr = q + (static_cast<size_t>(row) * n_head + h) * head_dim;
+        qr[i0] = x0; qr[i1] = x1;
+    } else {
+        __shared__ float s_kbuf[128];
+        __shared__ float s_vbuf[128];
+        const float* vr = v + (static_cast<size_t>(row) * n_kv + kv_h) * head_dim;
+        s_kbuf[i0] = x0; s_kbuf[i1] = x1;
+        s_vbuf[i0] = vr[i0]; s_vbuf[i1] = vr[i1];
+        __syncthreads();
+
+        const int abs_pos = pos0 + row;
+        const int slot = sw_slot_fast(abs_pos, sw_win, sw_pow2_mask(sw_win));
+        const int nv = n_kv * head_dim;
+        const int stride = kv8_stride(n_kv, head_dim);
+        uint8_t* kcell = cache_k8 + static_cast<size_t>(slot) * stride;
+        uint8_t* vcell = cache_v8 + static_cast<size_t>(slot) * stride;
+        const int base = kv_h * head_dim;
+        const int grp = tid >> 4;
+        const int gl = tid & 15;
+        const int k0 = grp * 32 + gl * 2;
+        const int k1 = k0 + 1;
+        const float kx0 = s_kbuf[k0], kx1 = s_kbuf[k1];
+        const float vx0 = s_vbuf[k0], vx1 = s_vbuf[k1];
+        float ak = fmaxf(fabsf(kx0), fabsf(kx1));
+        float av = fmaxf(fabsf(vx0), fabsf(vx1));
+#pragma unroll
+        for (int o = 8; o > 0; o >>= 1) {
+            ak = fmaxf(ak, __shfl_xor_sync(0xffffffffu, ak, o));
+            av = fmaxf(av, __shfl_xor_sync(0xffffffffu, av, o));
+        }
+        const float ak_s = (ak == ak) ? fminf(fmaxf(ak * (1.0f / kKvFp8E4M3Max), 1e-7f), 65504.0f) : 1e-7f;
+        const float av_s = (av == av) ? fminf(fmaxf(av * (1.0f / kKvFp8E4M3Max), 1e-7f), 65504.0f) : 1e-7f;
+        const __half dkh = __float2half_rn(ak_s);
+        const __half dvh = __float2half_rn(av_s);
+        const float dk = fmaxf(__half2float(dkh), 1e-7f);
+        const float dv = fmaxf(__half2float(dvh), 1e-7f);
+        const float idk = 1.0f / dk;
+        const float idv = 1.0f / dv;
+        kcell[base + k0] = glimmer_f32_to_fp8_e4m3(kx0 * idk);
+        kcell[base + k1] = glimmer_f32_to_fp8_e4m3(kx1 * idk);
+        vcell[base + k0] = glimmer_f32_to_fp8_e4m3(vx0 * idv);
+        vcell[base + k1] = glimmer_f32_to_fp8_e4m3(vx1 * idv);
+        if (gl == 0) {
+            const int g_abs = (base >> 5) + grp;
+            reinterpret_cast<__half*>(kcell + nv)[g_abs] = dkh;
+            reinterpret_cast<__half*>(vcell + nv)[g_abs] = dvh;
         }
     }
 }
@@ -6363,20 +6578,8 @@ __global__ void __launch_bounds__(256, 2) k_gqa_flash_tc_prefill_kvq_q8t_async(
     const bool row_ok  = (row < T);
     const int kv_mask  = sw_pow2_mask(kv_cap);
 
-    uint32_t qa[8][4] = {};
-    if (row_ok) {
-        const float* q0_ptr = q + (static_cast<size_t>(row) * n_head + (h_base + g)) * head_dim;
-        const float* q1_ptr = q + (static_cast<size_t>(row) * n_head + (h_base + g + 8)) * head_dim;
-#pragma unroll
-        for (int kc = 0; kc < 8; ++kc) {
-            const int d0 = kc * 16 + tig * 2;
-            const int d1 = d0 + 8;
-            qa[kc][0] = pack_h2(q0_ptr[d0], q0_ptr[d0 + 1]);
-            qa[kc][1] = pack_h2(q1_ptr[d0], q1_ptr[d0 + 1]);
-            qa[kc][2] = pack_h2(q0_ptr[d1], q0_ptr[d1 + 1]);
-            qa[kc][3] = pack_h2(q1_ptr[d1], q1_ptr[d1 + 1]);
-        }
-    }
+    const float* q0_ptr = row_ok ? (q + (static_cast<size_t>(row) * n_head + (h_base + g)) * head_dim) : nullptr;
+    const float* q1_ptr = row_ok ? (q + (static_cast<size_t>(row) * n_head + (h_base + g + 8)) * head_dim) : nullptr;
 
     float o_acc[16][4];
 #pragma unroll
@@ -6485,15 +6688,28 @@ __global__ void __launch_bounds__(256, 2) k_gqa_flash_tc_prefill_kvq_q8t_async(
 #pragma unroll
             for (int nt = 0; nt < 4; ++nt) {
                 s_tile[nt][0] = s_tile[nt][1] = s_tile[nt][2] = s_tile[nt][3] = 0.0f;
-                const int kt_tok = nt * 8 + g;
-                const bool kt_valid = (kt_tok < kt_len);
+            }
+            // Iterate kc outer / nt inner and stream Q via L1 __ldg so qa[8][4] (32 regs) is not held live
+            // across the K/V tile loop, keeping __launch_bounds__(256, 2) at 0 B spill and 0 B stack.
 #pragma unroll
-                for (int kc = 0; kc < 8; ++kc) {
-                    const int d0 = kc * 16 + tig * 2;
-                    const int d1 = d0 + 8;
+            for (int kc = 0; kc < 8; ++kc) {
+                const int d0 = kc * 16 + tig * 2;
+                const int d1 = d0 + 8;
+                const float2 q0_lo = __ldg(reinterpret_cast<const float2*>(q0_ptr + d0));
+                const float2 q1_lo = __ldg(reinterpret_cast<const float2*>(q1_ptr + d0));
+                const float2 q0_hi = __ldg(reinterpret_cast<const float2*>(q0_ptr + d1));
+                const float2 q1_hi = __ldg(reinterpret_cast<const float2*>(q1_ptr + d1));
+                const uint32_t a0 = pack_h2(q0_lo.x, q0_lo.y);
+                const uint32_t a1 = pack_h2(q1_lo.x, q1_lo.y);
+                const uint32_t a2 = pack_h2(q0_hi.x, q0_hi.y);
+                const uint32_t a3 = pack_h2(q1_hi.x, q1_hi.y);
+#pragma unroll
+                for (int nt = 0; nt < 4; ++nt) {
+                    const int kt_tok = nt * 8 + g;
+                    const bool kt_valid = (kt_tok < kt_len);
                     const uint32_t b0 = kt_valid ? *reinterpret_cast<const uint32_t*>(&s_k[kt_tok][d0]) : 0u;
                     const uint32_t b1 = kt_valid ? *reinterpret_cast<const uint32_t*>(&s_k[kt_tok][d1]) : 0u;
-                    mma_f16_m16n8k16(s_tile[nt], qa[kc][0], qa[kc][1], qa[kc][2], qa[kc][3], b0, b1);
+                    mma_f16_m16n8k16(s_tile[nt], a0, a1, a2, a3, b0, b1);
                 }
             }
             float tile_m0 = -1e30f, tile_m1 = -1e30f;
@@ -7079,6 +7295,14 @@ __global__ void __launch_bounds__(64) k_qk_norm_rope_kv_stacked(
         ck[dst_off + i1] = __float2half_rn(x1);
         cv[dst_off + i0] = __float2half_rn(vr[i0]);
         cv[dst_off + i1] = __float2half_rn(vr[i1]);
+    } else if constexpr (FMT == KvCacheFmt::Bf16) {
+        __nv_bfloat16* ck = static_cast<__nv_bfloat16*>(cache_k);
+        __nv_bfloat16* cv = static_cast<__nv_bfloat16*>(cache_v);
+        const size_t dst_off = (phys_slot * static_cast<size_t>(n_kv) + static_cast<size_t>(kv_h)) * head_dim;
+        ck[dst_off + i0] = glimmer_f32_to_bf16(x0);
+        ck[dst_off + i1] = glimmer_f32_to_bf16(x1);
+        cv[dst_off + i0] = glimmer_f32_to_bf16(vr[i0]);
+        cv[dst_off + i1] = glimmer_f32_to_bf16(vr[i1]);
     } else {
         __shared__ float s_kbuf[128];
         __shared__ float s_vbuf[128];
@@ -7117,6 +7341,42 @@ __global__ void __launch_bounds__(64) k_qk_norm_rope_kv_stacked(
                 const int g_abs = (base >> 5) + grp;
                 reinterpret_cast<__half*>(kcell + nv)[g_abs] = __float2half_rn(dk);
                 reinterpret_cast<__half*>(vcell + nv)[g_abs] = __float2half_rn(dv);
+            }
+        } else if constexpr (FMT == KvCacheFmt::Fp8) {
+            const int nv = n_kv * head_dim;
+            const int stride = kv8_stride(n_kv, head_dim);
+            uint8_t* kcell = static_cast<uint8_t*>(cache_k) + phys_slot * stride;
+            uint8_t* vcell = static_cast<uint8_t*>(cache_v) + phys_slot * stride;
+            const int base = kv_h * head_dim;
+            const int grp = tid >> 4;
+            const int gl = tid & 15;
+            const int k0 = grp * 32 + gl * 2;
+            const int k1 = k0 + 1;
+            const float kx0 = s_kbuf[k0], kx1 = s_kbuf[k1];
+            const float vx0 = s_vbuf[k0], vx1 = s_vbuf[k1];
+            float ak = fmaxf(fabsf(kx0), fabsf(kx1));
+            float av = fmaxf(fabsf(vx0), fabsf(vx1));
+#pragma unroll
+            for (int o = 8; o > 0; o >>= 1) {
+                ak = fmaxf(ak, __shfl_xor_sync(0xffffffffu, ak, o));
+                av = fmaxf(av, __shfl_xor_sync(0xffffffffu, av, o));
+            }
+            const float ak_s = (ak == ak) ? fminf(fmaxf(ak * (1.0f / kKvFp8E4M3Max), 1e-7f), 65504.0f) : 1e-7f;
+            const float av_s = (av == av) ? fminf(fmaxf(av * (1.0f / kKvFp8E4M3Max), 1e-7f), 65504.0f) : 1e-7f;
+            const __half dkh = __float2half_rn(ak_s);
+            const __half dvh = __float2half_rn(av_s);
+            const float dk = fmaxf(__half2float(dkh), 1e-7f);
+            const float dv = fmaxf(__half2float(dvh), 1e-7f);
+            const float idk = 1.0f / dk;
+            const float idv = 1.0f / dv;
+            kcell[base + k0] = glimmer_f32_to_fp8_e4m3(kx0 * idk);
+            kcell[base + k1] = glimmer_f32_to_fp8_e4m3(kx1 * idk);
+            vcell[base + k0] = glimmer_f32_to_fp8_e4m3(vx0 * idv);
+            vcell[base + k1] = glimmer_f32_to_fp8_e4m3(vx1 * idv);
+            if (gl == 0) {
+                const int g_abs = (base >> 5) + grp;
+                reinterpret_cast<__half*>(kcell + nv)[g_abs] = dkh;
+                reinterpret_cast<__half*>(vcell + nv)[g_abs] = dvh;
             }
         } else if constexpr (FMT == KvCacheFmt::Q4_1) {
             const int stride = kv_q4_1_stride(n_kv, head_dim);
@@ -7273,6 +7533,16 @@ inline void launch_qk_norm_rope_kv_stacked(
                 q, kv_stacked, q_norm, k_norm, cache_k, cache_v, d_pos, nullptr, nullptr, nullptr, 0, 64,
                 n_head, n_kv, head_dim, eps, rope_base, is_local, ring_cap, interleaved_rope);
             break;
+        case KvCacheFmt::Bf16:
+            k_qk_norm_rope_kv_stacked<KvCacheFmt::Bf16, false><<<grid, blk, 0, stream>>>(
+                q, kv_stacked, q_norm, k_norm, cache_k, cache_v, d_pos, nullptr, nullptr, nullptr, 0, 64,
+                n_head, n_kv, head_dim, eps, rope_base, is_local, ring_cap, interleaved_rope);
+            break;
+        case KvCacheFmt::Fp8:
+            k_qk_norm_rope_kv_stacked<KvCacheFmt::Fp8, false><<<grid, blk, 0, stream>>>(
+                q, kv_stacked, q_norm, k_norm, cache_k, cache_v, d_pos, nullptr, nullptr, nullptr, 0, 64,
+                n_head, n_kv, head_dim, eps, rope_base, is_local, ring_cap, interleaved_rope);
+            break;
     }
 }
 
@@ -7321,6 +7591,18 @@ inline void launch_qk_norm_rope_kv_stacked_paged(
             break;
         case KvCacheFmt::NvFp4:
             k_qk_norm_rope_kv_stacked<KvCacheFmt::NvFp4, true><<<grid, blk, 0, stream>>>(
+                q, kv_stacked, q_norm, k_norm, cache_k, cache_v, nullptr, d_slot_ids, d_slot_pos,
+                d_page_tables, max_pages_per_slot, page_size,
+                n_head, n_kv, head_dim, eps, rope_base, is_local, swa_cap, interleaved_rope);
+            break;
+        case KvCacheFmt::Bf16:
+            k_qk_norm_rope_kv_stacked<KvCacheFmt::Bf16, true><<<grid, blk, 0, stream>>>(
+                q, kv_stacked, q_norm, k_norm, cache_k, cache_v, nullptr, d_slot_ids, d_slot_pos,
+                d_page_tables, max_pages_per_slot, page_size,
+                n_head, n_kv, head_dim, eps, rope_base, is_local, swa_cap, interleaved_rope);
+            break;
+        case KvCacheFmt::Fp8:
+            k_qk_norm_rope_kv_stacked<KvCacheFmt::Fp8, true><<<grid, blk, 0, stream>>>(
                 q, kv_stacked, q_norm, k_norm, cache_k, cache_v, nullptr, d_slot_ids, d_slot_pos,
                 d_page_tables, max_pages_per_slot, page_size,
                 n_head, n_kv, head_dim, eps, rope_base, is_local, swa_cap, interleaved_rope);
@@ -7889,6 +8171,18 @@ __device__ __forceinline__ void kv_load_vec4(
         const float2 vf1 = __half22float2(*reinterpret_cast<const __half2*>(&vu.y));
         out_k = make_float4(kf0.x, kf0.y, kf1.x, kf1.y);
         out_v = make_float4(vf0.x, vf0.y, vf1.x, vf1.y);
+    } else if constexpr (FMT == KvCacheFmt::Bf16) {
+        const __nv_bfloat16* ck = static_cast<const __nv_bfloat16*>(cache_k);
+        const __nv_bfloat16* cv = static_cast<const __nv_bfloat16*>(cache_v);
+        const size_t off = (phys_tok * static_cast<size_t>(n_kv) + static_cast<size_t>(kvh)) * head_dim + 4 * lane;
+        const uint2 ku = glimmer_ldcs_u2(reinterpret_cast<const uint2*>(ck + off));
+        const uint2 vu = glimmer_ldcs_u2(reinterpret_cast<const uint2*>(cv + off));
+        out_k = make_float4(
+            __uint_as_float((ku.x & 0xFFFFu) << 16), __uint_as_float(ku.x & 0xFFFF0000u),
+            __uint_as_float((ku.y & 0xFFFFu) << 16), __uint_as_float(ku.y & 0xFFFF0000u));
+        out_v = make_float4(
+            __uint_as_float((vu.x & 0xFFFFu) << 16), __uint_as_float(vu.x & 0xFFFF0000u),
+            __uint_as_float((vu.y & 0xFFFFu) << 16), __uint_as_float(vu.y & 0xFFFF0000u));
     } else if constexpr (FMT == KvCacheFmt::Q8_0) {
         const int nv = n_kv * head_dim;
         const int stride = kv8_stride(n_kv, head_dim);
@@ -7902,6 +8196,21 @@ __device__ __forceinline__ void kv_load_vec4(
         const float vs = __half2float(glimmer_ldcs_half(reinterpret_cast<const __half*>(vcell + nv) + grp));
         out_k = make_float4(kq.x * ks, kq.y * ks, kq.z * ks, kq.w * ks);
         out_v = make_float4(vq.x * vs, vq.y * vs, vq.z * vs, vq.w * vs);
+    } else if constexpr (FMT == KvCacheFmt::Fp8) {
+        const int nv = n_kv * head_dim;
+        const int stride = kv8_stride(n_kv, head_dim);
+        const int k_base = kvh * head_dim + 4 * lane;
+        const int grp = k_base >> 5;
+        const uint8_t* kcell = static_cast<const uint8_t*>(cache_k) + phys_tok * stride;
+        const uint8_t* vcell = static_cast<const uint8_t*>(cache_v) + phys_tok * stride;
+        const uchar4 kq = *reinterpret_cast<const uchar4*>(kcell + k_base);
+        const uchar4 vq = *reinterpret_cast<const uchar4*>(vcell + k_base);
+        const float ks = __half2float(glimmer_ldcs_half(reinterpret_cast<const __half*>(kcell + nv) + grp));
+        const float vs = __half2float(glimmer_ldcs_half(reinterpret_cast<const __half*>(vcell + nv) + grp));
+        out_k = make_float4(glimmer_fp8_e4m3_to_f32(kq.x) * ks, glimmer_fp8_e4m3_to_f32(kq.y) * ks,
+                            glimmer_fp8_e4m3_to_f32(kq.z) * ks, glimmer_fp8_e4m3_to_f32(kq.w) * ks);
+        out_v = make_float4(glimmer_fp8_e4m3_to_f32(vq.x) * vs, glimmer_fp8_e4m3_to_f32(vq.y) * vs,
+                            glimmer_fp8_e4m3_to_f32(vq.z) * vs, glimmer_fp8_e4m3_to_f32(vq.w) * vs);
     } else if constexpr (FMT == KvCacheFmt::Q4_1) {
         const int stride = kv_q4_1_stride(n_kv, head_dim);
         const int blk_idx = kvh * (head_dim >> 5) + ((4 * lane) >> 5);
@@ -8280,6 +8589,18 @@ inline void launch_gqa_paged_batched_decode(
                     d_page_tables, max_pages_per_slot, page_size,
                     B, n_head, n_kv, head_dim, sw_win, swa_cap, scale, fast_ex2, stream);
                 break;
+            case KvCacheFmt::Bf16:
+                detail::dispatch_paged_batched_decode_impl<KvCacheFmt::Bf16, true>(
+                    q, cache_k, cache_v, attn_gate, out, d_slot_ids, d_slot_pos,
+                    d_page_tables, max_pages_per_slot, page_size,
+                    B, n_head, n_kv, head_dim, sw_win, swa_cap, scale, fast_ex2, stream);
+                break;
+            case KvCacheFmt::Fp8:
+                detail::dispatch_paged_batched_decode_impl<KvCacheFmt::Fp8, true>(
+                    q, cache_k, cache_v, attn_gate, out, d_slot_ids, d_slot_pos,
+                    d_page_tables, max_pages_per_slot, page_size,
+                    B, n_head, n_kv, head_dim, sw_win, swa_cap, scale, fast_ex2, stream);
+                break;
         }
     } else {
         switch (fmt) {
@@ -8319,7 +8640,99 @@ inline void launch_gqa_paged_batched_decode(
                     d_page_tables, max_pages_per_slot, page_size,
                     B, n_head, n_kv, head_dim, sw_win, swa_cap, scale, fast_ex2, stream);
                 break;
+            case KvCacheFmt::Bf16:
+                detail::dispatch_paged_batched_decode_impl<KvCacheFmt::Bf16, false>(
+                    q, cache_k, cache_v, attn_gate, out, d_slot_ids, d_slot_pos,
+                    d_page_tables, max_pages_per_slot, page_size,
+                    B, n_head, n_kv, head_dim, sw_win, swa_cap, scale, fast_ex2, stream);
+                break;
+            case KvCacheFmt::Fp8:
+                detail::dispatch_paged_batched_decode_impl<KvCacheFmt::Fp8, false>(
+                    q, cache_k, cache_v, attn_gate, out, d_slot_ids, d_slot_pos,
+                    d_page_tables, max_pages_per_slot, page_size,
+                    B, n_head, n_kv, head_dim, sw_win, swa_cap, scale, fast_ex2, stream);
+                break;
         }
+    }
+}
+
+// Generic warp-parallel GQA attention fallback for Bf16 / Fp8 (pre-SM80 GPUs or non-standard head shapes).
+template <KvCacheFmt FMT>
+__global__ void k_gqa_attention_fmt_w(
+    const float* __restrict__ q,
+    const void* __restrict__ cache_k, const void* __restrict__ cache_v,
+    float* __restrict__ out,
+    const int* __restrict__ d_pos, int n_head, int n_kv, int head_dim,
+    int sw_win, int kv_cap, bool causal, float scale) {
+    constexpr int kWarps = 8;
+    const int pos0 = *d_pos;
+    const int h = static_cast<int>(blockIdx.x);
+    const int row = static_cast<int>(blockIdx.y);
+    const int kvh = h / (n_head / n_kv);
+    const int pos = pos0 + row;
+    const int end_p = causal ? (pos + 1) : pos0;
+    const int p0 = (sw_win > 0 && end_p > sw_win) ? (end_p - sw_win) : 0;
+    const int n_pos = end_p - p0;
+    const int tid = static_cast<int>(threadIdx.x);
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    const int kv_mask = sw_pow2_mask(kv_cap);
+
+    const float* qr = q + (static_cast<size_t>(row) * n_head + h) * head_dim;
+    const float4 qv = *reinterpret_cast<const float4*>(qr + 4 * lane);
+
+    float m_w = -1e30f;
+    float l_w = 0.0f;
+    float4 o_w = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    for (int t = p0 + warp; t < end_p; t += kWarps) {
+        const size_t slot = static_cast<size_t>(sw_slot_fast(t, kv_cap, kv_mask));
+        float4 kv, vv;
+        kv_load_vec4<FMT>(cache_k, cache_v, slot, kvh, n_kv, head_dim, lane, kv, vv);
+        float dot = qv.x * kv.x + qv.y * kv.y + qv.z * kv.z + qv.w * kv.w;
+        dot = lane_sum(dot) * scale;
+        const float m_new = fmaxf(m_w, dot);
+        const float alpha = expf(m_w - m_new);
+        const float beta = expf(dot - m_new);
+        o_w.x = o_w.x * alpha + vv.x * beta;
+        o_w.y = o_w.y * alpha + vv.y * beta;
+        o_w.z = o_w.z * alpha + vv.z * beta;
+        o_w.w = o_w.w * alpha + vv.w * beta;
+        l_w = l_w * alpha + beta;
+        m_w = m_new;
+    }
+
+    __shared__ float s_m[kWarps];
+    __shared__ float s_l[kWarps];
+    __shared__ float s_o[kWarps][128];
+    if (lane == 0) { s_m[warp] = m_w; s_l[warp] = l_w; }
+    s_o[warp][4 * lane + 0] = o_w.x;
+    s_o[warp][4 * lane + 1] = o_w.y;
+    s_o[warp][4 * lane + 2] = o_w.z;
+    s_o[warp][4 * lane + 3] = o_w.w;
+    __syncthreads();
+
+    if (warp == 0) {
+        float gm = -1e30f;
+#pragma unroll
+        for (int w = 0; w < kWarps; ++w) gm = fmaxf(gm, s_m[w]);
+        float gl = 0.0f;
+        float4 go = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        if (n_pos > 0) {
+#pragma unroll
+            for (int w = 0; w < kWarps; ++w) {
+                const float alpha = (s_l[w] > 0.0f) ? expf(s_m[w] - gm) : 0.0f;
+                gl += s_l[w] * alpha;
+                go.x += s_o[w][4 * lane + 0] * alpha;
+                go.y += s_o[w][4 * lane + 1] * alpha;
+                go.z += s_o[w][4 * lane + 2] * alpha;
+                go.w += s_o[w][4 * lane + 3] * alpha;
+            }
+        }
+        const float inv = (gl > 0.0f) ? (1.0f / gl) : 0.0f;
+        float* orow = out + (static_cast<size_t>(row) * n_head + h) * head_dim;
+        *reinterpret_cast<float4*>(orow + 4 * lane) =
+            make_float4(go.x * inv, go.y * inv, go.z * inv, go.w * inv);
     }
 }
 

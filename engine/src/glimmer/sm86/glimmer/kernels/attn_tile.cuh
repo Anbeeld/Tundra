@@ -32,7 +32,7 @@ __device__ __forceinline__ void stage_local(Cache c,int h,int token,int end,B (*
     }
     asm volatile("cp.async.commit_group;":::"memory");
 }
-template<bool Global,int G,bool Serial,bool Draft=false,bool Wide=false>
+template<bool Global,int G,bool Serial,bool Draft=false,KvFormat Fmt=KvFormat::Q4>
 __global__ __launch_bounds__(Serial?32:G*32) void flash(Cache c,int rows,int chunk,const B* q,Partial* p,
         const B* nk=nullptr,const B* nv=nullptr){
     constexpr bool pipe=!Global&&!Serial&&!Draft&&G<16;
@@ -76,27 +76,44 @@ __global__ __launch_bounds__(Serial?32:G*32) void flash(Cache c,int rows,int chu
             if(base+16<end)stage_local<G>(c,h,base+16,end,keys[1-bank],vals[1-bank]);
         }else{
             __syncthreads();
-            #pragma unroll
-            for(int l=0;l<256;l+=(Serial?32:32*G)){
-                int u=l+threadIdx.x;
-                if(u<256){
-                    int i=u/16,col=(u%16)*8;
-                    int off=c.index(base+i,h/16)*128+col;
-                    uint4 k={},v={};
-                    if(base+i<end){
-                        if constexpr(Draft){
-                            int at=base+i;
-                            int d=((at<pos?(at%2048)*8:(at-pos)*(c.heads/4))+h/4)*128+col;
-                            k=((const uint4*)(at<pos?c.k:nk))[d/8];
-                            v=((const uint4*)(at<pos?c.v:nv))[d/8];
-                        }else if constexpr(Global){
-                            k=dequant(c.k,off/32,(col%32)/8,Wide);
-                            v=dequant(c.v,off/32,(col%32)/8,Wide);
-                        }else{
-                            k=((uint4*)c.k)[off/8];v=((uint4*)c.v)[off/8];
+            if constexpr(Global&&Fmt==KvFormat::Fp8){
+                #pragma unroll 1
+                for(int l=0;l<256;l+=(Serial?32:32*G)){
+                    int u=l+threadIdx.x;
+                    if(u<256){
+                        int i=u/16,col=(u%16)*8;
+                        int off=c.index(base+i,h/16)*128+col;
+                        uint4 k={},v={};
+                        if(base+i<end){
+                            k=dequant<Fmt>(c.k,off/32,(col%32)/8);
+                            v=dequant<Fmt>(c.v,off/32,(col%32)/8);
                         }
+                        *(uint4*)&K[i][col]=k;*(uint4*)&V[i][col]=v;
                     }
-                    *(uint4*)&K[i][col]=k;*(uint4*)&V[i][col]=v;
+                }
+            }else{
+                #pragma unroll
+                for(int l=0;l<256;l+=(Serial?32:32*G)){
+                    int u=l+threadIdx.x;
+                    if(u<256){
+                        int i=u/16,col=(u%16)*8;
+                        int off=c.index(base+i,h/16)*128+col;
+                        uint4 k={},v={};
+                        if(base+i<end){
+                            if constexpr(Draft){
+                                int at=base+i;
+                                int d=((at<pos?(at%2048)*8:(at-pos)*(c.heads/4))+h/4)*128+col;
+                                k=((const uint4*)(at<pos?c.k:nk))[d/8];
+                                v=((const uint4*)(at<pos?c.v:nv))[d/8];
+                            }else if constexpr(Global){
+                                k=dequant<Fmt>(c.k,off/32,(col%32)/8);
+                                v=dequant<Fmt>(c.v,off/32,(col%32)/8);
+                            }else{
+                                k=((uint4*)c.k)[off/8];v=((uint4*)c.v)[off/8];
+                            }
+                        }
+                        *(uint4*)&K[i][col]=k;*(uint4*)&V[i][col]=v;
+                    }
                 }
             }
             __syncthreads();

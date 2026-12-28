@@ -3261,9 +3261,7 @@ struct InkCudaRunner : InkControlState {
     }
 
     static size_t kv_bytes_per_visit_pos(InkKvDtype dt) noexcept {
-        if (dt == InkKvDtype::FP16) return (size_t)kInkKVDim * 4u;
-        if (dt == InkKvDtype::K8V4) return (size_t)kInkKVDim + ((size_t)kInkKVDim / 2u) + (size_t)(2 * kInkKVHeads * 4);
-        return (size_t)kInkKVDim * 2u + (size_t)(2 * kInkKVHeads * 4);  // FP8 or K8V8
+        return ink_kv_bytes_per_visit_pos(dt);
     }
 
     InkCudaRunner(InkCudaModel& model) : m(model) {}
@@ -3466,7 +3464,7 @@ struct InkCudaRunner : InkControlState {
             // --kv-offload auto, no elastic 1M plan, and no drafter that allocates after the K/V (DSpark, DFlash 2).
             // Without this the shipped reserve (640 + 160 + WDDM/2 = 1376 MiB on Windows) exceeded what was free and every global K/V position went to host RAM.
             const bool compact_resident = opt5060_r.compact_vram && !m.all_sf4_vram && m.compact_trunk_built && m.n_host_experts == 0 &&
-                                          !m.ls_active && !m.ep2_active && max_slots == 1 && kv_dtype != InkKvDtype::FP16 && kv_offload_mode == 0 &&
+                                          !m.ls_active && !m.ep2_active && max_slots == 1 && !ink_kv_is_16bit(kv_dtype) && kv_offload_mode == 0 &&
                                           !ink_elastic_1m_enabled(m.primary_gpu) && !df2_replaces_dspark(m.path) && !(m.man.has_dspark && df2_dspark_selected());
             const size_t ws_reserve = df2_extra + ((opt5060_r.compact_vram && opt5060_r.compact_kv && m.all_sf4_vram)
                 ? ((size_t)max_batch * (size_t)(520ull << 10) + kCompactWsConstBytes)
@@ -3490,7 +3488,7 @@ struct InkCudaRunner : InkControlState {
                              (double)vfree / 1048576.0, (double)eff_swa_vram / 1048576.0, (double)sconv_bytes / 1048576.0, (double)ws_reserve / 1048576.0, per_pos_glob, vram_fit_ctx);
             }
             const int c1_init_dev_cap = m.all_sf4_vram ? 10240 : 8192;
-            if (m.all_sf4_vram && max_slots == 1 && kv_dtype != InkKvDtype::FP16 && vram_fit_ctx < std::min(max_ctx, c1_init_dev_cap)) {
+            if (m.all_sf4_vram && max_slots == 1 && !ink_kv_is_16bit(kv_dtype) && vram_fit_ctx < std::min(max_ctx, c1_init_dev_cap)) {
                 vram_fit_ctx = std::min(max_ctx, c1_init_dev_cap);
             }
 
@@ -3608,21 +3606,25 @@ struct InkCudaRunner : InkControlState {
             kv_slab_off += (bytes + 255ull) & ~255ull;
             return o;
         };
+        const int kv_fmt_i = static_cast<int>(kv_dtype);
+        const bool kv_is_16b = ink_kv_is_16bit(kv_fmt_i);
+        const size_t kv_k_rb = ink_kv_k_row_bytes(kv_fmt_i);
+        const size_t kv_v_rb = ink_kv_v_row_bytes(kv_fmt_i);
+        const size_t kv_sc_f = ink_kv_sc_floats_per_pos(kv_fmt_i);
         if (use_slab) {
             for (int v = 0; v < kInkVisits; ++v) {
                 const int ip = ink_visit_phys(v);
                 const bool swa = m.man.c.is_swa[ip] != 0;
                 const int dcap = swa ? swa_ring : kv_dev_ctx;
                 if (dcap > 0 && !(swa && swa_in_host && !swa_pinned[v]) && !(kv_vmm && !swa)) {   // the global K/V of the COMPACT elastic pool is not in the slab
-                    const size_t elems = (size_t)max_slots * dcap * kInkKVHeads * kInkHeadDim;
-                    if (kv_dtype == InkKvDtype::FP16) {
-                        kv_bump(elems * sizeof(__half));
-                        kv_bump(elems * sizeof(__half));
+                    const size_t npos = (size_t)max_slots * dcap;
+                    if (kv_is_16b) {
+                        kv_bump(npos * kv_k_rb);
+                        kv_bump(npos * kv_v_rb);
                     } else {
-                        const size_t v_b = (kv_dtype == InkKvDtype::K8V4) ? (elems / 2u) : elems;
-                        const size_t sc_b = (size_t)max_slots * dcap * kInkKVHeads * sizeof(float);
-                        kv_bump(elems);
-                        kv_bump(v_b);
+                        const size_t sc_b = npos * kv_sc_f * sizeof(float);
+                        kv_bump(npos * kv_k_rb);
+                        kv_bump(npos * kv_v_rb);
                         kv_bump(sc_b);
                         kv_bump(sc_b);
                     }
@@ -3653,31 +3655,32 @@ struct InkCudaRunner : InkControlState {
             kv_desc[v].is_swa   = swa;
             kv_desc[v].kv_fmt   = (uint8_t)kv_dtype;
             if (dcap > 0) {
-                const size_t elems = (size_t)max_slots * dcap * kInkKVHeads * kInkHeadDim;
+                const size_t npos  = (size_t)max_slots * dcap;
+                const size_t elems = npos * kInkKVHeads * kInkHeadDim;
+                const size_t k_b   = npos * kv_k_rb;
+                const size_t v_b   = npos * kv_v_rb;
+                const size_t sc_n  = npos * kv_sc_f;
                 if (swa && swa_in_host && !swa_pinned[v]) {
                     bool ok_sw = false;
-                    if (kv_dtype == InkKvDtype::FP16) {
+                    if (kv_is_16b) {
                         ok_sw = alloc_mapped_host<__half>(elems, host_kv_raw_k[v], kv_desc[v].k_f16)
                              && alloc_mapped_host<__half>(elems, host_kv_raw_v[v], kv_desc[v].v_f16);
                     } else {
-                        const size_t v_b  = (kv_dtype == InkKvDtype::K8V4) ? (elems / 2u) : elems;
-                        const size_t sc_n = (size_t)max_slots * dcap * kInkKVHeads;
-                        ok_sw = alloc_mapped_host<uint8_t>(elems, host_kv_raw_k[v], kv_desc[v].k_f8)
-                             && alloc_mapped_host<uint8_t>(v_b,   host_kv_raw_v[v], kv_desc[v].v_f8)
-                             && alloc_mapped_host<float>(sc_n,    host_kv_raw_ksc[v], kv_desc[v].k_sc)
-                             && alloc_mapped_host<float>(sc_n,    host_kv_raw_vsc[v], kv_desc[v].v_sc);
+                        ok_sw = alloc_mapped_host<uint8_t>(k_b, host_kv_raw_k[v], kv_desc[v].k_f8)
+                             && alloc_mapped_host<uint8_t>(v_b, host_kv_raw_v[v], kv_desc[v].v_f8)
+                             && alloc_mapped_host<float>(sc_n,  host_kv_raw_ksc[v], kv_desc[v].k_sc)
+                             && alloc_mapped_host<float>(sc_n,  host_kv_raw_vsc[v], kv_desc[v].v_sc);
                     }
                     if (!ok_sw) {
                         ink_alloc_failed(cudaErrorMemoryAllocation, elems, __FILE__, __LINE__);
                     }
                 } else if (use_slab && !(kv_vmm && !swa)) {
-                    if (kv_dtype == InkKvDtype::FP16) {
-                        kv_desc[v].k_f16 = reinterpret_cast<__half*>(kv_slice(elems * sizeof(__half)));
-                        kv_desc[v].v_f16 = reinterpret_cast<__half*>(kv_slice(elems * sizeof(__half)));
+                    if (kv_is_16b) {
+                        kv_desc[v].k_f16 = reinterpret_cast<__half*>(kv_slice(k_b));
+                        kv_desc[v].v_f16 = reinterpret_cast<__half*>(kv_slice(v_b));
                     } else {
-                        const size_t v_b = (kv_dtype == InkKvDtype::K8V4) ? (elems / 2u) : elems;
-                        const size_t sc_b = (size_t)max_slots * dcap * kInkKVHeads * sizeof(float);
-                        kv_desc[v].k_f8 = kv_slice(elems);
+                        const size_t sc_b = sc_n * sizeof(float);
+                        kv_desc[v].k_f8 = kv_slice(k_b);
                         kv_desc[v].v_f8 = kv_slice(v_b);
                         kv_desc[v].k_sc = reinterpret_cast<float*>(kv_slice(sc_b));
                         kv_desc[v].v_sc = reinterpret_cast<float*>(kv_slice(sc_b));
@@ -3690,7 +3693,7 @@ struct InkCudaRunner : InkControlState {
                     }
                     ok_vm = ok_vm && kv_vmm_map(v, dcap);
                     if (!ok_vm) ink_alloc_failed(cudaErrorMemoryAllocation, elems, __FILE__, __LINE__);
-                    if (kv_dtype == InkKvDtype::FP16) {
+                    if (kv_is_16b) {
                         kv_desc[v].k_f16 = reinterpret_cast<__half*>(kv_vmm_buf[v][0].r.base());
                         kv_desc[v].v_f16 = reinterpret_cast<__half*>(kv_vmm_buf[v][1].r.base());
                     } else {
@@ -3699,26 +3702,28 @@ struct InkCudaRunner : InkControlState {
                         kv_desc[v].k_sc = reinterpret_cast<float*>(kv_vmm_buf[v][2].r.base());
                         kv_desc[v].v_sc = reinterpret_cast<float*>(kv_vmm_buf[v][3].r.base());
                     }
-                } else if (kv_dtype == InkKvDtype::FP16) {
+                } else if (kv_is_16b) {
                     kv_desc[v].k_f16 = dalloc<__half>(elems);
                     kv_desc[v].v_f16 = dalloc<__half>(elems);
                 } else {
-                    kv_desc[v].k_f8 = dalloc<uint8_t>(elems);
-                    kv_desc[v].v_f8 = dalloc<uint8_t>((kv_dtype == InkKvDtype::K8V4) ? (elems / 2u) : elems);
-                    kv_desc[v].k_sc = dalloc<float>((size_t)max_slots * dcap * kInkKVHeads);
-                    kv_desc[v].v_sc = dalloc<float>((size_t)max_slots * dcap * kInkKVHeads);
+                    kv_desc[v].k_f8 = dalloc<uint8_t>(k_b);
+                    kv_desc[v].v_f8 = dalloc<uint8_t>(v_b);
+                    kv_desc[v].k_sc = dalloc<float>(sc_n);
+                    kv_desc[v].v_sc = dalloc<float>(sc_n);
                 }
             }
             if (hcap > 0) {
-                const size_t helems = (size_t)max_slots * hcap * kInkKVHeads * kInkHeadDim;
+                const size_t hpos   = (size_t)max_slots * hcap;
+                const size_t helems = hpos * kInkKVHeads * kInkHeadDim;
                 bool hok = true;
-                if (kv_dtype == InkKvDtype::FP16) {
+                if (kv_is_16b) {
                     hok = alloc_mapped_host<__half>(helems, host_kv_raw_k[v], kv_desc[v].h_k_f16)
                        && alloc_mapped_host<__half>(helems, host_kv_raw_v[v], kv_desc[v].h_v_f16);
                 } else {
-                    const size_t v_b = (kv_dtype == InkKvDtype::K8V4) ? (helems / 2u) : helems;
-                    const size_t sc_n = (size_t)max_slots * hcap * kInkKVHeads;
-                    hok = alloc_mapped_host<uint8_t>(helems, host_kv_raw_k[v], kv_desc[v].h_k_f8)
+                    const size_t k_b  = hpos * kv_k_rb;
+                    const size_t v_b  = hpos * kv_v_rb;
+                    const size_t sc_n = hpos * kv_sc_f;
+                    hok = alloc_mapped_host<uint8_t>(k_b, host_kv_raw_k[v], kv_desc[v].h_k_f8)
                        && alloc_mapped_host<uint8_t>(v_b, host_kv_raw_v[v], kv_desc[v].h_v_f8)
                        && alloc_mapped_host<float>(sc_n, host_kv_raw_ksc[v], kv_desc[v].h_k_sc)
                        && alloc_mapped_host<float>(sc_n, host_kv_raw_vsc[v], kv_desc[v].h_v_sc);
@@ -4069,13 +4074,12 @@ struct InkCudaRunner : InkControlState {
     // Elastic Global KV Cache Growth: starts compact (4K..8K) and grows in 8K-token chunks up to max_ctx!
     // Returns false cleanly if VRAM is exhausted (NEVER aborts with exit(3)!).
     // ---- #6770: global K/V in virtual memory (see kv_vmm) ----
-    int kv_vmm_nbuf() const { return kv_dtype == InkKvDtype::FP16 ? 2 : 4; }
+    int kv_vmm_nbuf() const { return ink_kv_is_16bit(kv_dtype) ? 2 : 4; }
     size_t kv_vmm_bpp(int b) const {                 // bytes of one position of one visit, per buffer: K, V, K scales, V scales
-        const size_t row = (size_t)kInkKVHeads * kInkHeadDim;
-        if (kv_dtype == InkKvDtype::FP16) return b < 2 ? row * sizeof(__half) : 0;
-        if (b == 0) return row;
-        if (b == 1) return kv_dtype == InkKvDtype::K8V4 ? row / 2u : row;
-        return (size_t)kInkKVHeads * sizeof(float);
+        const int fmt = static_cast<int>(kv_dtype);
+        if (b == 0) return ink_kv_k_row_bytes(fmt);
+        if (b == 1) return ink_kv_v_row_bytes(fmt);
+        return ink_kv_sc_floats_per_pos(fmt) * sizeof(float);
     }
     // physical memory for positions [0, upto_pos) of every buffer of visit v (whole chunks of the driver's granularity); false: the card has no more
     bool kv_vmm_map(int v, int upto_pos) {
@@ -4278,14 +4282,17 @@ struct InkCudaRunner : InkControlState {
                                 const int ip = ink_visit_phys(v);
                                 const int dev = m.ls_active ? m.stage_gpu[m.layer_owner[ip]] : m.primary_gpu;
                                 cudaSetDevice(dev);
-                                const size_t helems = (size_t)max_slots * hcap * kInkKVHeads * kInkHeadDim;
-                                if (kv_dtype == InkKvDtype::FP16) {
+                                const int fmt = static_cast<int>(kv_dtype);
+                                const size_t hpos   = (size_t)max_slots * hcap;
+                                const size_t helems = hpos * kInkKVHeads * kInkHeadDim;
+                                if (ink_kv_is_16bit(fmt)) {
                                     all_ok = alloc_mapped_host<__half>(helems, host_kv_raw_k[v], kv_desc[v].h_k_f16)
                                           && alloc_mapped_host<__half>(helems, host_kv_raw_v[v], kv_desc[v].h_v_f16);
                                 } else {
-                                    const size_t v_b = (kv_dtype == InkKvDtype::K8V4) ? (helems / 2u) : helems;
-                                    const size_t sc_n = (size_t)max_slots * hcap * kInkKVHeads;
-                                    all_ok = alloc_mapped_host<uint8_t>(helems, host_kv_raw_k[v], kv_desc[v].h_k_f8)
+                                    const size_t k_b  = hpos * ink_kv_k_row_bytes(fmt);
+                                    const size_t v_b  = hpos * ink_kv_v_row_bytes(fmt);
+                                    const size_t sc_n = hpos * ink_kv_sc_floats_per_pos(fmt);
+                                    all_ok = alloc_mapped_host<uint8_t>(k_b, host_kv_raw_k[v], kv_desc[v].h_k_f8)
                                           && alloc_mapped_host<uint8_t>(v_b, host_kv_raw_v[v], kv_desc[v].h_v_f8)
                                           && alloc_mapped_host<float>(sc_n, host_kv_raw_ksc[v], kv_desc[v].h_k_sc)
                                           && alloc_mapped_host<float>(sc_n, host_kv_raw_vsc[v], kv_desc[v].h_v_sc);
@@ -4369,11 +4376,12 @@ struct InkCudaRunner : InkControlState {
             cudaStream_t vst = m.ls_active ? ls_stages[s].st : st;
             cudaSetDevice(dev);
 
+            const int fmt = static_cast<int>(kv_dtype);
             const size_t old_slot_el = (size_t)old_cap * kInkKVHeads * kInkHeadDim;
             const size_t new_slot_el = (size_t)new_cap * kInkKVHeads * kInkHeadDim;
             const size_t new_tot_el  = (size_t)max_slots * new_slot_el;
 
-            if (kv_dtype == InkKvDtype::FP16) {
+            if (ink_kv_is_16bit(fmt)) {
                 __half *nk = nullptr, *nv = nullptr;
                 if (cudaMalloc(&nk, new_tot_el * sizeof(__half)) != cudaSuccess ||
                     cudaMalloc(&nv, new_tot_el * sizeof(__half)) != cudaSuccess) {
@@ -4395,14 +4403,18 @@ struct InkCudaRunner : InkControlState {
                 kv_desc[v].k_f16 = nk;
                 kv_desc[v].v_f16 = nv;
             } else {
-                const bool v4 = (kv_dtype == InkKvDtype::K8V4);
-                const size_t old_v_b = v4 ? (old_slot_el / 2u) : old_slot_el;
-                const size_t new_v_b = v4 ? (new_slot_el / 2u) : new_slot_el;
-                const size_t old_sc  = (size_t)old_cap * kInkKVHeads;
-                const size_t new_sc  = (size_t)new_cap * kInkKVHeads;
+                const size_t k_rb    = ink_kv_k_row_bytes(fmt);
+                const size_t v_rb    = ink_kv_v_row_bytes(fmt);
+                const size_t sc_f    = ink_kv_sc_floats_per_pos(fmt);
+                const size_t old_k_b = (size_t)old_cap * k_rb;
+                const size_t new_k_b = (size_t)new_cap * k_rb;
+                const size_t old_v_b = (size_t)old_cap * v_rb;
+                const size_t new_v_b = (size_t)new_cap * v_rb;
+                const size_t old_sc  = (size_t)old_cap * sc_f;
+                const size_t new_sc  = (size_t)new_cap * sc_f;
                 uint8_t *nk = nullptr, *nv = nullptr;
                 float *nks = nullptr, *nvs = nullptr;
-                if (cudaMalloc(&nk, new_tot_el) != cudaSuccess ||
+                if (cudaMalloc(&nk, (size_t)max_slots * new_k_b) != cudaSuccess ||
                     cudaMalloc(&nv, (size_t)max_slots * new_v_b) != cudaSuccess ||
                     cudaMalloc(&nks, (size_t)max_slots * new_sc * sizeof(float)) != cudaSuccess ||
                     cudaMalloc(&nvs, (size_t)max_slots * new_sc * sizeof(float)) != cudaSuccess) {
@@ -4413,8 +4425,8 @@ struct InkCudaRunner : InkControlState {
                     return false;
                 }
                 for (int sl = 0; sl < max_slots; ++sl) {
-                    cudaMemcpyAsync(nk + (size_t)sl * new_slot_el, kv_desc[v].k_f8 + (size_t)sl * old_slot_el,
-                                    old_slot_el, cudaMemcpyDeviceToDevice, vst);
+                    cudaMemcpyAsync(nk + (size_t)sl * new_k_b, kv_desc[v].k_f8 + (size_t)sl * old_k_b,
+                                    old_k_b, cudaMemcpyDeviceToDevice, vst);
                     cudaMemcpyAsync(nv + (size_t)sl * new_v_b, kv_desc[v].v_f8 + (size_t)sl * old_v_b,
                                     old_v_b, cudaMemcpyDeviceToDevice, vst);
                     cudaMemcpyAsync(nks + (size_t)sl * new_sc, kv_desc[v].k_sc + (size_t)sl * old_sc,
@@ -5741,7 +5753,7 @@ struct InkCudaRunner : InkControlState {
             InkKvVisitDesc wdesc = (mode == 0 && M == 1 && t2_write)
                 ? elastic_kv.prepare_single_write_desc(visit, p0_val, slot0, st)
                 : kv_desc[visit];
-            k_ink_post_qkv_fused<<<dim3(64, M), 128, 0, st>>>(
+            launch_ink_post_qkv_fused(dim3(64, M), st,
                 d_q, p_qc, qc_elems,
                 d_k_raw, d_v_raw, m.d_sconv_k[ip], m.d_sconv_v[ip],
                 k_dyn_ptr, v_dyn_ptr, hk_pool, hv_pool,
@@ -5785,7 +5797,7 @@ struct InkCudaRunner : InkControlState {
             float* hk_pool = d_sconv_pool[visit];
             float* hv_pool = d_sconv_pool[visit] + (size_t)kInkKVDim * 3 * max_slots;
             uint16_t* stg = d_mc_sconv_stage ? (d_mc_sconv_stage + (size_t)visit * mc_cur_B * mc_cur_K * kInkSconvCh) : nullptr;
-            k_ink_post_qkv_multichain<<<dim3(43, mc_cur_B), 128, 0, st>>>(
+            launch_ink_post_qkv_multichain(dim3(43, mc_cur_B), st,
                 d_q, p_qc, qc_elems,
                 d_k_raw, d_v_raw, m.d_sconv_k[ip], m.d_sconv_v[ip],
                 k_dyn_ptr, v_dyn_ptr, hk_pool, hv_pool, stg,
@@ -5798,7 +5810,7 @@ struct InkCudaRunner : InkControlState {
                 d_q, p_qc, qc_elems,
                 d_k, d_v, d_r, p_rc, rc_elems,
                 d_pos, !is_swa, M);
-            k_ink_kv_write<<<dim3(kInkKVHeads, M), 128, 0, st>>>(d_k, d_v, (mode == 1 || mode == 3) ? d_slots : nullptr, slot0, d_pos, kv_desc[visit], M);
+            launch_ink_kv_write(dim3(kInkKVHeads, M), st, d_k, d_v, (mode == 1 || mode == 3) ? d_slots : nullptr, slot0, d_pos, kv_desc[visit], M);
             if (t2_write) {
                 const int p_min = (mode == 1 || mode == 3) ? 0 : p0_val;
                 const int p_max = (mode == 1 || mode == 3) ? cur_max_pos : (p0_val + M - 1);
@@ -5864,7 +5876,7 @@ struct InkCudaRunner : InkControlState {
                     if (t2_write) {
                         INK_CK(cudaStreamWaitEvent(st, c64_kv_pf.ev_dma[cur_b], 0));
                         cur_mc_sdesc = c64_kv_pf.make_desc(cur_b, kv_desc[visit]);
-                        k_ink_kv_write<<<dim3(kInkKVHeads, M), 128, 0, st>>>(d_k, d_v, d_slots, 0, d_pos, cur_mc_sdesc, M);
+                        launch_ink_kv_write(dim3(kInkKVHeads, M), st, d_k, d_v, d_slots, 0, d_pos, cur_mc_sdesc, M);
                     }
                     if (use_mc_fp8rel) {
                         if (mc_cur_K <= 4) {
@@ -5965,7 +5977,7 @@ struct InkCudaRunner : InkControlState {
                     // opt-in (STRATA_INK_VERIFY_SHARED_KV, off by default; LCTX, f-lctx 1cb531beb): a global-visit verify step reads each KV cell once for a group of rows; bit-identical partials
                     if (!(mode == 2 && ink_launch_splitk_shared(st, d_q, d_rel_table, d_sinks, kv_desc[visit], slot0, d_pos, d_k, d_v,
                                                                 d_tree_anc, d_attn_pm, d_attn_pl, d_attn_po, M, n_sp)))
-                    k_ink_flash_gqa_splitk<<<gsp, 128, 0, st>>>(
+                    launch_ink_flash_gqa_splitk(gsp, st,
                         d_q, d_rel_table, d_sinks,
                         kv_desc[visit], (mode == 1) ? d_slots : nullptr, slot0, d_pos,
                         (mode == 2) ? d_k : nullptr, (mode == 2) ? d_v : nullptr,
@@ -6003,7 +6015,7 @@ struct InkCudaRunner : InkControlState {
             } else if (mode == 0 && !t2_attn && ink_q8p_prefill(*this, cur_cc, ti_wq.fmt, kv_desc[visit], slot0, M, p0_val)) {
             } else if (mode == 0 && M >= 64 && cur_cc >= 80 && m.all_sf4_vram && ink_rtx5060ti_cfg(m.primary_gpu).prefill_lm && !t2_attn) {
                 // 5060 Ti family: fused hardware-FP8->FP16x2 register-Q Flash-Attention-2 (64x32 tile, no d_pf_s/d_pf_p DRAM traffic, no pack_kv)
-                k_ink_flash_pf_mma<<<dim3((M + 63) / 64, kInkHeads), 128, 0, st>>>(
+                launch_ink_flash_pf_mma(dim3((M + 63) / 64, kInkHeads), st,
                     d_q, kv_desc[visit], d_rel_table, d_sinks, d_gate_attn,
                     slot0, p0_val, M, is_swa, d_attn_out);
             } else if (mode == 0 && (M >= 128 || t2_attn) && (cur_cc >= 70 || cur_cc == 60) && ensure_pf_attn(kInkPfKvTile)) {
@@ -6021,8 +6033,7 @@ struct InkCudaRunner : InkControlState {
                 const float one = 1.0f, zero = 0.0f;
 
                 if (K_len <= kInkPfKvTile && !(!is_swa && elastic_kv.tier2_active_for_pos(cur_max_pos))) {
-                    if (use_fp16_pf) k_ink_pf_pack_kv<true><<<dim3(kInkKVHeads, K_len), 128, 0, st>>>(kv_desc[visit], slot0, k_start, K_len, d_pf_k, d_pf_v);
-                    else             k_ink_pf_pack_kv<false><<<dim3(kInkKVHeads, K_len), 128, 0, st>>>(kv_desc[visit], slot0, k_start, K_len, d_pf_k, d_pf_v);
+                    launch_ink_pf_pack_kv(dim3(kInkKVHeads, K_len), st, use_fp16_pf, kv_desc[visit], slot0, k_start, K_len, d_pf_k, d_pf_v);
                     for (int q0 = 0; q0 < M; q0 += Q_CH) {
                         const int C = std::min(Q_CH, M - q0);
                         const int k_sub_beg = is_swa ? std::max(k_start, p0_val + q0 - kInkSwaWin + 1) : k_start;
@@ -6071,8 +6082,7 @@ struct InkCudaRunner : InkControlState {
                             for (int kt = k_sub_beg; kt < k_sub_end; kt += kInkPfKvTile) {
                                 const int K_t = std::min(kInkPfKvTile, k_sub_end - kt);
                                 const bool is_last = (kt + K_t >= k_sub_end);
-                                if (use_fp16_pf) k_ink_pf_pack_kv<true><<<dim3(kInkKVHeads, K_t), 128, 0, st>>>(kv_desc[visit], slot0, kt, K_t, d_pf_k, d_pf_v);
-                                else             k_ink_pf_pack_kv<false><<<dim3(kInkKVHeads, K_t), 128, 0, st>>>(kv_desc[visit], slot0, kt, K_t, d_pf_k, d_pf_v);
+                                launch_ink_pf_pack_kv(dim3(kInkKVHeads, K_t), st, use_fp16_pf, kv_desc[visit], slot0, kt, K_t, d_pf_k, d_pf_v);
                                 INK_CUBLAS_CK(cublasGemmStridedBatchedEx(
                                     cublas, CUBLAS_OP_T, CUBLAS_OP_N,
                                     K_t, C, kInkHeadDim, &sc_qk,
@@ -6109,7 +6119,7 @@ struct InkCudaRunner : InkControlState {
                     d_attn_pm, d_attn_pl, d_attn_po, d_attn_out, st);
             } else {
                 dim3 g3(kInkKVHeads, M);
-                k_ink_flash_gqa_gqa3<<<g3, 128, 0, st>>>(
+                launch_ink_flash_gqa_gqa3(g3, st,
                     d_q, d_rel_table, d_sinks, d_gate_attn,
                     kv_desc[visit], (mode == 1) ? d_slots : nullptr, slot0, d_pos,
                     d_attn_out, M);

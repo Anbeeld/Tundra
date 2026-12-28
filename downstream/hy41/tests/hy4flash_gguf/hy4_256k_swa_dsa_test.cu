@@ -224,12 +224,10 @@ std::vector<float> run_mla_block(const KvCache& kv, int block, int n_head, int n
         a.lat_scales = reinterpret_cast<const char*>(lat_ptr) + R;
         a.scale_stride = (R + R / 16) / 2;
     } else {
-        a.type = MlaCacheType::kF16;
+        a.type = static_cast<MlaCacheType>(kv_format(kv));
         a.lat = lat_ptr;
-        a.lat_stride = R;
     }
     a.pe = pe_ptr;
-    a.pe_stride = P;
     a.n_kv = n_kv;
     a.kv_pos = gathered ? nullptr : d_kv_pos;
     a.q_pos = d_q_pos;
@@ -281,15 +279,15 @@ std::vector<float> run_mla_block(const KvCache& kv, int block, int n_head, int n
     return h_out;
 }
 
-bool run_swa_ring_parity_and_rollback(cudaStream_t stream) {
+bool run_swa_ring_parity_and_rollback(cudaStream_t stream, int fmt) {
     std::printf("\n=== 2. SWA CIRCULAR RING PARITY, SPECDEC ROLLBACK (W08) & CUDA GRAPH REPLAY ===\n");
     const int kCtx = 262144;
     const int kW = 512, kR = 512, kP = 64, kH = 64;
     const std::vector<bool> one_swa = {true};
     KvCache kv_lin, kv_ring;
     std::string err;
-    if (!kv_cache_init_hybrid(kv_lin, one_swa, kW, kR, kP, kCtx, 2048, kKvQ8, err, 0, 0) ||
-        !kv_cache_init_hybrid(kv_ring, one_swa, kW, kR, kP, kCtx, 2048, kKvQ8, err, 1, 0)) {
+    if (!kv_cache_init_hybrid(kv_lin, one_swa, kW, kR, kP, kCtx, 2048, fmt, err, 0, 0) ||
+        !kv_cache_init_hybrid(kv_ring, one_swa, kW, kR, kP, kCtx, 2048, fmt, err, 1, 0)) {
         std::fprintf(stderr, "SWA init failed: %s\n", err.c_str());
         return false;
     }
@@ -330,7 +328,7 @@ bool run_swa_ring_parity_and_rollback(cudaStream_t stream) {
             }
             filled += n;
         }
-        for (int M : {1, 4, 9}) {
+        for (int M : {1, 4, 8, 9}) {
             std::vector<int32_t> qpos((std::size_t) M);
             for (int t = 0; t < M; ++t) qpos[(std::size_t) t] = depth - M + t;
             CUDA_CHECK(cudaMemcpyAsync(d_q_pos, qpos.data(), (std::size_t) M * sizeof(int32_t),
@@ -393,11 +391,14 @@ bool run_swa_ring_parity_and_rollback(cudaStream_t stream) {
         a.n_head = kH; a.n_tok = 1; a.R = kR; a.P = kP; a.scale = 1.0f / std::sqrt(256.0f);
         a.q_abs = d_q_abs; a.qa_tok = kR; a.qa_head = kR;
         a.q_rope = d_q_rope; a.qr_tok = kH * kP; a.qr_head = kP;
-        a.type = MlaCacheType::kQ8_0;
-        a.lat = kv_ring.kv_cmpr[0]; a.lat_stride = kR + kR / 16;
-        a.lat_scales = reinterpret_cast<const char*>(kv_ring.kv_cmpr[0]) + kR;
-        a.scale_stride = (kR + kR / 16) / 2;
-        a.pe = kv_ring.k_pe[0]; a.pe_stride = kP;
+        a.type = static_cast<MlaCacheType>(fmt);
+        a.lat = kv_ring.kv_cmpr[0];
+        a.pe = kv_ring.k_pe[0];
+        if (fmt == kKvQ8) {
+            a.lat_stride = kR + kR / 16;
+            a.lat_scales = static_cast<const char*>(a.lat) + kR;
+            a.scale_stride = a.lat_stride / 2;
+        }
         a.n_kv = kCtx; a.n_kv_dev = d_len + 1; a.n_kv_dev_stride = 0;
         a.q_pos = d_len; a.kv_pos = d_kv_pos;
         a.window = kW; a.ring_mask = kv_ring.ring_mask_of(0); a.kv_pos_linear = true;
@@ -644,7 +645,7 @@ bool run_dsa_indexer_quality_and_speed(cudaStream_t stream) {
     return all_ok;
 }
 
-bool run_tiered_dsa_parity_and_bench(cudaStream_t stream) {
+bool run_tiered_dsa_parity_and_bench(cudaStream_t stream, int fmt) {
     std::printf("\n=== 4. TIERED PAGED DSA KV PARITY & FULL 42-LAYER LATENCY MATRIX (4K..256K) ===\n");
     const int kCtx = 262144;
     const int kR = 512, kP = 64, kSwaH = 64, kDsaH = 32, kW = 512, kSel = 2048;
@@ -653,8 +654,8 @@ bool run_tiered_dsa_parity_and_bench(cudaStream_t stream) {
     const std::vector<bool> mask = {true, false};
     KvCache kv_vram, kv_tiered;
     std::string err;
-    if (!kv_cache_init_hybrid(kv_vram, mask, kW, kR, kP, kCtx, 2048, kKvQ8, err, 0, 0) ||
-        !kv_cache_init_hybrid(kv_tiered, mask, kW, kR, kP, kCtx, 2048, kKvQ8, err, 1, 1, 512)) {
+    if (!kv_cache_init_hybrid(kv_vram, mask, kW, kR, kP, kCtx, 2048, fmt, err, 0, 0) ||
+        !kv_cache_init_hybrid(kv_tiered, mask, kW, kR, kP, kCtx, 2048, fmt, err, 1, 1, 512)) {
         std::fprintf(stderr, "Tiered init failed: %s\n", err.c_str());
         return false;
     }
@@ -696,7 +697,7 @@ bool run_tiered_dsa_parity_and_bench(cudaStream_t stream) {
         }
         CUDA_CHECK(cudaStreamSynchronize(stream));
         std::printf("\n  --- Depth = %6d ---\n", depth);
-        for (int M : {1, 4, 9}) {
+        for (int M : {1, 4, 8, 9}) {
             std::vector<int32_t> qpos((std::size_t) M);
             for (int t = 0; t < M; ++t) qpos[(std::size_t) t] = depth - M + t;
             CUDA_CHECK(cudaMemcpy(d_q_pos, qpos.data(), (std::size_t) M * sizeof(int32_t), cudaMemcpyHostToDevice));
@@ -840,7 +841,21 @@ bool run_tiered_dsa_parity_and_bench(cudaStream_t stream) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 2) {
+        std::fprintf(stderr, "usage: %s [auto|fp16|bf16|fp8|q8|q4]\n", argv[0]);
+        return 2;
+    }
+    int fmt = kKvQ8; // keep the no-argument legacy regression suite
+    if (argc == 2) {
+        try {
+            fmt = parse_kv_type(argv[1], "W09 storage");
+            if (fmt == kKvAuto) fmt = kKvF16; // single-GPU Maya-S preset
+        } catch (const std::invalid_argument& e) {
+            std::fprintf(stderr, "%s\n", e.what());
+            return 2;
+        }
+    }
     int n_dev = 0;
     if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev < 1) {
         std::fprintf(stderr, "No CUDA device available\n");
@@ -855,10 +870,11 @@ int main() {
     CUDA_CHECK(cudaStreamCreate(&stream));
 
     bool ok = true;
-    ok &= run_vram_audit();
-    ok &= run_swa_ring_parity_and_rollback(stream);
-    ok &= run_dsa_indexer_quality_and_speed(stream);
-    ok &= run_tiered_dsa_parity_and_bench(stream);
+    std::printf("Storage: %s\n", kv_format_name(fmt));
+    if (argc == 1) ok &= run_vram_audit();
+    ok &= run_swa_ring_parity_and_rollback(stream, fmt);
+    if (argc == 1) ok &= run_dsa_indexer_quality_and_speed(stream);
+    ok &= run_tiered_dsa_parity_and_bench(stream, fmt);
 
     CUDA_CHECK(cudaStreamDestroy(stream));
     std::printf("\n=== OVERALL W09 256K GATE: %s ===\n", ok ? "ALL PASSED" : "FAILED");

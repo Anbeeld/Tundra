@@ -146,10 +146,12 @@ __device__ __forceinline__ float gtc_warp_max(float v) {
 __device__ __forceinline__ float gtc_pow2(int e) { return __int_as_float((e + 127) << 23); }   // 2^e, |e| < 127
 // the power of two that puts m = max |x| >= 0 in [2^14, 2^15): f16 hi never overflows (65504) and the low part of
 // every entry within 2^-17 of the max stays normal; clamped so that the compensating powers stay far from f32's range
-__device__ __forceinline__ int gtc_scale_exp(float m) {
-    if (m == 0.0f) return 0;
+__device__ __forceinline__ int gtc_nonzero_scale_exp(float m) {
     const int e = 14 - ((__float_as_int(m) >> 23) - 127);
     return e < -40 ? -40 : (e > 40 ? 40 : e);
+}
+__device__ __forceinline__ int gtc_scale_exp(float m) {
+    return m == 0.0f ? 0 : gtc_nonzero_scale_exp(m);
 }
 
 // ---- the tensor-core wrappers (PTX ISA "Matrix Fragments": lane = 4 gid + tig)
@@ -558,7 +560,11 @@ __device__ __forceinline__ void gdn_tc_prep_body(float* gsm, const float* __rest
     float mt4[4] = {};
 #pragma unroll
     for (int t = 0; t < GCH; ++t) mt4[t & 3] = fmaxf(mt4[t & 3], fabsf(tv[t]));
-    const int et = gtc_scale_exp(gtc_warp_max(fmaxf(fmaxf(mt4[0], mt4[1]), fmaxf(mt4[2], mt4[3]))));
+    // T has a unit diagonal, even in the padded rows. Its warp maximum
+    // cannot be zero. Drop the zero case in the register-limited hi-only
+    // prep; the fused and split-precision plans keep their old schedule.
+    const float mt = gtc_warp_max(fmaxf(fmaxf(mt4[0], mt4[1]), fmaxf(mt4[2], mt4[3])));
+    const int et = !FUSE_QK && NP_PREP == 1 ? gtc_nonzero_scale_exp(mt) : gtc_scale_exp(mt);
     const float sT = gtc_pow2(et);
     uint16_t* Th = ti + ((int64_t) ch * HV + vh) * 2 * GCH * GCH;
     uint16_t* Tl = Th + GCH * GCH;
@@ -652,11 +658,18 @@ gdn_tc_scan_kernel(float* __restrict__ state, const float* __restrict__ h, const
         const int bv = SPLIT ? 0 : b;
         if (parts & 1) {
             const uint16_t* img = kqg + ((size_t) ch * HK + qhd) * 4 * GCH * S;
+            // Each warp copies contiguous 16-byte pieces. All four images
+            // have the same lane offsets. Only the image and row group
+            // change between unrolled loads.
+            constexpr int rows = NT / (S / 8);
+            static_assert(NT % (S / 8) == 0 && GCH % rows == 0);
+            const unsigned row = threadIdx.x / (S / 8);
+            const unsigned col = (threadIdx.x % (S / 8)) * 8;
 #pragma unroll
             for (int m = 0; m < 4 * GCH * S / 8 / NT; ++m) {
-                const int pc = tid + NT * m, im = pc / (GCH * S / 8), t = (pc % (GCH * S / 8)) / (S / 8), r = (pc % (S / 8)) * 8;
-                uint16_t* dst = (im == 0 ? kh : im == 1 ? kl : im == 2 ? qh : ql) + (b * GCH + t) * GTC_KP + r;
-                gdn_cp16(reinterpret_cast<float*>(dst), reinterpret_cast<const float*>(img + (im * GCH + t) * S + r));
+                const int im = m * rows / GCH;
+                uint16_t* dst = kh + ((2 * im + b) * GCH + (m * rows % GCH) + row) * GTC_KP + col;
+                gdn_cp16(reinterpret_cast<float*>(dst), reinterpret_cast<const float*>(img + (m * rows + row) * S + col));
             }
             if (tid < GCH) gdn_cp16(reinterpret_cast<float*>(sc + b * GCH + tid), reinterpret_cast<const float*>(scg + ((int64_t) ch * HV + vh) * GCH + tid));
             if (tid == 0) gdn_cp4(ste + b, teg + (int64_t) ch * HV + vh);

@@ -212,8 +212,9 @@ public:
     }
 
     bool init(const InkModelFile& model, const BackendOpts& opts, std::string& err) override {
-        if (kv_dtype_is_int_quant(opts.kv_dtype)) {
-            err = "metal: --kv k8v4/k8v8 is not supported on the Metal backend (allocates fp16-sized pages); use --kv fp8 or fp16";
+        if (kv_dtype_is_int_quant(opts.kv_dtype) || opts.kv_dtype == KvDtype::BF16) {
+            err = std::string("metal: --kv ") + kv_dtype_name(opts.kv_dtype) +
+                  " is not supported on the Metal backend; use --kv fp8 or fp16";
             return false;
         }
         kv_dtype_ = opts.kv_dtype;

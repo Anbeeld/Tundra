@@ -21,7 +21,8 @@ int main(int argc, char** argv) {
         const auto eq = word.find('=');
         const auto key = word.substr(0, eq);
         if (eq != word.npos && (key == "--native" || key == "--pack" || key == "--max-context" ||
-                               key == "--context" || key == "--draft-model" || key == "--expert-profile")) {
+                               key == "--context" || key == "--draft-model" || key == "--expert-profile" ||
+                               key == "--kv" || key == "--kv-type")) {
             words.emplace_back(key);
             words.emplace_back(word.substr(eq + 1));
         } else words.emplace_back(word);

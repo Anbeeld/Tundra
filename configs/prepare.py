@@ -32,6 +32,20 @@ def _ensure_qwen4_profile(root):
     return str(profile)
 
 
+def kv_type(text):
+    """--kv-type: the canonical word of a KV format (terminal/modular_flags.py). A wrong one is refused with the list."""
+    if text == "auto":                  # the default: nothing is read for it
+        return text
+    if str(TERMINAL) not in sys.path:
+        sys.path.insert(0, str(TERMINAL))
+    import modular_flags
+
+    word = modular_flags.kv_type(text)
+    if word is None:
+        raise argparse.ArgumentTypeError(f"one of {modular_flags.kv_expected()} is expected, got '{text}'")
+    return word
+
+
 def build_root():
     if (ROOT / "tundra").is_file() or (ROOT / "tundra.exe").is_file():
         return ROOT
@@ -57,7 +71,14 @@ def one(folder, pattern):
     return str(files[0])
 
 
-def prepare(name, build=None):
+def prepare(name, build=None, kv="auto"):
+    """The run config of one model. `kv` other than auto is written as "kv_type": the start puts it into the
+    engine's arguments in place of the --kv below (terminal/serve/modular_env.py), or refuses it. Any spelling and
+    any case is read (INT8 is q8, AUTO and None are auto); a word that is no format is a ValueError."""
+    try:
+        kv = kv_type("auto" if kv is None else kv if isinstance(kv, str) else repr(kv))
+    except argparse.ArgumentTypeError as exc:
+        raise ValueError(f"kv: {exc}") from None
     build = build.resolve(strict=True) if build else build_root()
 
     def binary(name):
@@ -134,6 +155,8 @@ def prepare(name, build=None):
         extra["arch"] = "deepseek41"
         args = ["--model", one(root, "*00001*.gguf"), "--engram", one(root, "*Engram*.gguf"),
                 "--mmproj", one(root, "mmproj*.gguf"), "--max-context", DEFAULT_CONTEXT]
+    if kv != "auto":
+        extra["kv_type"] = kv
     return dict(exe=binary(exe), cwd=str(ROOT), tokenizer=str(tok), backend="cuda", model_name=name,
                 port=8080, args=args, **extra)
 
@@ -142,10 +165,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name", choices=("qwen4", "ud", "flash", "coder", "glimmer", "inkling", "nano", "nano-gguf", "hy40", "dsv41"))
     parser.add_argument("--build", type=Path, help="CMake build directory, for example engine/build/ampere-80")
+    parser.add_argument("--kv-type", "--kv", type=kv_type, default="auto", metavar="FORMAT",
+                        help="how the KV cache is stored: auto (the default), fp16, bf16, fp8, q8 or q4")
     args = parser.parse_args()
     name = args.name
     try:
-        cfg = prepare(name, args.build)
+        cfg = prepare(name, args.build, args.kv_type)
         (ROOT / f"{name}.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))

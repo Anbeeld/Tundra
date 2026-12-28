@@ -117,6 +117,7 @@ void usage() {
     std::fprintf(stderr,
                  "strata-dsv41 (--model FILE.gguf|DIR [--engram PATH] [--engram-meta PATH] [--dspark FILE.gguf|on|off|none|auto] [--mmproj FILE.gguf] | --pack <dir>)\n"
                  "           [--gpus 0,1,...] [--gpu-mode split|peer] [--max-context N] [--reserve-mib N]\n"
+                 "           [--kv-type F | --kv-type=F | --kv F] auto (FP8 + FP4), bf16, fp16, fp8, q8/int8, q4/int4\n"
                  "           [--vram-experts F] [--cpu-threads N] [--expert-profile FILE|none] [--profile-readonly] [--ssd-cache GB] [--ssd-policy lru|lfu|lfulru] [--no-expert-cache] [--verbose]\n"
                  "           [--tp N] [--threads on|off] [--prefill-chunk N] [--dspark-gguf FILE.gguf] [--dspark-block N] [--dspark-conf F] [--experts N|auto]\n"
                  "           [--vision on|off] [--vision-mode auto|cpu|gpu] [--vision-resident (--serve: keep the picture tower on the card; default: in RAM between pictures)] [--mmap-experts on|off|auto] [--decode-graphs on|off] [--parallel N (--serve: N conversations at once)]\n"
@@ -2632,6 +2633,7 @@ int main(int argc, char** argv) {
     }
 #endif
     strata::ds4::Options o;
+    std::optional<std::string> kv;
     std::string ids_s, dump, eos = "1";
     int n = 0, window = 0;   // (0: the model's feed unit - a whole prompt on the chunked path; 16 for the scoring runs)
     bool spec = true;
@@ -2653,6 +2655,8 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (a == "--pack") o.pack = val("--pack");
+        else if (a == "--kv-type" || a == "--kv") kv = val(a.c_str());
+        else if (a.rfind("--kv-type=", 0) == 0 || a.rfind("--kv=", 0) == 0) kv = a.substr(a.find('=') + 1);
         else if (a == "--model") o.model = val("--model");
         else if (a == "--engram") o.engram = val("--engram");
         else if (a == "--engram-meta") o.engram_meta = val("--engram-meta");
@@ -2771,6 +2775,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    if (!strata::ds4::cache::parse_kv(strata::ds4::cache::kv_env(kv, pack_info_mode), o.kv)) return 2;
     if (pack_info_mode) {   // the pack's description only: no device, no weights, no lock
         if (o.pack.empty()) {
             usage();

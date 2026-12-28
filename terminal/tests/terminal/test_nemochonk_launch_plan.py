@@ -86,7 +86,7 @@ class ApplyChoices(unittest.TestCase):
         self.assertIn("--elastic", a)
         small = R.apply_choices(out, S.LaunchSettings(family="nemochonk", context=8192, kv="bf16"))
         self.assertEqual(value(small["args"], "--ctx"), "8192")
-        self.assertNotIn("--kv", small["args"])                          # bf16 is the engine's own default
+        self.assertEqual(value(small["args"], "--kv"), "bf16")           # a format that is named is written: with no --kv the engine picks one by the context (q8_0 above 32768)
         off = R.apply_choices(GGUF_BASE, S.LaunchSettings(family="nemochonk", vision="off"))
         self.assertNotIn("--mmproj", off["args"])
         self.assertEqual(GGUF_BASE["args"][GGUF_BASE["args"].index("--ctx") + 1], "131072")      # the input is not touched

@@ -344,17 +344,21 @@ int run_serve_line_proto(GlimmerEngine& engine, int capacity, int gpus, bool pro
     const int n_slots = std::max(1, engine.batch_slots());
     std::vector<ServeBatchSlot> slots(static_cast<size_t>(n_slots));
 
+    const double kv_vram_mib = static_cast<double>(ri.kv_vram_bytes) / (1024.0 * 1024.0);
+    const char* kv_global_str = ri.global_kv_name.empty() ? "auto" : ri.global_kv_name.c_str();
+    const char* kv_swa_str = ri.swa_kv_name.empty() ? "auto" : ri.swa_kv_name.c_str();
     std::printf("INFO engine=%s arch=muse-glimmer backend=cuda gpus=%d vocab=%d batch_slots=%d "
-                "kv_global=%s kv_swa=%s mtp=%d images=%d prefix_cache=%d\n",
+                "kv_global=%s kv_swa=%s kv_vram_mib=%.1f mtp=%d images=%d prefix_cache=%d\n",
                 kStrataGlimmerVersion,
                 gpus,
                 cfg.vocab_size,
                 n_slots,
-                ri.global_kv_name.empty() ? "auto" : ri.global_kv_name.c_str(),
-                ri.swa_kv_name.empty() ? "auto" : ri.swa_kv_name.c_str(),
+                kv_global_str,
+                kv_swa_str,
+                kv_vram_mib,
                 ri.dflash_loaded ? 1 : 0,
                 engine.has_mmproj() ? 1 : 0, int(prompt_cache));
-    std::printf("READY %d stop\n", capacity);
+    std::printf("READY %d stop kv=%s kv_vram_mib=%.1f\n", capacity, kv_global_str, kv_vram_mib);
     std::fflush(stdout);
 
     auto in = Lines::start();
@@ -1530,15 +1534,48 @@ int run_bench_batch_mode(GlimmerEngine& engine, int C,
 
 // ---- CLI enum parsers ----
 
-bool parse_kv_mode(const std::string& v, KvMode& out, bool swa_only) {
-    if (v == "auto" || v == "AUTO") { out = KvMode::Auto; return true; }
-    if (v == "fp16" || v == "f16" || v == "FP16" || v == "F16") { out = KvMode::Fp16; return true; }
-    if (v == "q8_0" || v == "q8" || v == "Q8_0" || v == "Q8") { out = KvMode::Q8_0; return true; }
+#if !defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_GLIMMER_HIP) && \
+    !defined(STRATA_GLIMMER_METAL) && !defined(STRATA_GLIMMER_SYCL)
+#define STRATA_GLIMMER_CUDA_KV_EXT 1
+#else
+#define STRATA_GLIMMER_CUDA_KV_EXT 0
+#endif
+
+#if STRATA_GLIMMER_CUDA_KV_EXT
+constexpr const char* kSupportedKvModes =
+    "auto, fp16 (f16), bf16, fp8 (fp8_e4m3/e4m3/fp8_e4m3fn), q8 (int8/q8_0/i8), q4 (int4/q4_0/q4_1/i4), q5_0, nvfp4";
+constexpr const char* kSupportedSwaKvModes =
+    "auto, fp16 (f16), bf16, fp8 (fp8_e4m3/e4m3/fp8_e4m3fn), q8 (int8/q8_0/i8)";
+#else
+constexpr const char* kSupportedKvModes =
+    "auto, fp16 (f16), q8 (int8/q8_0/i8), q4 (int4/q4_0/q4_1/i4), q5_0, nvfp4";
+constexpr const char* kSupportedSwaKvModes =
+    "auto, fp16 (f16), q8 (int8/q8_0/i8)";
+#endif
+
+bool parse_kv_mode(const std::string& raw, KvMode& out, bool swa_only) {
+    size_t b = 0;
+    size_t e = raw.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(raw[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+    if (b == e) return false;
+    std::string v;
+    v.reserve(e - b);
+    for (size_t i = b; i < e; ++i) {
+        v.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))));
+    }
+    if (v == "auto") { out = KvMode::Auto; return true; }
+    if (v == "fp16" || v == "f16") { out = KvMode::Fp16; return true; }
+#if STRATA_GLIMMER_CUDA_KV_EXT
+    if (v == "bf16") { out = KvMode::Bf16; return true; }
+    if (v == "fp8" || v == "fp8_e4m3" || v == "e4m3" || v == "fp8_e4m3fn") { out = KvMode::Fp8; return true; }
+#endif
+    if (v == "q8_0" || v == "q8" || v == "int8" || v == "i8") { out = KvMode::Q8_0; return true; }
     if (swa_only) return false;
-    if (v == "q5_0" || v == "q5" || v == "Q5_0" || v == "Q5") { out = KvMode::Q5_0; return true; }
-    if (v == "q4_0" || v == "q4" || v == "Q4_0" || v == "Q4") { out = KvMode::Q4_0; return true; }
-    if (v == "q4_1" || v == "Q4_1") { out = KvMode::Q4_1; return true; }
-    if (v == "nvfp4" || v == "NVFP4" || v == "fp4" || v == "FP4") { out = KvMode::NvFp4; return true; }
+    if (v == "q5_0" || v == "q5") { out = KvMode::Q5_0; return true; }
+    if (v == "q4_0" || v == "q4" || v == "int4" || v == "i4") { out = KvMode::Q4_0; return true; }
+    if (v == "q4_1") { out = KvMode::Q4_1; return true; }
+    if (v == "nvfp4" || v == "fp4") { out = KvMode::NvFp4; return true; }
     return false;
 }
 
@@ -1563,8 +1600,13 @@ void print_usage() {
               << "  strata-glimmer --export-tokenizer MODEL.gguf DIR\n"
               << "  strata-glimmer --model MODEL.gguf [--draft DRAFT.gguf] [--mmproj PATH]\n"
               << "                 [--gpus 1|2] [--capacity|--ctx N] [--split-layer N]\n"
-              << "                 [--kv auto|fp16|q8_0|q5_0|q4_0|q4_1|nvfp4]\n"
-              << "                 [--kv-swa auto|fp16|q8_0] [--elastic 0|1] [--kv-init N]\n"
+#if STRATA_GLIMMER_CUDA_KV_EXT
+              << "                 [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4|q5_0|q4_1|nvfp4]\n"
+              << "                 [--kv-swa auto|fp16|bf16|fp8|q8] [--elastic 0|1] [--kv-init N]\n"
+#else
+              << "                 [--kv-type|--kv auto|fp16|q8|q4|q5_0|q4_1|nvfp4]\n"
+              << "                 [--kv-swa auto|fp16|q8] [--elastic 0|1] [--kv-init N]\n"
+#endif
               << "                 [--parallel|--batch N] [--prefill-chunk N]\n"
               << "                 [--host-selector auto|0|1] [--cpu-ffn auto|N] [--suffix auto|0|1]\n"
               << "                 [--draft-k 4|7|8|15] [--prefill-fp8 auto|0|1]\n"
@@ -1600,6 +1642,7 @@ int main(int argc, char** argv) {
 
         GlimmerEngineOptions opts;
         opts.max_context = 262144;
+        bool kv_cli_set = false;
         int max_tokens = 128;
         std::string ids_arg;
         SampleOptions cli_opts;
@@ -1648,24 +1691,35 @@ int main(int argc, char** argv) {
                 opts.max_context = std::stoi(argv[++i]);
             } else if (a == "--split-layer" && i + 1 < argc) {
                 opts.split_layer = std::max(0, std::stoi(argv[++i]));
-            } else if (a == "--kv") {
-                if (info_mode && (i + 1 >= argc || argv[i + 1][0] == '-')) {
+            } else if (a == "--kv" || a == "--kv-type") {
+                if (a == "--kv" && info_mode && (i + 1 >= argc || argv[i + 1][0] == '-')) {
                     info_kv = true;
                 } else if (i + 1 < argc) {
                     const std::string v = argv[++i];
                     if (!parse_kv_mode(v, opts.kv_mode, false)) {
-                        std::cerr << "Unknown --kv value: " << v
-                                  << " (expected auto, fp16, q8_0, q5_0, q4_0, q4_1, or nvfp4)\n";
+                        std::cerr << "Unknown " << a << " value: " << v
+                                  << " (supported: " << kSupportedKvModes << ")\n";
                         return 2;
                     }
+                    kv_cli_set = true;
                 } else {
-                    std::cerr << "--kv requires a value\n";
+                    std::cerr << a << " requires a value (supported: " << kSupportedKvModes << ")\n";
                     return 2;
                 }
+            } else if (a.rfind("--kv=", 0) == 0 || a.rfind("--kv-type=", 0) == 0) {
+                const size_t eq = a.find('=');
+                const std::string v = a.substr(eq + 1);
+                if (!parse_kv_mode(v, opts.kv_mode, false)) {
+                    std::cerr << "Unknown " << a.substr(0, eq) << " value: " << v
+                              << " (supported: " << kSupportedKvModes << ")\n";
+                    return 2;
+                }
+                kv_cli_set = true;
             } else if (a == "--kv-swa" && i + 1 < argc) {
                 const std::string v = argv[++i];
                 if (!parse_kv_mode(v, opts.swa_kv_mode, true)) {
-                    std::cerr << "Unknown --kv-swa value: " << v << " (expected auto, fp16, or q8_0)\n";
+                    std::cerr << "Unknown --kv-swa value: " << v
+                              << " (supported: " << kSupportedSwaKvModes << ")\n";
                     return 2;
                 }
             } else if (a == "--elastic" && i + 1 < argc) {
@@ -1768,6 +1822,20 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (!info_mode && !kv_cli_set) {
+            constexpr const char* kKvEnvNames[3] = {"TUNDRA_KV_TYPE", "STRATA_KV_TYPE", "GLIMMER_KV"};
+            for (const char* env_name : kKvEnvNames) {
+                const char* env_val = std::getenv(env_name);
+                if (!env_val || !*env_val) continue;
+                if (!parse_kv_mode(env_val, opts.kv_mode, false)) {
+                    std::cerr << "Unknown " << env_name << " value: " << env_val
+                              << " (supported: " << kSupportedKvModes << ")\n";
+                    return 2;
+                }
+                break;
+            }
+        }
+
         if (info_mode) {
             if (info_path.empty()) {
                 std::cerr << "--info requires a model.gguf path\n";
@@ -1820,7 +1888,15 @@ int main(int argc, char** argv) {
         }
 
         if (serve_stdio) {
-            std::cout << "{\"ready\":true,\"capacity\":" << opts.max_context << "}" << std::endl;
+            const auto& ri = engine.runtime_info();
+            const double kv_mib = static_cast<double>(ri.kv_vram_bytes) / (1024.0 * 1024.0);
+            char ready_buf[256];
+            std::snprintf(ready_buf, sizeof(ready_buf),
+                          "{\"ready\":true,\"capacity\":%d,\"kv_type\":\"%s\",\"kv_vram_mib\":%.1f}",
+                          opts.max_context,
+                          ri.global_kv_name.empty() ? "auto" : ri.global_kv_name.c_str(),
+                          kv_mib);
+            std::cout << ready_buf << std::endl;
             std::string line;
             while (std::getline(std::cin, line)) {
                 if (line.empty()) continue;

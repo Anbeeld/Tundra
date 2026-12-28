@@ -1966,7 +1966,7 @@ public:
     void project_sequence(const SequenceInput& x, void* stream) override {
         Restore restore;
         const auto& plan = sequences.at(x.block);
-        if (!plan.ready || !plan.bytes[5] || x.rows%R || !x.cache || !x.cache->q8 ||
+        if (!plan.ready || !plan.bytes[5] || x.rows%R || !x.cache || !x.cache->legacy_q8() ||
             x.cache->is_dsa_tiered(x.block) || x.base < 0 || x.base+x.rows > x.cache->max_tokens)
             throw std::invalid_argument("EP latent layout");
         auto main = static_cast<cudaStream_t>(stream);

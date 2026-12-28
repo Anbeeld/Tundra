@@ -27,6 +27,7 @@
 #include "ds4_gguf_cpu.hpp"
 #include "ds4_q10_cpu.hpp"
 #include "ds4_kernels.cuh"
+#include "ds4_kv_ops.cuh"
 #include "ds4_os.hpp"
 #include "ds4_pcie.cuh"
 #include "ds4_pcie.hpp"
@@ -975,7 +976,7 @@ struct Layer {
           *gate_bias_vl = nullptr;   // (the image tokens' routing bias, with the vision tower)
     uint16_t* i_wproj = nullptr;
     float* gate_w = nullptr;   // the router's weights, F32 (DeepSeek's inference computes the gate in F32)
-    uint8_t* win = nullptr;                     // [win] rows of kKvFp8 (kv_row_bytes)
+    uint8_t* win = nullptr;                     // [win] rows of o.kv.window (win_rb)
     float *c_kv = nullptr, *c_score = nullptr;  // the compressor's partial group (ratio > 1)
     // a run of chunks' states on the way (feed_mark, feed_marks): the ring and the partial group as they were before a
     // row, a set for each
@@ -1051,7 +1052,7 @@ struct Layer {
 struct Src {
     int layer = 0, ratio = 1;
     int64_t cap = 0;
-    // per device (nullptr where no layer reads it): rows of kKvFp4 (the compressed KV), kKvFp4p (the index keys)
+    // per device (nullptr where no layer reads it): ckv_rb() compressed rows, ik_rb() index rows
     std::vector<uint8_t*> ckv, ik;
     uint8_t *h_ckv = nullptr, *h_ik = nullptr;   // pinned: a window's new rows, on their way to the other devices
     cudaEvent_t ev_ckv = nullptr, ev_ik = nullptr;
@@ -2913,6 +2914,8 @@ struct Model::Impl {
     // ---- loading
     bool load(const Options& opt, std::string& err) {
         o = opt;
+        if (!o.kv.valid()) { err = "invalid KV layout"; return false; }
+        if (!cache::selectable && !o.kv.native()) { err = "selectable DS4 KV formats require a CUDA build"; return false; }
         const double t0 = now_ms();
         if (!o.model.empty()) {
             if (!pk.load_direct(o, err)) return false;
@@ -2920,6 +2923,10 @@ struct Model::Impl {
             if (!pk.load(o.pack, err)) return false;
         }
         g.from(pk);
+        if (!o.kv.native() && (g.hd != 512 || g.ix_hd != 128 || g.ix_heads < 1 || g.ix_heads > 32)) {
+            err = "selectable KV requires 512-wide MLA and 1..32 index heads of width 128";
+            return false;
+        }
         if (g.dim == 0 || g.nl == 0 || (int) g.ratios.size() < g.nl) {
             err = (!o.model.empty() ? o.model : (o.pack + "/ds4.txt")) + ": incomplete geometry";
             return false;
@@ -4144,11 +4151,23 @@ struct Model::Impl {
     }
 
 
-    // the caches' row bytes, packed as DeepSeek keeps them (ds4_kernels.cuh): the window ring's (FP8), the compressed
-    // KV's (FP4 + E4M3 scales), the index keys' (FP4 + power-of-two scales)
-    size_t win_rb() const { return kv_row_bytes(kKvFp8, g.hd); }
-    size_t ckv_rb() const { return kv_row_bytes(kKvFp4, g.hd); }
-    size_t ik_rb() const { return kv_row_bytes(kKvFp4p, g.ix_hd); }
+    // Use one layout for allocation, replication, snapshots and rollback.
+    // dalloc zeroes index padding once; the native finish kernel never touches it.
+    size_t win_rb() const { return cache::kv_row_bytes(o.kv.window, g.hd); }
+    size_t ckv_rb() const { return cache::kv_row_bytes(o.kv.compressed, g.hd); }
+    size_t ik_rb() const { return cache::kv_row_bytes(o.kv.index, g.ix_hd); }
+
+    // For the native FP8 window keep the original exact repack. For other
+    // formats finish emits both the BF16 working row and its serialized bits.
+    // Reuse the consumed projection, including for partial-chunk snapshots.
+    void finish_window(float* x, int T, Finish& f, cudaStream_t stream) const {
+        f.quant = o.kv.window;
+        if (f.quant != kKvFp8) {
+            f.pdst = reinterpret_cast<uint8_t*>(x);
+            f.pdst_stride = (long long) g.hd * sizeof(float);
+        }
+        cache::finish(x, T, g.hd, g.hd, f, stream);
+    }
 
     // The chunked prompt's first GEMM of each kind pays the BLAS library's start (its handle's heuristics, the code objects of its
     // kernels loaded on first use): ~1 s of hipModuleLoad plus ~2.5 s of library time on the R9700 (rocprofv3), 1-2 s on CUDA, once a
@@ -4343,7 +4362,17 @@ struct Model::Impl {
         const uint64_t ram = ram_avail();
         const TightVramProfile tp_cd = tight_prof();
         // Measured C1 compressed KV + indexer footprint is ~0.03 GB at 32K and ~0.24 GB at 256K (~1.0 KB/tok).
-        const double kv_est = (double) std::max<int64_t>(o.max_context, 4096) * (tp_cd.active ? 1.2e3 : 1.6e4);
+        double kv_est = (double) std::max<int64_t>(o.max_context, 4096) * (tp_cd.active ? 1.2e3 : 1.6e4);
+        if (!o.kv.native()) {
+            // Before the split assume all sources are local. Actual per-device
+            // allocations below count only the sources read by that device.
+            kv_est = double(g.nl + g.n_mtp) * g.win * win_rb();
+            for (int l : g.kv_src) {
+                if (l < 0 || l >= g.nl || g.ratios[size_t(l)] <= 0) continue;
+                const int r = g.ratios[size_t(l)];
+                kv_est += ((o.max_context + r - 1) / r + 1) * double(ckv_rb() + ik_rb());
+            }
+        }
         for (int C : {kMaxChunk, kMaxChunk / 2}) {
             if (C <= c0) break;
             if (tp_cd.active && C > tp_cd.prefill_chunk_cap) continue;
@@ -7023,6 +7052,10 @@ struct Model::Impl {
 
     std::string describe() const {
         std::ostringstream s;
+        s << "ds4: KV=" << (o.kv.native() ? "auto" : cache::kv_name(o.kv.window))
+          << " window=" << cache::kv_name(o.kv.window) << " kv_row_bytes=" << win_rb()
+          << " compressed=" << cache::kv_name(o.kv.compressed) << " ckv_row_bytes=" << ckv_rb()
+          << " index=" << cache::kv_name(o.kv.index) << " ik_row_bytes=" << ik_rb() << "\n";
         for (size_t di = 0; di < devs.size(); ++di) {
             const Dev& d = devs[di];
             int a = -1, b = -1, ev = 0, et = 0;
@@ -8367,6 +8400,9 @@ struct Model::Impl {
         for (int v : g.kv_src) id << v << ",";
         id << " ix=";
         for (int v : g.ix_src) id << v << ",";
+        // Q4 and FP4 can have the same stride; a byte-count check alone
+        // cannot validate persisted prefix slots. Keep old native slots valid.
+        if (!o.kv.native()) id << " kv-format-v1=" << cache::kv_name(o.kv.window);
         id << " ds4.txt:" << size_of(pk.dir + "/ds4.txt") << " engram.bin:" << size_of(pk.dir + "/engram.bin")
            << " tensors.txt:" << size_of(pk.dir + "/tensors.txt");
         for (size_t i = 0; i < pk.files.size(); ++i)
@@ -11612,11 +11648,10 @@ struct Model::Impl {
                 fk.rd = g.rd;
                 fk.pos = (int) (p0 + a);
                 fk.freqs = d.freqs_win;
-                fk.quant = 1;
                 fk.dst = d.ext + (size_t) g.win * HD;
                 fk.dst_stride = HD;
-                finish(d.kvr, na, HD, HD, fk, d.st);
-                ext_to_ring(d.ext, l.win, p0 + a, g.win, na, HD, d.st);
+                finish_window(d.kvr, na, fk, d.st);
+                cache::ext_to_ring(d.ext, l.win, p0 + a, g.win, na, HD, d.st, nullptr, &fk);
             }
         }
         return true;
@@ -11685,7 +11720,7 @@ struct Model::Impl {
         for (int i = 0; i < g.n_mtp; ++i) {
             Layer& l = L[(size_t) (g.nl + i)];
             if (dump_d != nullptr) {   // (stream order: the ring the block reads - as BF16 rows - the stream it leaves)
-                ring_to_ext(l.win, d.ext, g.win, g.win, g.hd, d.st);
+                cache::ring_to_ext(l.win, d.ext, g.win, g.win, g.hd, d.st, o.kv.window);
                 CK(cudaMemcpyAsync(h_dump_ring + (size_t) i * rs, d.ext, rs * 2, cudaMemcpyDeviceToHost, d.st));
             }
             if (!layer(l, 0, p0, T, dp, err)) return false;
@@ -12157,7 +12192,7 @@ struct Model::Impl {
                 RingBatch& b = rb[(size_t) l.dev];
                 if (b.n == kMaxRingBatch) {   // (more layers on a device than a batch takes: this one alone)
                     cudaSetDevice(devs[(size_t) l.dev].id);
-                    ring_restore(l.win, l.ring_bak, p0, g.win, keep, T, g.hd, devs[(size_t) l.dev].st);
+                    cache::ring_restore(l.win, l.ring_bak, p0, g.win, keep, T, g.hd, devs[(size_t) l.dev].st, o.kv.window);
                     continue;
                 }
                 b.ring[b.n] = l.win;
@@ -12166,7 +12201,7 @@ struct Model::Impl {
         for (size_t di = 0; di < devs.size(); ++di)
             if (rb[di].n > 0) {
                 cudaSetDevice(devs[di].id);
-                ring_restore_batch(rb[di], p0, g.win, keep, T, g.hd, devs[di].st);
+                cache::ring_restore_batch(rb[di], p0, g.win, keep, T, g.hd, devs[di].st, o.kv.window);
             }
         for (int il = 0; il < g.nl; ++il)
             for (int m = 0; m < L[(size_t) il].nm; ++m) {
@@ -12263,26 +12298,25 @@ struct Model::Impl {
             finish(c.qr, T, g.q_lora, g.q_lora, fq, s);
             x3::rows_f16(c.qr, g.q_lora, nullptr, T, g.q_lora, c.qr16, s);
             // the window rows: the ring's (positions p0 - win ..) then the chunk's
-            ring_to_ext(l.win, c.ext, p0, g.win, HD, s);
+            cache::ring_to_ext(l.win, c.ext, p0, g.win, HD, s, o.kv.window);
             Finish fk;
             fk.w = l.kv_norm;
             fk.eps = g.eps;
             fk.rd = g.rd;
             fk.pos = (int) p0;
             fk.freqs = freqs;
-            fk.quant = 1;
             fk.dst = c.ext + (size_t) g.win * HD;
             fk.dst_stride = HD;
-            finish(c.kvr, T, HD, HD, fk, s);
+            finish_window(c.kvr, T, fk, s);
             // the states kept on the way (feed_mark, feed_marks): the ring as it was before each row snap_t - the old
             // ring, then the chunk's rows before it
             for (int i = 0; snap && i < wp.snap_n; ++i) {
                 uint8_t* sw = L0.snap_win[wp.snap_ix[i]];
                 if (sw == nullptr) continue;
                 CK(cudaMemcpyAsync(sw, l.win, (size_t) g.win * win_rb(), cudaMemcpyDeviceToDevice, s));
-                if (wp.snap_t[i] > 0) ext_to_ring(c.ext, sw, p0, g.win, wp.snap_t[i], HD, s, nullptr);
+                if (wp.snap_t[i] > 0) cache::ext_to_ring(c.ext, sw, p0, g.win, wp.snap_t[i], HD, s, nullptr, &fk);
             }
-            ext_to_ring(c.ext, l.win, p0, g.win, T, HD, s, nullptr);
+            cache::ext_to_ring(c.ext, l.win, p0, g.win, T, HD, s, nullptr, &fk);
         }
         const uint8_t* ckv = nullptr;
         const long long ss = (long long) o.max_context + 64;
@@ -12328,10 +12362,10 @@ struct Model::Impl {
                     fi.pos = (int) (g_first * R);
                     fi.pos_step = R;
                     fi.freqs = freqs;
-                    fi.quant = 3;
+                    fi.quant = o.kv.index;
                     fi.pdst = ks.ik[(size_t) l.dev] + (size_t) g_first * ik_rb();
                     fi.pdst_stride = (long long) ik_rb();
-                    finish(c.ikr, ng, g.ix_hd, g.ix_hd, fi, s);
+                    cache::finish(c.ikr, ng, g.ix_hd, g.ix_hd, fi, s);
                 }
                 if (clen_max > 0 && !kv_only) {
                     if (!gemm_f16w(c, l.i_wproj, g.ix_heads, D, c.x16, D, T,
@@ -12369,14 +12403,14 @@ struct Model::Impl {
                         if (l.uses_cand && (nlast + g.cand_blk - 1) / g.cand_blk > g.cand_topk) {
                             Rows cl = lim;
                             cl.gen = 2;
-                            index_score(c.iq, iw, ks.ik[(size_t) l.dev], g.ix_heads, g.ix_hd, na, g.cand_topk * g.cand_blk,
-                                        cd, (int) cand_stride(), g.cand_blk, cl, c.scores, slab.stride, s);
+                            cache::index_score(c.iq, iw, ks.ik[(size_t) l.dev], g.ix_heads, g.ix_hd, na, g.cand_topk * g.cand_blk,
+                                        cd, (int) cand_stride(), g.cand_blk, cl, c.scores, slab.stride, s, o.kv.index);
                             Rows tr = lim;
                             tr.gen = 3;
                             topk(c.scores, slab.stride, na, tr, cd, (int) cand_stride(), g.cand_blk, tk, (int) topk_stride(), s);
                         } else {
-                            index_score(c.iq, iw, ks.ik[(size_t) l.dev], g.ix_heads, g.ix_hd, na, nlast, nullptr, 0, 1,
-                                        lim, c.scores, slab.stride, s);
+                            cache::index_score(c.iq, iw, ks.ik[(size_t) l.dev], g.ix_heads, g.ix_hd, na, nlast, nullptr, 0, 1,
+                                        lim, c.scores, slab.stride, s, o.kv.index);
                             if (l.cand_src) {
                                 Rows cr = lim;
                                 cr.kcap = g.cand_topk;
@@ -12394,10 +12428,10 @@ struct Model::Impl {
                 fc.pos = (int) (g_first * R);
                 fc.pos_step = R;
                 fc.freqs = freqs;
-                fc.quant = 2;
+                fc.quant = o.kv.compressed;
                 fc.pdst = sr.ckv[(size_t) l.dev] + (size_t) g_first * ckv_rb();
                 fc.pdst_stride = (long long) ckv_rb();
-                finish(const_cast<float*>(latent), ng, HD, HD, fc, s);
+                cache::finish(const_cast<float*>(latent), ng, HD, HD, fc, s);
                 if (mi == 0 && sr.remote) {   // the new rows for the other groups' readers (slot k % 2, once
                     const int slot = wp.k % 2;  // they took the chunk before last's)
                     if (wp.k >= 2)
@@ -12443,8 +12477,8 @@ struct Model::Impl {
             ar.win = g.win;
             ar.R = l.ratio;
             ar.kcap = g.ix_topk;
-            sparse_attn(c.q, c.ext, ckv, c.topk + (size_t) a0 * topk_stride(), (int) topk_stride(), ar, l.sink, NHL, HD,
-                        na, 1.0f / std::sqrt((float) HD), c.o, s, kKvFp4, 0, &d.attn_scr);   // (a short last slab)
+            cache::sparse_attn(c.q, c.ext, ckv, c.topk + (size_t) a0 * topk_stride(), (int) topk_stride(), ar, l.sink, NHL, HD,
+                        na, 1.0f / std::sqrt((float) HD), c.o, s, o.kv.compressed, 0, &d.attn_scr);   // (a short last slab)
             prof_mark(d, 9);
             if (a0 == 0 && na == T) dump_sub(d, "o", l.il, p0, T, c.o, (size_t) T * HQ * 4);
             Finish fo;
@@ -14547,19 +14581,19 @@ struct Model::Impl {
         // the window rows: the ring's (positions p0 - win ..) then this window's, each query its own 128.  A DSpark
         // block's ring holds the trunk's main KV (positions <= p0 - 1, seeded); its block of drafts attends to all of
         // that ring and to the whole block, and leaves the ring as it was
-        ring_to_ext(A.win, d.ext, l.mtp ? (int64_t) g.win : p0, g.win, HD, s);   // (a block's ring: its rows as they lie)
+        cache::ring_to_ext(A.win, d.ext, l.mtp ? (int64_t) g.win : p0, g.win, HD, s, o.kv.window);
         Finish fk;
         fk.w = l.kv_norm;
         fk.eps = g.eps;
         fk.rd = g.rd;
         fk.pos = (int) p0;
         fk.freqs = freqs;
-        fk.quant = 1;
         fk.dst = d.ext + (size_t) g.win * HD;
         fk.dst_stride = HD;
-        finish(kvr, T, HD, HD, fk, s);
-        if (!l.mtp) ext_to_ring(d.ext, A.win, p0, g.win, T, HD, s, spec_win ? l.ring_bak + (size_t) r0 * win_rb() : nullptr);
-        dump_sub(d, "kv_win", l.il, p0, T, d.ext + (size_t) g.win * HD, (size_t) T * HD * 4);
+        finish_window(kvr, T, fk, s);
+        if (!l.mtp) cache::ext_to_ring(d.ext, A.win, p0, g.win, T, HD, s,
+                                spec_win ? l.ring_bak + (size_t) r0 * win_rb() : nullptr, &fk);
+        dump_sub(d, "kv_win", l.il, p0, T, d.ext + (size_t) g.win * HD, (size_t) T * HD * 2);
         dump_sub(d, "ext", l.il, p0, T, d.ext, ((size_t) g.win + T) * HD * 2);   // (BF16 rows: the ring's, then this window's)
         AttnRows ar;
         for (int t = 0; t < T; ++t) {
@@ -14575,7 +14609,7 @@ struct Model::Impl {
             ar.nsel[t] = 0;
         }
         const void* ckv = nullptr;
-        int ckv_fmt = kKvFp4;
+        int ckv_fmt = o.kv.compressed;
         if (l.ratio > 0) {
             Src& sr = srcs[(size_t) l.src];
             const int R = l.ratio;
@@ -14623,10 +14657,10 @@ struct Model::Impl {
                     fi.pos = (int) (g_first * R);
                     fi.pos_step = R;
                     fi.freqs = freqs;
-                    fi.quant = 3;
+                    fi.quant = o.kv.index;
                     fi.pdst = (*A.ik)[(size_t) l.dev] + (size_t) g_first * ik_rb();
                     fi.pdst_stride = (long long) ik_rb();
-                    finish(d.ikr, ng, g.ix_hd, g.ix_hd, fi, s);
+                    cache::finish(d.ikr, ng, g.ix_hd, g.ix_hd, fi, s);
                     if (!wp.par && !replicate((*A.ik), ks.h_ik + (size_t) r0 * ik_rb(), ks.ev_ik, fi.pdst, (size_t) g_first * ik_rb(),
                                               (size_t) ng * ik_rb(), l.dev, err))
                         return false;
@@ -14655,8 +14689,8 @@ struct Model::Impl {
                             cl.k[t] = wp.cand[l.il][r0 + t];
                             nmax = std::max(nmax, wp.cand[l.il][r0 + t] * g.cand_blk);
                         }
-                        index_score(d.iq, d.iw, (*A.ik)[(size_t) l.dev], g.ix_heads, g.ix_hd, T, nmax, cand_r,
-                                    (int) cand_stride(), g.cand_blk, cl, d.scores, ss, s);
+                        cache::index_score(d.iq, d.iw, (*A.ik)[(size_t) l.dev], g.ix_heads, g.ix_hd, T, nmax, cand_r,
+                                    (int) cand_stride(), g.cand_blk, cl, d.scores, ss, s, o.kv.index);
                         Rows tr;
                         for (int t = 0; t < T; ++t) {
                             tr.n[t] = wp.cand[l.il][r0 + t] * g.cand_blk;
@@ -14664,8 +14698,8 @@ struct Model::Impl {
                         }
                         topk(d.scores, ss, T, tr, cand_r, (int) cand_stride(), g.cand_blk, topk_r, (int) topk_stride(), s);
                     } else {
-                        index_score(d.iq, d.iw, (*A.ik)[(size_t) l.dev], g.ix_heads, g.ix_hd, T, clen_max, nullptr, 0, 1,
-                                    lim, d.scores, ss, s);
+                        cache::index_score(d.iq, d.iw, (*A.ik)[(size_t) l.dev], g.ix_heads, g.ix_hd, T, clen_max, nullptr, 0, 1,
+                                    lim, d.scores, ss, s, o.kv.index);
                         if (l.cand_src) {
                             Rows cr;
                             for (int t = 0; t < T; ++t) {
@@ -14685,10 +14719,10 @@ struct Model::Impl {
                 fc.pos = (int) (g_first * R);
                 fc.pos_step = R;
                 fc.freqs = freqs;
-                fc.quant = 2;
+                fc.quant = o.kv.compressed;
                 fc.pdst = (*A.ckv)[(size_t) l.dev] + (size_t) g_first * ckv_rb();
                 fc.pdst_stride = (long long) ckv_rb();
-                finish(d.latent, ng, HD, HD, fc, s);
+                cache::finish(d.latent, ng, HD, HD, fc, s);
                 if (!wp.par && !replicate((*A.ckv), sr.h_ckv + (size_t) r0 * ckv_rb(), sr.ev_ckv, fc.pdst, (size_t) g_first * ckv_rb(),
                                           (size_t) ng * ckv_rb(), l.dev, err))
                     return false;
@@ -14718,7 +14752,7 @@ struct Model::Impl {
             iota_rows(topk_r, T, T, (int) topk_stride(), s);
         }
         if (NHL > 0) {
-            sparse_attn(q, d.ext, ckv, topk_r, (int) topk_stride(), ar, l.sink, NHL, HD, T,
+            cache::sparse_attn(q, d.ext, ckv, topk_r, (int) topk_stride(), ar, l.sink, NHL, HD, T,
                         1.0f / std::sqrt((float) HD), o_r, s, ckv_fmt, 0, &d.attn_scr);
             dump_sub(d, "o", l.il, p0, T, o_r, (size_t) T * HQ * 4);
             Finish fo;
@@ -14901,7 +14935,7 @@ struct Model::Impl {
             if (ds4_dbg("DS4_DBG_EG")) dbg_nf("h_after_gate", l.il, d.h, (size_t) T * H * D);
         }
         dump_sub(d, "h_in", l.il, p0, T, d.h, (size_t) T * H * D * 4);
-        dump_sub(d, "ring_in", l.il, p0, T, l.win, (size_t) g.win * kv_row_bytes(kKvFp8, HD));
+        dump_sub(d, "ring_in", l.il, p0, T, l.win, (size_t) g.win * win_rb());
         // attention
 #if defined(STRATA_METAL)
         hc_mix_split(d.h, l.hca_fn, H * D, (2 + H) * H, T, g.eps, d.mix, l.hca_scale, l.hca_base, H,
@@ -15730,7 +15764,7 @@ struct Model::Impl {
                     RingBatch& b = rb[(size_t) l.dev];
                     if (b.n == kMaxRingBatch) {   // (more layers on a device than a batch takes: this one alone)
                         cudaSetDevice(d.id);
-                        ring_restore(q.win[k], bak, r.p0, g.win, keep, r.n, g.hd, d.st);
+                        cache::ring_restore(q.win[k], bak, r.p0, g.win, keep, r.n, g.hd, d.st, o.kv.window);
                     } else {
                         b.ring[b.n] = q.win[k];
                         b.bak[b.n++] = bak;
@@ -15749,7 +15783,7 @@ struct Model::Impl {
             for (size_t di = 0; di < devs.size(); ++di)
                 if (rb[di].n > 0) {
                     cudaSetDevice(devs[di].id);
-                    ring_restore_batch(rb[di], r.p0, g.win, keep, r.n, g.hd, devs[di].st);
+                    cache::ring_restore_batch(rb[di], r.p0, g.win, keep, r.n, g.hd, devs[di].st, o.kv.window);
                 }
         }
         q.pos = r.p0 + keep;
@@ -15815,10 +15849,12 @@ struct Model::Impl {
         int nh = 0;
         for (const Layer& l : L) nh += l.n_exp - l.n_vram;
         char b[512];
-        // kv=fp4: DeepSeek's own cache layout (the compressed KV and the index keys FP4, the window FP8)
-        std::snprintf(b, sizeof b, "INFO context=%lld kv=fp4 kv_resident=%lld expert_slots=%d engine_kind=ds4 "
-                                   "cpu_experts=%d ram_experts=%d engine=ds4-0.1",
-                      (long long) o.max_context, (long long) o.max_context, g.nl * g.n_exp - nh, nh, ram_held);
+        std::snprintf(b, sizeof b, "INFO context=%lld kv=%s kv_resident=%lld expert_slots=%d engine_kind=ds4 "
+                                   "cpu_experts=%d ram_experts=%d engine=ds4-0.1 kv_window=%s kv_index=%s "
+                                   "kv_row_bytes=%zu ckv_row_bytes=%zu ik_row_bytes=%zu",
+                      (long long) o.max_context, cache::info_name(o.kv), (long long) o.max_context,
+                      g.nl * g.n_exp - nh, nh, ram_held, cache::kv_name(o.kv.window), cache::kv_name(o.kv.index),
+                      win_rb(), ckv_rb(), ik_rb());
         v.push_back(b);
         if (commit_kept > 0) {   // (Windows, an integrated GPU: the commit kept experts off the GPU - the server says so)
             std::snprintf(b, sizeof b,

@@ -34,11 +34,12 @@ struct Workspace {
     B *taps; // [5,16,H], committed prefix of accepted rows valid until next shadow
     Quant z; // max width as for x, 16 FP32 maxima and FP16 scales
     Partial *partial; // 16*heads*max(splits(local),splits(global))
-    bool wide_kv=false; // global keys and values use KV32x8
+    bool wide_kv=false; // global keys and values use KV32x8 (legacy alias for kv_fmt=Int8)
     bool fine=false; // faster M=1 attention whose sums differ from wider batches
     int cells=0; // records in partial if smaller than that, see attn_waves.cuh
     int split8=0; // positions per split of global 8-bit attention, 0 for the BF16 kernels
     bool packed=false; // with split8, 4-bit global keys and values
+    KvFormat kv_fmt=KvFormat::Q4; // global KV storage format when split8 == 0
 };
 enum class Op { qkvg,o,gate_up,down,head };
 // Adapter enqueues only. Input x,z are compact [rows,width]. Write BF16 Q,K,V,

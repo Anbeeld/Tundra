@@ -49,7 +49,9 @@ enum class KvMode {
     Q5_0 = 2,
     Q4_0 = 3,
     Q4_1 = 4,   // Meta QAD-native asymmetric INT4 global KV (group 32, 320 B/layer/tok)
-    NvFp4 = 5   // Meta QAD-native Blackwell FP4 global KV (1x16 E2M1+E4M3, 288 B/layer/tok)
+    NvFp4 = 5,  // Meta QAD-native Blackwell FP4 global KV (1x16 E2M1+E4M3, 288 B/layer/tok)
+    Bf16 = 6,   // Unquantized BF16 KV (1024 B/layer/tok)
+    Fp8 = 7     // OCP FP8 E4M3FN KV with FP16 per-32 scale (544 B/layer/tok)
 };
 
 enum class VisionDeviceMode {
@@ -114,6 +116,9 @@ struct EngineRuntimeInfo {
     bool fp8_prefill_active = false;
     bool paged_batch_active = false;
     size_t vram_bytes[2] = {0, 0};
+    size_t kv_vram_bytes = 0;       // Actual GPU VRAM backing KV (VMM mapped_bytes when elastic)
+    size_t kv_logical_bytes = 0;    // Logical KV payload across full capacity (global + SWA)
+    size_t kv_host_bytes = 0;       // Host-mapped zero-copy RAM backing spilled global KV layers
     size_t host_ffn_bytes = 0;
 };
 

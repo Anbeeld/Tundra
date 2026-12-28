@@ -1,5 +1,6 @@
 #pragma once
 #include "nc_kernels.cuh"
+#include "../nc_kv_codec.cuh"
 #include <type_traits>
 #include <cuda_fp8.h>
 #include <cfloat>
@@ -15,9 +16,39 @@ template <class D> __device__ __forceinline__ void load8(const D *p, float (&a)[
     for (int i = 0; i < 8; i++)
         a[i] = float(reinterpret_cast<const D *>(&b)[i]);
 }
+
+// One lane consumes eight consecutive values of a 256-wide row. The
+// 34/18-byte groups only guarantee 2-byte alignment after the scale:
+// use four aligned pairs, never an unaligned uint2 or a read past the row.
+template<NcKvType Format>
+__device__ __forceinline__ void load8(const void* cache, int row, int lane, float (&a)[8]) {
+    if constexpr (Format == NcKvType::FP8) {
+        const uint2 bytes = static_cast<const uint2*>(cache)[size_t(row) * 32 + lane];
+#pragma unroll
+        for (int j = 0; j < 8; ++j)
+            a[j] = nc_kv::decode_fp8(uint8_t((j < 4 ? bytes.x : bytes.y) >> (8 * (j & 3))));
+    } else {
+        constexpr bool q8 = Format == NcKvType::Q8_0;
+        const auto* group = static_cast<const uint16_t*>(cache) + (size_t(row) * 8 + lane / 4) * (q8 ? 17 : 9);
+        const float scale = __half2float(__ushort_as_half(group[0]));
+        const auto* pairs = group + 1 + (lane & (q8 ? 3 : 1)) * 4;
+#pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            const int pair = pairs[j];
+            if constexpr (q8) {
+                a[2 * j] = scale * int8_t(pair);
+                a[2 * j + 1] = scale * int8_t(pair >> 8);
+            } else {
+                const int nibbles = pair >> ((lane & 2) * 2);
+                a[2 * j] = scale * ((nibbles & 15) - 8);
+                a[2 * j + 1] = scale * (((nibbles >> 8) & 15) - 8);
+            }
+        }
+    }
+}
 // Every warp streams disjoint KV rows, each row feeding G independent queries.
 // With indices, grouping stays inside a token. Negative indices are padding.
-template <int G, int W, class D>
+template <int G, int W, class D, NcKvType Format = NcKvType::BF16>
 static __global__ void split(const B *q, const D *k, const D *v, const int *idx, int top, float *o, float2 *ml,
                              int pos, int H, const int *live, B *dst = nullptr, float *fp = nullptr) {
     int l = threadIdx.x % 32, w = threadIdx.x / 32, b = blockIdx.x * G, S = gridDim.y;
@@ -33,8 +64,13 @@ static __global__ void split(const B *q, const D *k, const D *v, const int *idx,
         int p = idx ? idx[t * top + i] : i;
         if (p < 0) continue;
         float K[8], V[8];
-        load8(k + p * 256 + l * 8, K);
-        load8(v + p * 256 + l * 8, V);
+        if constexpr (Format == NcKvType::BF16) {
+            load8(k + p * 256 + l * 8, K);
+            load8(v + p * 256 + l * 8, V);
+        } else {
+            load8<Format>(k, p, l, K);
+            load8<Format>(v, p, l, V);
+        }
 #pragma unroll
         for (int j = 0; j < G; j++) {
             float x = 0, qr[8];
@@ -117,6 +153,20 @@ static __global__ void merge(const float *a, const float2 *ml, B *out, int S, fl
     x = sum ? x / sum : 0;
     out[h * 256 + d] = B(x);
     if (fp) fp[h * 256 + d] = x;
+}
+
+// Quantized prefill must not use the BF16 cp.async tile or index a
+// decode-sized split workspace with T > 6. One CTA produces four heads
+// directly on that path, without ever materializing a BF16 cache.
+template<NcKvType Format>
+inline void packed(const B* q, const B* k, const B* v, const int* idx, int top, B* out,
+                   float* a, float* ml, int pos, int T, int H, cudaStream_t stream,
+                   const int* live, int splits) {
+    const int S = T > 6 ? 1 : splits;
+    auto* stats = reinterpret_cast<float2*>(ml);
+    split<4, 4, B, Format><<<dim3(T * H / 4, S), 128, 0, stream>>>(
+        q, k, v, idx, top, a, stats, pos, H, live, S == 1 ? out : nullptr);
+    if (S != 1) merge<<<T * H, 256, 0, stream>>>(a, stats, out, S, nullptr);
 }
 
 // A row pair per lane, four lanes per row. Keep the probability residual

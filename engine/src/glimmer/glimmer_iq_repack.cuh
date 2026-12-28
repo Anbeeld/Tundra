@@ -671,7 +671,11 @@ __global__ void __launch_bounds__(256) k_r4_16_tc_3stage(
 // 5. Fused R4 Gate + Up + SwiGLU -> Q8_1 (SM80+, T=4..32, zero intermediate HBM!)
 // ============================================================================
 template <int MODE, int NTILES>
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800)
+__global__ void __launch_bounds__(256, 2) k_r4_ffn_gu_swiglu_q8_1(
+#else
 __global__ void __launch_bounds__(256) k_r4_ffn_gu_swiglu_q8_1(
+#endif
     const uint8_t* __restrict__ wg, const uint8_t* __restrict__ wu,
     const Q81Block* __restrict__ xq, Q81Block* __restrict__ y_q8,
     int n_in, int n_out, int T) {

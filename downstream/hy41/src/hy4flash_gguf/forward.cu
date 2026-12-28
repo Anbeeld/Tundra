@@ -4815,7 +4815,7 @@ bool prepare_experts(const std::string& path, const Geometry& g, const ForwardOp
             std::future<bool> upload;
             const bool explicit_slots=std::getenv("STRATA_HY4_FLASH_EP_SLOTS")!=nullptr;
             const bool compact=ranks==4 && strata::tp::enabled() && (peer::attention_mode()&512) &&
-                               !peer::sequence_parallel() && opt.cache->q8;
+                               !peer::sequence_parallel() && opt.cache->legacy_q8();
             if (dense_arena_policy()==2 && explicit_slots) {
                 upload = std::async(std::launch::async,[&] {
                     if (cudaSetDevice(0)!=cudaSuccess) { err="EP dense upload device"; return false; }
@@ -4872,13 +4872,13 @@ bool prepare_experts(const std::string& path, const Geometry& g, const ForwardOp
             if (!peer::plan_cache(*opt.cache,work+super_bytes+draft_bytes,reserve[0],err)) return false;
             if (!opt.cache->peer_owner.empty()) {
                 const auto& c=*opt.cache;
-                const auto width=kv_cache_lat_row_bytes(c.kv_lora,kKvQ8)+kv_cache_pe_row_bytes(c.n_rot,kKvQ8);
+                const auto width=kv_cache_lat_row_bytes(c.kv_lora,c.format)+kv_cache_pe_row_bytes(c.n_rot,c.format);
                 auto& wk=*res.work;
                 wk.peer_dsa_bytes=width*c.max_tokens+(size_t(c.max_tokens)+31)/32*sizeof(unsigned);
                 wk.peer_dsa=Buf(wk.peer_dsa_bytes);
                 if (!wk.peer_dsa.p) { err="TP DSA staging allocation failed"; return false; }
             }
-            if (strata::tp::enabled() && !peer::sequence_parallel() && opt.cache->q8 &&
+            if (strata::tp::enabled() && !peer::sequence_parallel() && opt.cache->legacy_q8() &&
                 size_t(stats.slots) == layers.size()*512) {
                 std::vector<peer::AttentionWeights> weights;
                 for (int il=0; il<blocks; ++il) {
@@ -6787,7 +6787,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
             const auto* kb = gg.info(blk(il) + "attn_k_b.weight");
             const auto* vb = gg.info(blk(il) + "attn_v_b.weight");
             if (!kb || !vb || !mla_per_query_supported(g.kv_lora_rank, g.rope_dim,
-                    g.layers[il].n_heads, opt.cache->fp16, (int)kb->type, (int)vb->type)) {
+                    g.layers[il].n_heads, opt.cache->tensor_core(), (int)kb->type, (int)vb->type)) {
                 persistent_geometry = false;
                 break;
             }
@@ -6853,7 +6853,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
             const auto* kb = gg.info(blk(il) + "attn_k_b.weight");
             const auto* vb = gg.info(blk(il) + "attn_v_b.weight");
             if (!kb || !vb || !mla_per_query_supported(g.kv_lora_rank, g.rope_dim,
-                    g.layers[il].n_heads, opt.cache->fp16, (int)kb->type, (int)vb->type)) {
+                    g.layers[il].n_heads, opt.cache->tensor_core(), (int)kb->type, (int)vb->type)) {
                 verify_geometry = false;
                 break;
             }
@@ -7255,7 +7255,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         S p_sc = sc_pool.get(Scratch::kProjSc,
                              mla_project_scratch_bytes(n_embd, q_lora, kv_lora, qk_head, n_rot, n_head, nt));
         const bool grouped_slots = opt.ragged && pq_meta.head_of && !teacher_fp32 &&
-            mla_per_query_supported(kv_lora, n_rot, n_head, opt.cache->fp16, kb.type, vb.type);
+            mla_per_query_supported(kv_lora, n_rot, n_head, opt.cache->tensor_core(), kb.type, vb.type);
         const size_t latent_count = size_t(kv_lora) * nt * n_head;
         // Per-query verification uses each token's decode key count, window floor and
         // attention split to match the single-token reduction order.
@@ -7269,7 +7269,7 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
             return v != nullptr && std::atoi(v) != 0;
         }();
         const bool pq_merged = !opt.ragged && pq_meta.n_kv != nullptr && !pq_loop_env &&
-                               mla_per_query_supported(kv_lora, n_rot, n_head, opt.cache->fp16, kb.type, vb.type);
+                               mla_per_query_supported(kv_lora, n_rot, n_head, opt.cache->tensor_core(), kb.type, vb.type);
         if (tree_mask && nt > 1 && !pq_merged) {
             err = "dfly: tree verification requires merged tensor-core MLA"; return false;
         }
@@ -7364,6 +7364,9 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         // packet row for KV. Both paths must use the same head layout.
         const bool tree_heads = strata::tp::enabled() && (peer::attention_mode() & 64) &&
                                 (nt==1 || pq_merged);
+        // Only the original 544+128 layout fits the peer head packets.
+        // Other formats use local MLA with TP FFN, experts and vocabulary
+        // head; whole-layer DSA placement and staging are format-aware.
         const bool peer_geometry = !teacher_fp32 && !opt.ragged && (!tree_mask || tree_heads) && wk.team && opt.cache &&
             kv_format(*opt.cache) == kKvQ8 && !opt.picture &&
             (n_head == 32 || n_head == 64) && kv_lora == 512 && n_rot == 64 &&

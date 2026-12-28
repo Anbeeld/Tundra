@@ -91,9 +91,14 @@ KV_BYTES_PER_TOKEN = {"fp16": 20_480, "int8": 10_560, "fp8": 10_560, "k8v4": 8_1
 DEFAULT_KV = "fp16"                # the format of the .strata builds and of every caller that names none (the GGUF build's default is qwen4_family.KV_DEFAULT["gguf"])
 
 
+#: Other words for a format of the table: bf16 is 16 bits as fp16; q8 and q4 are --kv-type's words (terminal/modular_flags.py).
+KV_SAME_BYTES = {"bf16": "fp16", "q8": "int8", "q4": "q4_0"}
+
+
 def kv_bytes_per_token(kv: str | None = None) -> int:
     """The K/V bytes per token of a format; an unknown or missing word counts as fp16."""
-    return KV_BYTES_PER_TOKEN.get(str(kv or DEFAULT_KV).lower(), KV_BYTES_PER_TOKEN[DEFAULT_KV])
+    word = str(kv or DEFAULT_KV).lower()
+    return KV_BYTES_PER_TOKEN.get(KV_SAME_BYTES.get(word, word), KV_BYTES_PER_TOKEN[DEFAULT_KV])
 GDN_STATE_BYTES = 30 * 32 * 128 * 128 * 4
 INDEXER_BYTES_PER_TOKEN = 1280      # the sparse-attention indexer's cache: 1.25 GiB at 1M tokens (Q4-1M), whatever the K/V format; warn-only like every fit number
 WORK_GIB = 1.5                    # CUDA / HIP / Metal context, activations and the engine's buffers beside the weights

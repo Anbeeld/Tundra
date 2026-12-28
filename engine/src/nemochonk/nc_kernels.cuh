@@ -2,6 +2,7 @@
 #pragma once
 
 #include "nc_gguf.hpp"
+#include "nc_kv.hpp"
 
 #include <cublas_v2.h>
 #include <cuda_bf16.h>
@@ -218,30 +219,6 @@ void nc_gdp_o_norm_gated(const __nv_bfloat16* x, const __nv_bfloat16* z,
                          uint8_t* out_act_q8 = nullptr);
 
 // ---- DSA Lightning Indexer + Sparse/Full MQA Attention (NoPE, n_kv=1, d=256) ----
-enum class NcKvType : uint8_t {
-    BF16 = 0,
-    Q8_0 = 1,
-    Q4_0 = 2,
-};
-
-inline size_t nc_kv_row_bytes(int head_dim, NcKvType kv_type) {
-    switch (kv_type) {
-        case NcKvType::Q8_0: return (size_t)(head_dim / 32) * 34u;
-        case NcKvType::Q4_0: return (size_t)(head_dim / 32) * 18u;
-        case NcKvType::BF16:
-        default:             return (size_t)head_dim * sizeof(uint16_t);
-    }
-}
-
-inline const char* nc_kv_type_name(NcKvType kv_type) {
-    switch (kv_type) {
-        case NcKvType::Q8_0: return "q8_0";
-        case NcKvType::Q4_0: return "q4_0";
-        case NcKvType::BF16:
-        default:             return "bf16";
-    }
-}
-
 void nc_kv_cache_append(const __nv_bfloat16* k, const __nv_bfloat16* v,
                         void* k_cache, void* v_cache,
                         int pos_start, int T, int head_dim, cudaStream_t stream,

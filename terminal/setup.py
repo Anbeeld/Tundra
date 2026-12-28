@@ -9957,7 +9957,7 @@ UD_FIT_CARD_GB = 9.5              # the check is for cards up to here
 UD_FIT_RUNTIME_MIB = 250          # CUDA / HIP: the runtime's own context (the SYCL measurement above has none of it)
 UD_FIT_ENGINE_RESERVE_MIB = 300   # the reserve the engine settles on when none is given and the card is tight
 KV_WORDS = {"int8": "8-bit", "q4_0": "4-bit (Hadamard-rotated)", "k8v4": "8-bit keys, 4-bit values", "fp16": "16-bit"}
-UD_FIT_KV_BYTES = {"fp16": 2112, "int8": 1056, "q4_0": 576, "k8v4": 816}   # per token per attention layer (13)
+UD_FIT_KV_BYTES = {"fp16": 2112, "bf16": 2112, "int8": 1056, "q8": 1056, "fp8": 1056, "q4_0": 576, "q4": 576, "k8v4": 816}   # per token per attention layer (13); bf16 is 16 bits as fp16, fp8 one byte as int8; q8 and q4 are the engine's other words for int8 and q4_0
 UD_FIT_CTX_STEPS = (8192, 6144, 4608)
 
 
@@ -15399,6 +15399,25 @@ def inkling_plan_extra(gpu) -> dict:
     return out
 
 
+def kv_type_word(text: str) -> str:
+    """--kv-type: one of the formats every model family names the same way (terminal/modular_flags.py), in any spelling."""
+    try:
+        import modular_flags
+        word = modular_flags.kv_type(text)
+    except ImportError:
+        word = None
+    if word is None:
+        raise argparse.ArgumentTypeError(f"'{text}' is not a KV format. Choose one of: auto, fp16, bf16, fp8, q8, q4.")
+    return word
+
+
+def inkling_named_kv(a) -> dict:
+    """A K/V format `--kv-type` named (strata launch hands it on): every plan of this install counts its bits, on every
+    backend, and the server then stores it or refuses the start.  Nothing named, or auto: the plans are the ones of before."""
+    named = str(getattr(a, "kv_type", None) or "").strip().lower()
+    return {"kv_type": named} if inkling_fit.kv_format(named) else {}
+
+
 def inkling_plan_kv(a, backend) -> dict:
     """The K/V type the person chose, for the HIP plan only (#7022): fp8 or fp16 is planned as asked (the plan assumed FP16 on a card of more than 13 GiB, twice the K/V of an
     --kv fp8 start); no choice, or another backend, leaves the planner's own rule (the other backends' plans are the ones they always were)."""
@@ -15633,6 +15652,7 @@ def install_inkling2(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     want_ctx = a.context or inkling_family.DEFAULT_CONTEXT
     plan_extra = inkling_plan_extra(gpu) if not unified else {}
     plan_extra["backend"] = "hip" if hip else ("sycl" if getattr(a, "backend", None) == "sycl" else ("metal" if sys.platform == "darwin" else "cuda"))
+    plan_extra.update(inkling_named_kv(a))           # --kv-type named a K/V format: the plans below count its bits
     rec = inkling_fit.recommend(vram_gib, ram_gib, unified, want_ctx, vision, igpu=igpu, arch=arch, **plan_extra)
     if not a.context:       # no context named: 128K, or the largest size of the bucket list that fits this machine's memory (owner, 2026-12-02)
         dc = inkling_fit.default_context(rec["build"], vram_gib, ram_gib, bool(rec.get("unified", unified)), vision=vision, **plan_extra)
@@ -17169,7 +17189,8 @@ def nemochonk_plan(a, build, cards, ram_gib, unified, mac, ctx, vision, dmtp5_pa
     """The plan of a NemoChonk start (strata_control/nemochonk_fit.py launch_plan): placement words and numbers, and the engine arguments the engine parses.  The model path is added by the caller."""
     return nemochonk_fit.launch_plan(build, cards, ram_gib, backend=backend, ctx=ctx, kv=nemochonk_kv(a), tier=getattr(a, "tier", None) or "auto", unified=unified, mac=mac, vision=vision,
                                      vision_device_choice=getattr(a, "vision_mode", None) or getattr(a, "vision", None), dmtp5=getattr(a, "mtp", None), dmtp5_path=dmtp5_path, vision_path=vision_path, vram_budget_gib=getattr(a, "vram_budget_gib", None) or None,
-                                     cpu_threads=getattr(a, "cpu_coexec", None) or None, card=card if isinstance(card, dict) else None, ram_available_gib=ram_available_gib)
+                                     cpu_threads=getattr(a, "cpu_coexec", None) or None, card=card if isinstance(card, dict) else None, ram_available_gib=ram_available_gib,
+                                     kv_type=getattr(a, "kv_type", None))       # --kv-type (strata launch hands it on): the K/V is counted with the row of that format; nothing named, auto: the row of --kv, as before
 
 
 def install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
@@ -17523,6 +17544,9 @@ def main() -> int:
     ap.add_argument("--kv", choices=["int8", "q4_0", "k8v4", "fp16", "fp8", "k8v8", "bf16", "q8_0", "auto", "q5_0", "q4_1", "nvfp4"],
                     help="KV cache precision above 8K context: int8 (default), q4_0 (half the memory, a little less "
                          "precise) k8v4 (hybrid: INT8 K + 4-bit V, 816 B/cell) or fp16 (16-bit, twice the memory of int8)")
+    ap.add_argument("--kv-type", type=kv_type_word, metavar="FORMAT",
+                    help="the KV format `strata launch --kv-type` named (auto, fp16, bf16, fp8, q8 or q4), for the memory plan of a family "
+                         "that counts it (Inkling-2-Mini, Mistral 5 Nano). The run config's \"kv_type\" is what the server stores; --kv keeps the family's own words")
     ap.add_argument("--vision", choices=["yes", "no", "none", "gpu", "cpu"],
                     help="let the model read images (on by default where the model can; yes = the best reader for this card: NemoChonk uses CPU "
                          "under 40 GB discrete and GPU on 40 GB+ / unified memory; other models use CPU under 24 GB; gpu / cpu = that reader; no = text only)")

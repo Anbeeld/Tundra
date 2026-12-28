@@ -813,14 +813,23 @@ SWA_SPARSE_LAYERS = 12
 SWA_RING_LAYERS = 30
 SWA_RING_WINDOW = 512
 KV_ROW_BYTES = {"fp16": 1152, "int8": 672}
+#: A slot's bytes for a format of --kv-type on a program that has the flag (hy4_fit.SWA_KV_TYPE_B_PER_SLOT): q8 is 592
+#: there, not the 672 of the Q8_0 above.  `kv_type` of swa_kv_gib and trunk_reserve_gib counts with these.  The plan
+#: of a launch does not use them yet: it counts the wider row of `kv`, int8 for an 8-bit or 4-bit format.
+KV_TYPE_ROW_BYTES = {"fp16": 1152, "bf16": 1152, "fp8": 576, "q8": 592, "q4": 304}
 KV_SAVED_PER_TOKEN = {"int8": SWA_SPARSE_LAYERS * (1152 - 672), "fp16": 0}
 KV_SAVED_PER_DRAFT_TOKEN = {"int8": 1152 - 672, "fp16": 0}
 INDEXER_BYTES_PER_TOKEN = 5616
 
 
-def swa_kv_gib(context: int = DEFAULT_CONTEXT, kv: str = "fp16") -> float:
+def kv_row_bytes(kv: str, kv_type=None) -> int:
+    """A slot's bytes: the row of a format --kv-type named (KV_TYPE_ROW_BYTES) when there is one, else the row of `kv`."""
+    return KV_TYPE_ROW_BYTES.get(str(kv_type or "").strip().lower()) or KV_ROW_BYTES["int8" if kv in ("int8", "q8", "q8_0") else "fp16"]
+
+
+def swa_kv_gib(context: int = DEFAULT_CONTEXT, kv: str = "fp16", kv_type=None) -> float:
     """Exact 30x512 SWA ring KV footprint in GiB (1.704 GiB FP16 / 0.994 GiB Q8_0 at 128K)."""
-    row_b = KV_ROW_BYTES["int8" if kv in ("int8", "q8", "q8_0") else "fp16"]
+    row_b = kv_row_bytes(kv, kv_type)
     return round((SWA_SPARSE_LAYERS * int(context) + SWA_RING_LAYERS * SWA_RING_WINDOW) * row_b / 2**30, 3)
 
 
@@ -879,9 +888,9 @@ def dense_trunk_gib(build: str | None = None, *, vram_gib: float | None = None) 
     return DENSE_TRUNK_GIB.get(key, DEFAULT_DENSE_TRUNK_GIB)
 
 
-def trunk_reserve_gib(context: int, kv: str, *, build: str | None = None, vram_gib: float | None = None) -> float:
+def trunk_reserve_gib(context: int, kv: str, *, build: str | None = None, vram_gib: float | None = None, kv_type=None) -> float:
     """Dense trunk (per-quant) + 30x512 SWA ring KV + 12-layer DSA IndexPool working reserve (GiB)."""
-    row_b = KV_ROW_BYTES["int8" if kv in ("int8", "q8", "q8_0") else "fp16"]
+    row_b = kv_row_bytes(kv, kv_type)
     kv_bytes = (SWA_SPARSE_LAYERS * context + SWA_RING_LAYERS * SWA_RING_WINDOW) * row_b
     idx_bytes = context * INDEXER_BYTES_PER_TOKEN
     return VRAM_MARGIN_GIB + dense_trunk_gib(build, vram_gib=vram_gib) + (kv_bytes + idx_bytes) / 2**30

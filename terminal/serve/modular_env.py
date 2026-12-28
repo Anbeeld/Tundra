@@ -25,12 +25,32 @@ family's engine cannot take stops the start with a ModularFlagError (exit code 2
     --no-tools                every family: a request's tools are not shown to the model and no MCP server is started
     --no-thinking             every family: a request that names no thinking level runs without thinking ("reasoning_effort": "none")
 
+    --kv-type FORMAT          a program that has the flag gets `--kv-type FORMAT`, the one spelling every engine
+                              program takes.  An older program gets the format in its own words:
+                              fp16      bf16      fp8       q8            q4            (auto: nothing is changed)
+    qwen4                     --kv fp16 --kv bf16 --kv fp8  --kv int8     --kv q4_0     (its --kv, on every program)
+    hy41                      STRATA_HY4_FLASH_KV=f16 for fp16 and =q8_0 for q8, in the engine's environment
+    glimmer (SM86)            -         -         -         --kv-type int8  --kv-type q4
+    glimmer                   --kv fp16 -         -         --kv q8_0     --kv q4_0
+    inkling                   --kv fp16 -         --kv fp8  --kv k8v8     -
+    nano (SM86)               -         its only format, no flag          -             -
+    nano                      -         --kv bf16 -         --kv q8_0     --kv q4_0
+    dsv41                     -         -         -         -             -
+                              "-": the older program does not store the format, the start stops (exit code 2)
+    One source names the format, the first of: the flag, the run config's "kv_type", TUNDRA_KV_TYPE, STRATA_KV_TYPE,
+    the same two variables in the run config's "env", auto.  Only that source is checked.  A named format takes
+    every other KV format word out of the arguments, the person's own too (--kv, --kv-type, --kv=..., --kv-type=...,
+    --kv-dtype on Inkling), so one format reaches the program.  Glimmer SM86 is two programs, glimmer_serve.py and its
+    runner: the new words go to it only when both take them.  Both Nano programs store fp16 as bf16: the report says so.
+    The words are the contract's: q4_1, a format of its own on Glimmer, is read here as q4.
+
 The command line wins over the run config: a flag replaces what the profile's arguments say.  What is not named stays
 as the profile has it.  The variables are taken out of the engine's own environment, so one setting is applied once.
 """
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -170,6 +190,44 @@ class _Args:
         """`flag` with `values`, in place of what the profile said."""
         self.drop(flag, len(values))
         self.cfg["args"] += [flag, *values]
+
+
+#: Hy4.1 reads its KV format from this variable of its environment. <KV_ENV>_F32=1 is its older switch for f32.
+KV_ENV = "STRATA_HY4_FLASH_KV"
+#: The flag every engine program takes the format under, with the canonical word after it.
+KV_FLAG = "--kv-type"
+#: The two spellings a program of the contract reads the format under, as `FLAG FORMAT` or `FLAG=FORMAT`.  The last
+#: one on the line decides.
+KV_FLAGS = (KV_FLAG, "--kv")
+#: --kv-type for each engine program.  A program that has the flag gets `--kv-type FORMAT`.  A row says what an older
+#: program gets: where its KV format is written (a flag, KV_ENV, or "" when it has no word for it), its word for
+#: every format it stores ("" for a format it stores without being told), the other flags a profile may name the
+#: format with, whether the program stops at a flag it does not know, and the text in its file that shows it has the
+#: flag.  `tundra` runs Qwen4 and Hy4.1: Hy4.1 is known by the words of its own parser, and Qwen4 is not asked, its
+#: --kv takes the five formats on every program.  The Glimmer SM86 runner had --kv-type before, for q4, int8 and
+#: auto: the one that takes every format is known by the variable it reads.
+_KV = {
+    "qwen4": ("--kv", {"fp16": "fp16", "bf16": "bf16", "fp8": "fp8", "q8": "int8", "q4": "q4_0"}, (), True, None),
+    "hy41": (KV_ENV, {"fp16": "f16", "q8": "q8_0"}, (), False, "Hy4.1 " + KV_FLAG),
+    "glimmer-sm86": (KV_FLAG, {"q8": "int8", "q4": "q4"}, (), True, "TUNDRA_KV_TYPE"),
+    "glimmer": ("--kv", {"fp16": "fp16", "q8": "q8_0", "q4": "q4_0"}, (), False, KV_FLAG),
+    "inkling": ("--kv", {"fp16": "fp16", "fp8": "fp8", "q8": "k8v8"}, ("--kv-dtype",), True, KV_FLAG),
+    "nano-sm86": ("", {"bf16": ""}, (), True, KV_FLAG),
+    "nano": ("--kv", {"bf16": "bf16", "q8": "q8_0", "q4": "q4_0"}, (), True, KV_FLAG),
+    "dsv41": ("", {}, (), True, KV_FLAG),
+}
+#: Words of the programs that are not a spelling modular_flags.kv_type reads.
+_KV_WORDS = {"k8v8": "q8"}
+#: The words the Glimmer SM86 pair of before takes after --kv-type (glimmer_serve.py and its runner alike).
+KV_SM86_WORDS = ("q4", "int8", "auto")
+#: What a program that has the flag stores for a format it has no layout for: both Nano programs keep fp16 as bf16
+#: (the same 16 bits, another number format).
+_KV_STORED = {"nano": {"fp16": "bf16"}, "nano-sm86": {"fp16": "bf16"}}
+#: The words Hy4.1 reads from KV_ENV, as its program compares them: letter for letter, the case too (kv_cache.cu
+#: kv_cache_format_default; a program that has --kv-type keeps the same list for this variable).  On any other text,
+#: Q8, q4, fp8, bf16 or an empty one among them, the program says so and runs f16.  f32 is no format of --kv-type.
+_KV_ENV_WORDS = {"q8_0": "q8", "q8": "q8", "Q8_0": "q8", "f16": "fp16", "fp16": "fp16", "F16": "fp16",
+                 "f32": "f32", "fp32": "f32", "F32": "f32"}
 
 
 class _Refused(Exception):
@@ -345,6 +403,180 @@ def _nothing(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
     pass
 
 
+def _program(cfg: dict) -> str:
+    """The engine program's file name as the packages spell it: no folder, no .exe, tundra for strata."""
+    name = str(cfg.get("exe") or "").replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    return "tundra" + name[len("strata"):] if name.startswith("strata") else name
+
+
+def kv_runner(family: str, cfg: dict):
+    """The row of _KV a run config starts, or None for an engine outside the table.  Glimmer and Nano have two programs."""
+    words = [str(a) for a in cfg.get("args") or []]
+    if family == "glimmer" and (_program(cfg) == "tundra-glimmer-sm86" or "--model-dir" in words):
+        return "glimmer-sm86"
+    if family == "nano" and _program(cfg) == "tundra-nemochonk-sm86":
+        return "nano-sm86"
+    return family if family in _KV else None
+
+
+def _kv_flags(row: str) -> tuple:
+    """Every flag an argument list may name the KV format with on a row's program: --kv-type, --kv, then its own."""
+    return tuple(dict.fromkeys((*KV_FLAGS, *_KV[row][2])))
+
+
+def _kv_read(row: str, words: list) -> list:
+    """The KV formats an argument list names, in its order: [flag, word] for `FLAG WORD` and for `FLAG=WORD`."""
+    names, found = _kv_flags(row), []
+    for at, word in enumerate(words):
+        flag, eq, inline = word.partition("=")
+        if flag not in names:
+            continue
+        if eq:
+            found.append([flag, inline])
+        elif at + 1 < len(words) and not words[at + 1].startswith("--"):
+            found.append([flag, words[at + 1]])
+    return found
+
+
+def glimmer_frontend() -> Path:
+    """glimmer_serve.py, the program that drives the Glimmer SM86 runner: beside a package's programs, or in the source tree."""
+    root = Path(__file__).resolve().parents[2]
+    beside = root / "glimmer_serve.py"
+    return beside if beside.exists() else root / "engine/src/glimmer/sm86/glimmer_serve.py"
+
+
+def glimmer_frontend_words():
+    """The words glimmer_serve.py takes after --kv-type, read from the `choices` of its own parser: a tuple of them,
+    () when it lists none (every word goes on to the runner), False when it has no such flag, None when the file
+    cannot be read."""
+    import ast
+    try:
+        tree = ast.parse(glimmer_frontend().read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument" \
+                and any(isinstance(arg, ast.Constant) and arg.value == KV_FLAG for arg in node.args):
+            for key in node.keywords:
+                if key.arg == "choices":
+                    try:
+                        return tuple(str(word) for word in ast.literal_eval(key.value))
+                    except (ValueError, TypeError, SyntaxError):
+                        return None
+            return ()
+    return False
+
+
+def _program_file(cfg: dict, row: str) -> Path:
+    """The engine program's file, for a check that reads it.  A Glimmer profile that names --model-dir under the
+    portable program starts the SM86 runner of the same build (strata_cli/cli.py _glimmer_runner)."""
+    from serve.server_parts.engines import engine_binary
+    exe = Path(engine_binary(str(cfg.get("exe") or ""), cfg))
+    if not exe.is_absolute() and cfg.get("cwd"):
+        exe = Path(str(cfg["cwd"])) / exe
+    if row == "glimmer-sm86" and _program(cfg) != "tundra-glimmer-sm86":
+        name = "tundra-glimmer-sm86" + exe.suffix.lower()
+        return next((folder / name for folder in (exe.parent, exe.parent / "glimmer/sm86") if (folder / name).is_file()),
+                    exe.parent / name)
+    return exe
+
+
+def _takes_kv_type(cfg: dict, row: str, word: str):
+    """Does the row's program take `--kv-type WORD`?  The row's text is looked for in the program's file, as serve
+    does for every option an older engine lacks.  Glimmer SM86 is two programs: the runner has to read the format,
+    and glimmer_serve.py has to list the word.  None when a file cannot be read and for a program that is not
+    asked: its own word is used then, or its own parser decides."""
+    from serve.server_parts.engines import engine_has_text
+    text = _KV[row][4]
+    if text is None:
+        return None
+    program = engine_has_text(str(_program_file(cfg, row)), text.encode())
+    if row != "glimmer-sm86":
+        return program
+    listed = glimmer_frontend_words()
+    script = None if listed is None else listed is not False and (not listed or word in listed)
+    if program is False or script is False:
+        return False
+    return True if program and script else None
+
+
+def kv_sm86_words(cfg: dict) -> tuple:
+    """The words a Glimmer SM86 profile's own arguments may name after --kv-type on this build, in lower case: what
+    glimmer_serve.py lists (every word of the contract when it lists none) when its runner reads every format, else
+    q4, int8 and auto, the words of the pair before."""
+    listed, shared = glimmer_frontend_words(), flags()
+    if listed is None or listed is False or shared is None \
+            or _takes_kv_type(cfg, "glimmer-sm86", listed[0] if listed else "auto") is not True:
+        return KV_SM86_WORDS
+    return tuple(dict.fromkeys(word.lower() for word in (listed or (*shared.KV_TYPES, *shared.KV_ALIASES))))
+
+
+def _kv(args: _Args, word: str, asked: str, family: str, cfg: dict, env: dict, label: str) -> tuple:
+    """The format for the family's engine program, in place of what the profile said: `--kv-type FORMAT` for a
+    program that has the flag, its own word for an older one.  Every other word that names a format is taken out
+    first, the person's own too.  Returns what the program is given (the flag's words, or NAME=VALUE for the variable
+    an older Hy4.1 reads), the format it then stores, and whether it was given under the contract's flag."""
+    row = kv_runner(family, cfg)
+    if row is None:
+        _refuse(asked, label + " does not take it", "name the KV format in the profile's arguments")
+    where, words, _, strict, _ = _KV[row]
+    native = words.get(word)                         # the older program's word; "" for its only format; None: it does not store the format
+    takes = _takes_kv_type(cfg, row, word)
+    if takes is not True and native is None and (takes is False or not strict):
+        program = _program(cfg) or "its engine"
+        stored = ", ".join(words) or "one format of its own"
+        _refuse(asked, label, f"{program} stores the KV cache as {stored} and does not take {KV_FLAG} {word} yet"
+                if takes is False else f"{program} could not be read to see that it takes {KV_FLAG} {word}")
+    for flag in _kv_flags(row):
+        args.drop(flag)                              # the profile's own word gives way, under every spelling: one format reaches the program
+    if where == KV_ENV:                              # the profile's variables and the person's own give way too
+        gone = [prefix + name[len("STRATA_"):] for name in (KV_ENV, KV_ENV + "_F32") for prefix in ("STRATA_", "TUNDRA_")]
+        if isinstance(cfg.get("env"), dict):
+            cfg["env"] = {key: value for key, value in cfg["env"].items() if str(key) not in gone}
+        env.update({KV_ENV: None, KV_ENV + "_F32": None})
+    contract = takes is True or native is None       # the program has the flag, or its own parser decides
+    if contract:
+        given = [KV_FLAG, word]
+        word = _KV_STORED.get(row, {}).get(word, word)
+    elif not native:
+        return [], word, False                       # nothing to hand over: the program stores this format by itself
+    elif where == KV_ENV:
+        env[KV_ENV] = native
+        return [f"{KV_ENV}={native}"], word, False
+    else:
+        given = [where, native]
+    args.cfg["args"] += given
+    return given, word, contract
+
+
+def _kv_asked(shared, cfg: dict, config):
+    """(format, origin, the name that decided, the words that asked).  One source decides, the first that names a
+    format: the flag, the run config's "kv_type", TUNDRA_KV_TYPE, STRATA_KV_TYPE, the same two variables in the run
+    config's "env", auto.  Only that source is checked: a wrong word below it is not read."""
+    def wrong(name: str, text) -> None:
+        raise shared.ModularFlagError([f"{name}: one of {shared.kv_expected()} is expected, got {text!r}"])
+    if config is not None and config.kv_type_flag:
+        return config.kv_type, "command", KV_FLAG, f"{KV_FLAG} {config.kv_type}"
+    named = cfg.get(shared.KV_KEY)
+    if named is not None:
+        word = shared.kv_type(named)
+        if word is None:
+            wrong(f'"{shared.KV_KEY}"', named)
+        return word, "run_config", shared.KV_KEY, f'"{shared.KV_KEY}": "{word}"'
+    if config is not None and config.kv_type_wrong:
+        wrong(config.kv_type_origin, config.kv_type_wrong)
+    if config is not None and config.kv_type_origin:
+        return config.kv_type, "environment", config.kv_type_origin, f"{config.kv_type_origin}={config.kv_type}"
+    block = cfg.get("env")
+    found = shared.kv_variable({str(key): value for key, value in block.items()}) if isinstance(block, dict) else None
+    if found:
+        word = shared.kv_type(found[1])
+        if word is None:
+            wrong(f'"env": {found[0]}', found[1])
+        return word, "profile_env", found[0], f'"env": {found[0]}={word}'
+    return "auto", "default", "", ""
+
+
 _TRANSLATE = {"hy41": _hy41, "hy4": _hy4, "qwen4": _qwen4, "glimmer": _glimmer, "nano": _nano, "inkling": _inkling,
               "dsv41": _dsv41, "ling32": _nothing}
 
@@ -382,10 +614,16 @@ def apply(cfg: dict, environ=None, *, engine: bool = True) -> dict:
     if shared is None or not isinstance(cfg, dict):
         return cfg
     config = settled(environ)
-    if config is None:
+    kv, origin, source, asked = _kv_asked(shared, cfg, config)
+    if config is None and origin == "default":
         return cfg
+    config = config or shared.ModularConfig()
     out = dict(cfg)
-    mark = {"family": None, "disable": [name.replace("_", "-") for name in config.disabled()], "env": {}, "flags": config.to_argv()}
+    typed = config.to_argv()
+    if KV_FLAG in typed:                             # the KV format has a line of its own: the key of the run config can name it too
+        del typed[typed.index(KV_FLAG):typed.index(KV_FLAG) + 2]
+    mark = {"family": None, "disable": [name.replace("_", "-") for name in config.disabled()], "env": {}, "flags": typed,
+            "kv": {"type": kv, "origin": origin, "source": source, "engine": [], "stored": kv, "flag": False}}
     if engine and isinstance(cfg.get("args"), list):
         family = family_of(cfg)
         rules = shared.FAMILY_SUPPORT[family]
@@ -394,6 +632,8 @@ def apply(cfg: dict, environ=None, *, engine: bool = True) -> dict:
         if not errors:
             try:
                 _TRANSLATE[family](args, config, out, mark["env"], rules.label)
+                if kv != "auto":
+                    mark["kv"]["engine"], mark["kv"]["stored"], mark["kv"]["flag"] = _kv(args, kv, asked, family, out, mark["env"], rules.label)
             except _Refused as exc:
                 errors = [str(exc)]
         if errors:
@@ -420,12 +660,130 @@ def disabled(cfg: dict, name: str) -> bool:
 
 
 def lines(cfg: dict) -> list:
-    """What was applied, for the server's log: one line, or none."""
+    """What was applied, for the server's log: a line for the flags and a line for a named KV format, or none."""
     mark = cfg.get(MARK) if isinstance(cfg, dict) else None
-    if not isinstance(mark, dict) or not mark.get("flags"):
+    if not isinstance(mark, dict):
         return []
     family = f" ({mark['family']})" if mark.get("family") else ""
-    return [f"[strata] modular flags{family}: " + " ".join(mark["flags"])]
+    out = [f"[strata] modular flags{family}: " + " ".join(mark["flags"])] if mark.get("flags") else []
+    kv = mark.get("kv") or {}
+    if kv.get("origin", "default") != "default":
+        name = kv.get("source") or "TUNDRA_KV_TYPE"
+        source = {"command": KV_FLAG, "run_config": 'the run config\'s "kv_type"', "environment": name,
+                  "profile_env": f'{name} in the run config\'s "env"'}[kv["origin"]]
+        if kv["type"] == "auto":
+            out.append(f"[strata] KV cache{family}: auto ({source}); the profile's arguments and the engine's rule stay")
+        else:
+            given = "; the engine gets " + " ".join(kv["engine"]) if kv["engine"] else ""
+            stored = kv.get("stored") or kv["type"]
+            kept = f", stored as {stored}" if stored != kv["type"] else ""
+            out.append(f"[strata] KV cache{family}: {kv['type']}{kept}, {kv_bits(stored)} bits a value ({source}){given}")
+    return out
+
+
+def kv_bits(word):
+    """Bits one stored K or V value takes in a canonical format; None for auto and for a word that is not one."""
+    shared = flags()
+    return shared.KV_BITS.get(shared.kv_type(word) or "") if shared is not None else None
+
+
+def kv_word(text):
+    """The canonical format of a word an engine program uses (int8, q8_0, k8v8, f16, ...); None when it is not one of them."""
+    shared = flags()
+    low = str(text or "").strip().lower()
+    return None if shared is None else shared.kv_type(_KV_WORDS.get(low, low))
+
+
+def kv_named(cfg: dict):
+    """The format a start was told to store its KV cache in, as its program stores it, for a memory estimate that
+    then counts its bytes; None for auto: the estimate is the one of before."""
+    mark = cfg.get(MARK) if isinstance(cfg, dict) else None
+    kv = mark.get("kv") if isinstance(mark, dict) else None
+    word = (kv.get("stored") or kv.get("type")) if isinstance(kv, dict) and kv.get("type") != "auto" else None
+    return word if isinstance(word, str) and word != "auto" else None
+
+
+def kv_given(cfg: dict):
+    """How a start that named a format hands it to its program, for a memory estimate that counts the program's own
+    row: (True, the format as the program stores it) when the program got `--kv-type FORMAT`; (False, its own word)
+    for a program before the flag, which got that word, or the format's name when it was told nothing and stores the
+    format by itself.  None for auto: the estimate is the one of before."""
+    mark = cfg.get(MARK) if isinstance(cfg, dict) else None
+    kv = mark.get("kv") if isinstance(mark, dict) else None
+    stored = kv_named(cfg)
+    if stored is None:
+        return None
+    given = [str(word) for word in kv.get("engine") or []]
+    if kv.get("flag"):
+        return True, stored
+    if len(given) == 2:
+        return False, given[1]                       # the older program's own flag and word
+    if len(given) == 1 and "=" in given[0]:
+        return False, given[0].split("=", 1)[1]      # the variable an older Hy4.1 reads
+    return False, stored
+
+
+def kv_report(cfg: dict, argv=None, environ=None) -> dict:
+    """The KV format of a start, for a plan and for /v1/status.
+
+    `type`, `origin`, `source`: the format that was asked for, by what (command, run_config, environment, profile_env
+    or default) and under which name.  `engine`: every word of `argv`, the engine's arguments as they will run, that
+    names a format, in the line's order (NAME=VALUE for the variable Hy4.1 reads).  `effective`, `bits`: the format
+    those words then give, read as the program reads them: the last one decides.  It stays auto when none names one:
+    the engine's own rule decides.  `note`: said when the program stores another format than the one asked for, or
+    when its arguments name another.  `layout` is "legacy" for Hy4.1's q8 under its own variable, whose row is wider.
+    This is what the arguments say; the engine's own start line is the proof of what it stores."""
+    mark = cfg.get(MARK) if isinstance(cfg, dict) else None
+    kv = mark.get("kv") if isinstance(mark, dict) else None
+    kv = kv if isinstance(kv, dict) else {}
+    out = {"type": kv.get("type") or "auto", "origin": kv.get("origin") or "default", "source": kv.get("source") or "",
+           "engine": list(kv.get("engine") or [])}
+    stored = kv.get("stored") or out["type"]
+    out["effective"] = stored
+    row = kv_runner(family_of(cfg), cfg) if isinstance(cfg, dict) and isinstance(cfg.get("args"), list) else None
+    if row:
+        found = _kv_read(row, [str(a) for a in (cfg["args"] if argv is None else argv)])
+        legacy = None                                # Hy4.1's own variable: (the format, NAME=VALUE, is it the older q8 row)
+        unread = None                                # ... and what to say when its word is none the program reads
+        if _KV[row][0] == KV_ENV:                    # the engine's environment as serve builds it: the person's own, then the profile's, then this start's
+            from strata_control import brand_names as brand
+            env = engine_env(brand.merge_config(dict(os.environ if environ is None else environ), cfg.get("env") or {}), cfg)
+            new = _takes_kv_type(cfg, row, "") is not False
+            if not new:
+                found = []                           # an older Hy4.1 reads its variable alone
+            text, wide = env.get(KV_ENV), re.match(r"[+-]?\d+", str(env.get(KV_ENV + "_F32") or "").strip())
+            if text is not None:                     # set, to nothing too: the program reads it
+                text = str(text)
+                word = _KV_ENV_WORDS.get(text)       # the program's own list, on every program: no other spelling, no word of --kv-type
+                legacy = (word or "fp16", f"{KV_ENV}={text}", word == "q8")
+                if word is None:
+                    unread = f"{KV_ENV}={text} is not q8_0, f16 or f32: the program runs f16"
+            elif wide and int(wide.group()):
+                legacy = ("f32", f"{KV_ENV}_F32={env[KV_ENV + '_F32']}", False)
+        pairs = [text for pair in found for text in pair]
+        last = (kv_word(found[-1][1]) or found[-1][1].strip().lower()) if found else "auto"
+        if last != "auto":                           # the last word on the line decides
+            out["engine"], out["effective"] = pairs, _KV_STORED.get(row, {}).get(last, last)
+        elif legacy:
+            out["engine"], out["effective"] = [*pairs, legacy[1]], legacy[0]
+            if legacy[2]:
+                out["layout"] = "legacy"
+            if unread:
+                out["note"] = unread
+        elif found or out["type"] == "auto":
+            out["engine"], out["effective"] = pairs, "auto"
+        if out["type"] != "auto" and out["effective"] != stored:
+            out["note"] = f"asked for {out['type']}, the engine's arguments name {out['effective']}"
+        elif out["type"] != "auto" and stored != out["type"]:
+            out["note"] = f"{out['type']} is stored as {stored} by this program"
+    out["bits"] = kv_bits(out["effective"])
+    return out
+
+
+def kv_mismatch(report: dict):
+    """A line for a start whose arguments name another format than the one asked for, or None: the start then stops."""
+    note = report.get("note") if isinstance(report, dict) else None
+    return note if note and note.startswith("asked for ") else None
 
 
 def scrub(env: dict) -> dict:
@@ -439,11 +797,28 @@ def scrub(env: dict) -> dict:
     return env
 
 
+def scrub_kv(env: dict) -> dict:
+    """The engine's environment without TUNDRA_KV_TYPE and STRATA_KV_TYPE, after the run config's "env" was merged in:
+    the format a profile names there was read as a source and went into the arguments.  The family's own variables
+    stay (STRATA_HY4_FLASH_KV, GLIMMER_KV)."""
+    shared = flags()
+    if shared is not None:
+        for name in ("KV_TYPE", "KV_TYPE_FLAG"):
+            for prefix in (shared.ENV_PREFIX, shared.LEGACY_ENV_PREFIX):
+                env.pop(prefix + name, None)
+    return env
+
+
 def engine_env(env: dict, cfg: dict) -> dict:
-    """The switches a family's engine takes from its environment (--no-prompt-cache on Hy4.1 and DeepSeek V4.1)."""
+    """The switches a family's engine takes from its environment (--no-prompt-cache on Hy4.1 and DeepSeek V4.1, the KV
+    format on Hy4.1).  A name with no value is taken out: the engine got the setting as a flag."""
     mark = cfg.get(MARK) if isinstance(cfg, dict) else None
     if isinstance(mark, dict):
-        env.update(mark.get("env") or {})
+        for name, value in (mark.get("env") or {}).items():
+            if value is None:
+                env.pop(name, None)
+            else:
+                env[name] = value
     return env
 
 

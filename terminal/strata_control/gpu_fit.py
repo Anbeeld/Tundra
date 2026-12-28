@@ -363,7 +363,8 @@ def ssd_streaming_plan(memory_gb: float, ram_gb: float | None, vram_gb: float | 
 # discrete unlock (0-slot / dense-streaming / RAM+SSD cold tiers, never refusing or OOMing).
 UNSLOTH_TOTAL_EXPERT_PAIRS = 48 * 512     # 24,576 (layer, expert) pairs in Qwen3.8-Flash-Next
 UNSLOTH_MAX_EXPERT_MIB = 5.05             # worst-case Q8_0 outlier expert blob (used by uniform max_blob sizing)
-UNSLOTH_KV_BYTES_PER_TOK = {"fp16": 2112, "int8": 1056, "k8v4": 816, "q4_0": 576}   # 13 attention layers (12 QSA + draft)
+UNSLOTH_KV_BYTES_PER_TOK = {"fp16": 2112, "int8": 1056, "k8v4": 816, "q4_0": 576,   # 13 attention layers (12 QSA + draft)
+                            "bf16": 2112, "fp8": 1056, "q8": 1056, "q4": 576}       # --kv-type's words: the same rows by bits (bf16 is 16 bits, never the 8-bit fallback)
 UNSLOTH_ADAPT_MIN_COV = 0.15              # #4870 lower coverage bound for fast adaptive tier
 UNSLOTH_ADAPT_MAX_COV = 0.65              # #4870 upper coverage bound for fast adaptive tier
 
@@ -450,7 +451,8 @@ def unsloth_kv_resident_default(vram_gb: float, ram_gb: float, ctx: int, kv: str
         return None
     if p >= 2 and c > 8192:
         # 10 QSA layers (Qwen4-35B-A3B): fp16=20480, int8/fp8=10560, k8v4=8160, q4_0=5760 B/tok
-        bpt = {"fp16": 20480, "int8": 10560, "fp8": 10560, "k8v4": 8160, "q4_0": 5760}.get(str(kv or "int8").lower(), 10560)
+        bpt = {"fp16": 20480, "int8": 10560, "fp8": 10560, "k8v4": 8160, "q4_0": 5760,
+               "bf16": 20480, "q8": 10560, "q4": 5760}.get(str(kv or "int8").lower(), 10560)      # --kv-type's words: bf16 is 16 bits, q8 is int8, q4 is q4_0
         sessions = 1 + p
         total_kv_gib = sessions * c * bpt / float(1 << 30)
         post_trunk_gib = max(1.0, vram - 5.0)

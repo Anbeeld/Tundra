@@ -84,6 +84,7 @@ using namespace strata::nemochonk;
 NcEngineOpts native_options(const AdapterPlan& plan, bool have_bank) {
     const auto& c = plan.config;
     NcEngineOpts o;
+    if (!nc_parse_kv(nc_kv_env(), o.kv_type)) throw std::invalid_argument("invalid Nano KV type");
     o.model_dir = c.model_path;
     o.gpu_ids = c.device_ids;
     o.cpu_threads = c.cpu_lane_threads;

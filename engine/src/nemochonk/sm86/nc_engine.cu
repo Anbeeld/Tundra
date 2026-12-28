@@ -298,6 +298,8 @@ struct GdpState {
 };
 
 struct DsaCache {
+    NcKvType type = NcKvType::BF16;
+    // Raw device storage. Only the native path dereferences these as BF16.
     __nv_bfloat16* k_cache = nullptr;
     __nv_bfloat16* v_cache = nullptr;
     __nv_bfloat16* idx_k_cache = nullptr;
@@ -1060,6 +1062,16 @@ struct NcEngine::Impl {
         return true;
     }
 
+    bool alloc_dsa_cache(GpuCtx& g, DsaCache& dc, const NcConfig& cfg, const NcEngineOpts& opts, std::string& err) {
+        dc.type = opts.kv_type;
+        const auto alloc = [&](int dim) {
+            const size_t bytes = size_t(opts.max_ctx) * nc_kv_row_bytes(dim, dc.type);
+            return g.dev_alloc<__nv_bfloat16>(bytes / sizeof(__nv_bfloat16), err);
+        };
+        return (dc.k_cache = alloc(cfg.head_dim)) && (dc.v_cache = alloc(cfg.head_dim)) &&
+               (dc.idx_k_cache = alloc(cfg.dsa_head_dim));
+    }
+
     bool load_dsa(GpuCtx& g, const std::string& prefix, const NcConfig& cfg, DsaWeights& d, std::string& err) {
         const int H = cfg.dim;
         const int q_dim = cfg.n_heads * cfg.head_dim;
@@ -1470,9 +1482,18 @@ struct NcEngine::Impl {
             nc_linear(g.cublas, x_in, d.idx_wk, g.d_idx_k, T, g.d_fp8_deq, g.stream);
         }
 
-        nc_kv_cache_append(p_k, p_v, c.k_cache, c.v_cache, pos_start, T, cfg.head_dim, g.stream, live);
-        nc_layernorm_bf16(p_ik, d.idx_k_norm_w, d.idx_k_norm_b, g.d_idx_kn, T, idx_k_dim, cfg.dsa_norm_eps, g.stream);
-        nc_idx_k_cache_append(g.d_idx_kn, c.idx_k_cache, pos_start, T, idx_k_dim, g.stream, live);
+        if (c.type == NcKvType::BF16) {
+            nc_kv_cache_append(p_k, p_v, c.k_cache, c.v_cache, pos_start, T, cfg.head_dim, g.stream, live);
+            // Eager execution knows the row address: normalize directly into
+            // it. Only graph replay needs the device-side live position.
+            auto* dst = live ? g.d_idx_kn : c.idx_k_cache + size_t(pos_start) * idx_k_dim;
+            nc_layernorm_bf16(p_ik, d.idx_k_norm_w, d.idx_k_norm_b, dst, T, idx_k_dim, cfg.dsa_norm_eps, g.stream);
+            if (live) nc_idx_k_cache_append(dst, c.idx_k_cache, pos_start, T, idx_k_dim, g.stream, live);
+        } else {
+            nc_kv::append(c.type, p_k, p_v, c.k_cache, c.v_cache, pos_start, T, cfg.head_dim, g.stream, live);
+            nc_layernorm_bf16(p_ik, d.idx_k_norm_w, d.idx_k_norm_b, g.d_idx_kn, T, idx_k_dim, cfg.dsa_norm_eps, g.stream);
+            nc_kv::append(c.type, g.d_idx_kn, nullptr, c.idx_k_cache, nullptr, pos_start, T, idx_k_dim, g.stream, live);
+        }
         if(kv_only)return;
 
         const int32_t* sparse_ptr = nullptr;
@@ -1484,11 +1505,19 @@ struct NcEngine::Impl {
             }
             nc_dsa_indexer_topk(g.d_idx_q, p_iw, c.idx_k_cache,
                                 g.d_idx_scores, g.d_idx_topk,
-                                pos_start, T, cfg.dsa_n_heads, cfg.dsa_head_dim, cfg.dsa_topk, g.stream, live, capacity, stable);
+                                pos_start, T, cfg.dsa_n_heads, cfg.dsa_head_dim, cfg.dsa_topk, g.stream, live, capacity, stable, c.type);
             sparse_ptr = g.d_idx_topk;
         }
 
-        if(rank>=0 || split_fast) {
+        if (c.type != NcKvType::BF16) {
+            const auto attend = [&](auto fn) {
+                fn(p_q, c.k_cache, c.v_cache, sparse_ptr, cfg.dsa_topk, g.d_dsa_o, g.d_attn_split_o,
+                   g.d_attn_split_ml, pos_start, T, cfg.n_heads, g.stream, live, rank >= 0 ? 32 : 8);
+            };
+            if (c.type == NcKvType::FP8) attend(sm86::mqa::packed<NcKvType::FP8>);
+            else if (c.type == NcKvType::Q8_0) attend(sm86::mqa::packed<NcKvType::Q8_0>);
+            else attend(sm86::mqa::packed<NcKvType::Q4_0>);
+        } else if(rank>=0 || split_fast) {
             sm86::nc_mqa_fast_sm86(p_q,c.k_cache,c.v_cache,sparse_ptr,cfg.dsa_topk,
                 g.d_dsa_o,g.d_attn_split_o,g.d_attn_split_ml,pos_start,T,cfg.n_heads,
                 cfg.head_dim,g.stream,live,rank>=0?32:8,nullptr,false);
@@ -2491,6 +2520,11 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         cfg_.n_heads/=4;cfg_.gdp_n_qk_heads/=4;cfg_.gdp_n_v_heads/=4;
         cfg_.hidden_dim/=4;cfg_.expert_hidden_dim/=4;
     }
+    if (opts.kv_type != NcKvType::BF16 && (cfg_.head_dim != 256 || cfg_.dsa_head_dim != 128 ||
+        cfg_.n_kv_heads != 1 || cfg_.n_heads % 4 != 0)) {
+        err = "Packed KV requires Nano DSA geometry (256/128, single KV head, groups of 4 queries)";
+        return false;
+    }
     if (impl_->stable) opts_.promote_thresh=0;
     impl_->eb.w1_packed = (size_t)cfg_.expert_hidden_dim * (size_t)(cfg_.expert_latent_dim / 2);
     impl_->eb.w1_scale  = (size_t)cfg_.expert_hidden_dim * (size_t)(cfg_.expert_latent_dim / 32);
@@ -2900,9 +2934,7 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
             } else {
                 if (!impl_->load_dsa(g, bp, cfg_, bw.dsa, err)) return false;
                 auto& dc = impl_->dsa_caches[(size_t)spec.dsa_idx];
-                if (!(dc.k_cache     = g.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.head_dim, err))) return false;
-                if (!(dc.v_cache     = g.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.head_dim, err))) return false;
-                if (!(dc.idx_k_cache = g.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.dsa_head_dim, err))) return false;
+                if (!impl_->alloc_dsa_cache(g, dc, cfg_, opts, err)) return false;
             }
 
             if (spec.ffn == FfnKind::DENSE) {
@@ -2962,9 +2994,7 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
             } else {
                 if (!impl_->load_dsa(g, mpref + ".attention", cfg_, bw.dsa, err)) return false;
                 auto& dc = impl_->dsa_caches[(size_t)spec.dsa_idx];
-                if (!(dc.k_cache     = g.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.head_dim, err))) return false;
-                if (!(dc.v_cache     = g.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.head_dim, err))) return false;
-                if (!(dc.idx_k_cache = g.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.dsa_head_dim, err))) return false;
+                if (!impl_->alloc_dsa_cache(g, dc, cfg_, opts, err)) return false;
             }
 
             if (spec.ffn == FfnKind::DENSE) {
@@ -3019,9 +3049,7 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
             if (!impl_->load_dsa(gl, "mtp_layers.0.attention", cfg_, m.dsa, err)) return false;
             if (!impl_->upload_bf16(gl, "mtp_layers.0.ffn_norm.weight", H, m.ffn_norm, err)) return false;
             if (!impl_->load_moe_dense_only(gl, "mtp_layers.0", cfg_, false, m.moe, err)) return false;
-            if (!(m.cache.k_cache     = gl.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.head_dim, err))) return false;
-            if (!(m.cache.v_cache     = gl.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.head_dim, err))) return false;
-            if (!(m.cache.idx_k_cache = gl.dev_alloc<__nv_bfloat16>((size_t)opts.max_ctx * cfg_.dsa_head_dim, err))) return false;
+            if (!impl_->alloc_dsa_cache(gl, m.cache, cfg_, opts, err)) return false;
             if (!(gl.d_mtp_concat     = gl.dev_alloc<__nv_bfloat16>((size_t)Tmax * 2 * H, err))) return false;
             if (!(gl.d_mtp_x          = gl.dev_alloc<__nv_bfloat16>((size_t)Tmax * H, err))) return false;
             if (!(gl.d_mtp_res        = gl.dev_alloc<__nv_bfloat16>((size_t)Tmax * H, err))) return false;
@@ -3179,6 +3207,19 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         bool has_draft=impl_->mtp.loaded && impl_->mtp.gpu_slot==gi;
         if(has_draft)gpu_moes.push_back(&impl_->mtp.moe);
 
+        // cudaMemGetInfo above already charges both trunk and draft allocations.
+        // Smaller rows flow straight into the existing per-layer slot budget.
+        const size_t layer_kv = nc_dsa_bytes(opts.max_ctx, cfg_.head_dim, cfg_.dsa_head_dim,
+                                             opts.kv_type, opts.kv_type);
+        int dsa = 0;
+        for (int b = placement_.block_start[gi]; b < placement_.block_end[gi]; ++b)
+            dsa += impl_->blocks[b].spec.mixer != MixerKind::GDP;
+        const size_t kv_bytes = dsa * layer_kv, draft_kv_bytes = has_draft ? layer_kv : 0;
+        // The two weight-loading free-memory deltas include DSA KV. Move
+        // those bytes to the cache counter, never charge the allocator twice.
+        const double kv_gib = (kv_bytes + draft_kv_bytes) / 1073741824.;
+        placement_.dense_gib[gi] -= kv_gib;
+        placement_.kv_state_gib[gi] += kv_gib;
         size_t reserve_b = (size_t)(opts.effective_reserve_gib() * 1024.0 * 1024.0 * 1024.0);
         size_t avail_b = (free_b > reserve_b) ? (free_b - reserve_b) : 0;
         if (opts.vram_experts_cap_gib >= 0.0) {
@@ -3217,6 +3258,11 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
             slots_per_layer,slots_per_layer+extra,has_draft?(separate?opts.draft_slots:slots_per_layer):0,reserve_b);
         if(rank>=0 && slots_per_layer!=512){err="TP4 requires 512 resident experts";return false;}
         placement_.vram_slots_per_moe[(size_t)gi] = slots_per_layer;
+        if (!opts.quiet)
+            std::fprintf(stderr, "[nc] GPU %d KV=%s kv_bytes=%zu draft_kv_bytes=%zu total=%.3f MiB slots/MoE=%d draft_slots=%d\n",
+                         g.dev_id, nc_kv_type_name(opts.kv_type), kv_bytes, draft_kv_bytes,
+                         (kv_bytes + draft_kv_bytes) / 1048576., slots_per_layer,
+                         has_draft ? (separate ? opts.draft_slots : slots_per_layer) : 0);
         for (auto* mp : gpu_moes) {
             if(extra && mp!=&impl_->mtp.moe){
                 mp->borrowed=reinterpret_cast<uint8_t*>(g.wy_blocks)+borrowed_layer++*extra*impl_->eb.total();
@@ -3257,16 +3303,13 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
             placement_.peer_expert_vram_gib += (double)((size_t)mp->peer_vram_slots * impl_->eb.total()) / (1024.0 * 1024.0 * 1024.0);
         }
         if(opts.split_profile){
-            int gdp=0,dsa=0;
-            for(int b=placement_.block_start[gi];b<placement_.block_end[gi];b++)
-                (impl_->blocks[b].spec.mixer==MixerKind::GDP ? gdp : dsa)++;
-            size_t kv=size_t(opts.max_ctx)*(2*cfg_.head_dim+cfg_.dsa_head_dim)*2;
+            const int gdp = placement_.block_end[gi] - placement_.block_start[gi] - dsa;
             size_t recurrent=size_t(gdp)*(6*cfg_.gdp_conv_dim()+4*cfg_.gdp_n_v_heads*cfg_.gdp_v_head_dim*cfg_.gdp_qk_head_dim);
             size_t history=opts.load_mtp ? recurrent*4 : 0;
             NC_CUDA_CHECK(cudaMemGetInfo(&free_b,&tot_b));
             std::fprintf(stderr,"[bytes] gpu=%d scratch=%zu wy=%zu slab=%zu blocks=%zu kv=%zu recurrent=%zu history=%zu head=%zu draft=%zu draft_kv=%zu allocated=%zu used=%zu free=%zu\n",
                 gi,g.scratch,g.wy_bytes,opts.stage_min?2*g.slab_size*impl_->eb.total():size_t(0),
-                g.block_bytes,dsa*kv,recurrent,history,g.head_bytes,g.draft_bytes,has_draft?kv:size_t(0),
+                g.block_bytes,kv_bytes,recurrent,history,g.head_bytes,g.draft_bytes,draft_kv_bytes,
                 g.allocated,tot_b-free_b,free_b);
         }
     }

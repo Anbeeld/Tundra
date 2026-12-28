@@ -7,11 +7,15 @@
 // The conversions are plain integer / float arithmetic (no cuda_fp8.h), so the same code runs on CUDA of every
 // architecture and on HIP.
 //
-// COMPILED ONLY WHERE THE BUILD ASKS FOR IT: STRATA_KV_FP8 is defined by cmake/strata_geometry.cmake for every geometry
-// except the default flash_next (the q4_lite builds), so the Flash-Next engine's kernels and their parameter lists are the
-// text they were: the macros below are empty / false there.  The format is a process-wide switch (the engine runs one KV
-// format): kv_fp8_enabled() is what `QsaAttnPools::fp8` takes at construction and what the INT8 append / gather launchers read.
+// The process owns one KV format. QsaAttnPools and the append/gather launchers
+// must agree in every translation unit, including the native non-modular build.
 #pragma once
+
+// strata_geometry.cmake selects FP8 for custom shapes; Flash-Next is the
+// built-in shape. The NVIDIA toolchain defines this for host and device code.
+#if defined(STRATA_RTX30_CUDA) && !defined(STRATA_KV_FP8)
+#define STRATA_KV_FP8 1
+#endif
 
 #include <cstdint>
 #include <cstring>
@@ -51,10 +55,20 @@ inline void kv_set_fp8(bool) {}
 inline constexpr float kKvFp8Max = 448.0f;
 
 /// E4M3 byte -> float (exact).  Codes 0x7F / 0xFF (NaN) are never written; they would decode to 480.
+template <bool ViaHalf = true>
 STRATA_KVF8_HD float kv_fp8_to_f32(uint8_t c) {
 #if defined(__CUDA_ARCH__) && !defined(__HIPCC__) && __CUDA_ARCH__ >= 890
     return __half2float(static_cast<__half>(__nv_cvt_fp8_to_halfraw(static_cast<__nv_fp8_storage_t>(c), __NV_E4M3)));
 #else
+#if defined(__CUDA_ARCH__) && !defined(__HIPCC__) && __CUDA_ARCH__ >= 800
+    // Align E4M3's fraction to binary16 and leave the extra exponent bit
+    // zero. The bias difference is 8, including for subnormals and signed
+    // zero. This avoids a per-lane subnormal branch on Ampere.
+    if constexpr (ViaHalf) {
+        const uint16_t h = (uint16_t) (((c & 0x80u) << 8) | ((c & 0x7fu) << 7));
+        return __half2float(__ushort_as_half(h)) * 256.0f;
+    }
+#endif
     const uint32_t mag = (uint32_t) (c & 0x7F);
     uint32_t bits;
     float f;

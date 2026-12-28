@@ -46,11 +46,21 @@ def engine_name(value):
     return "strata" if value in (CLI_PROG, "strata") else value
 
 
+#: Names whose empty value is not set (terminal/modular_flags.py): an empty one does not replace the older spelling.
+_EMPTY_IS_UNSET = ("KV_TYPE",)
+
+
 def internal_env(values):
     """Collapse aliases before applying defaults, policy and overrides."""
     result = {k: v for k, v in values.items() if not k.startswith(ENV_PREFIX)}
     result.update(
-        {LEGACY_ENV_PREFIX + k[len(ENV_PREFIX) :]: v for k, v in values.items() if k.startswith(ENV_PREFIX)}
+        {
+            LEGACY_ENV_PREFIX + k[len(ENV_PREFIX) :]: v
+            for k, v in values.items()
+            if k.startswith(ENV_PREFIX)
+            and not (k[len(ENV_PREFIX) :] in _EMPTY_IS_UNSET and not str(v).strip()
+                     and str(result.get(LEGACY_ENV_PREFIX + k[len(ENV_PREFIX) :]) or "").strip())
+        }
     )
     return result
 

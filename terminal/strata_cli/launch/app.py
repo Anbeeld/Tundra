@@ -411,6 +411,11 @@ class Ctx:
             d = derive_config(apply_choices(cfg, s), s, bool_flags=tune_knobs.BOOL_FLAGS, gpus=cards_for_launch(s, self.catalog, base=cfg), expert_skip_ok=S.expert_skip_applies(s, self.catalog.computer()))
             if s.parallel:
                 d["parallel"] = s.parallel
+            try:                                             # --kv-type of this launch and the modular flags: written in as the server does at its start
+                from serve import modular_env
+                d = modular_env.apply(d)
+            except ValueError:
+                pass                                         # a setting the engine cannot take: the server says why at its start
             with contextlib.redirect_stdout(io.StringIO()):
                 argv = engine_args(d)
             argv = ["***" if (i and argv[i - 1] in ("--api-key",)) else a for i, a in enumerate(argv)]

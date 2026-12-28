@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 #include "../modular/adapters/inkling_dsv41/layer_hooks.hpp"
+#include "ds4_kv.hpp"
 
 namespace strata::ds4 {
 
@@ -35,6 +36,7 @@ struct Options {
     std::string dspark_gguf;          // optional Direct-GGUF DSpark-3 file (arch=dflash)
     std::string mmproj;               // optional Direct-GGUF Vision tower file (deepseek41v)
     int64_t max_context = 262144;
+    cache::KvLayout kv;
     std::vector<int> gpus;            // empty: every visible GPU
     std::string gpu_mode = "split";   // "split" (layer-split) or "peer" (GPU 0 dense/KV + GPU 1+ parallel expert tier)
     int64_t reserve_mib = 600;        // VRAM left free on each GPU

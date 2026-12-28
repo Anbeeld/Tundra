@@ -398,6 +398,8 @@ inline cudaDataType_t qtype_to_cuda_dtype(int qt) {
 inline GlimmerKvFormat kv_mode_to_planner_fmt(KvMode m) noexcept {
     switch (m) {
         case KvMode::Fp16:  return GlimmerKvFormat::Fp16;
+        case KvMode::Bf16:  return GlimmerKvFormat::Bf16;
+        case KvMode::Fp8:   return GlimmerKvFormat::Fp8;
         case KvMode::Q8_0:  return GlimmerKvFormat::Q8_0;
         case KvMode::Q5_0:  return GlimmerKvFormat::Q5_0;
         case KvMode::Q4_0:  return GlimmerKvFormat::Q4_0;
@@ -410,6 +412,8 @@ inline GlimmerKvFormat kv_mode_to_planner_fmt(KvMode m) noexcept {
 inline KvMode planner_fmt_to_kv_mode(GlimmerKvFormat f) noexcept {
     switch (f) {
         case GlimmerKvFormat::Fp16:  return KvMode::Fp16;
+        case GlimmerKvFormat::Bf16:  return KvMode::Bf16;
+        case GlimmerKvFormat::Fp8:   return KvMode::Fp8;
         case GlimmerKvFormat::Q8_0:  return KvMode::Q8_0;
         case GlimmerKvFormat::Q5_0:  return KvMode::Q5_0;
         case GlimmerKvFormat::Q4_0:  return KvMode::Q4_0;
@@ -422,6 +426,8 @@ inline KvMode planner_fmt_to_kv_mode(GlimmerKvFormat f) noexcept {
 inline kernels::KvCacheFmt kv_mode_to_kernel_fmt(KvMode m) noexcept {
     switch (m) {
         case KvMode::Fp16:  return kernels::KvCacheFmt::Fp16;
+        case KvMode::Bf16:  return kernels::KvCacheFmt::Bf16;
+        case KvMode::Fp8:   return kernels::KvCacheFmt::Fp8;
         case KvMode::Q8_0:  return kernels::KvCacheFmt::Q8_0;
         case KvMode::Q5_0:  return kernels::KvCacheFmt::Q5_0;
         case KvMode::Q4_0:  return kernels::KvCacheFmt::Q4_0;
@@ -434,6 +440,8 @@ inline kernels::KvCacheFmt kv_mode_to_kernel_fmt(KvMode m) noexcept {
 inline const char* kv_mode_name(KvMode m) noexcept {
     switch (m) {
         case KvMode::Fp16:  return "fp16";
+        case KvMode::Bf16:  return "bf16";
+        case KvMode::Fp8:   return "fp8";
         case KvMode::Q8_0:  return "q8_0";
         case KvMode::Q5_0:  return "q5_0";
         case KvMode::Q4_0:  return "q4_0";
@@ -445,11 +453,13 @@ inline const char* kv_mode_name(KvMode m) noexcept {
 
 inline size_t kv_row_bytes_for_mode(KvMode m, int n_kv, int head_dim) noexcept {
     switch (m) {
+        case KvMode::Fp8:
         case KvMode::Q8_0:  return static_cast<size_t>(kernels::kv8_stride(n_kv, head_dim));
         case KvMode::Q5_0:  return static_cast<size_t>(kernels::kvq_stride(n_kv, head_dim, true));
         case KvMode::Q4_0:  return static_cast<size_t>(kernels::kvq_stride(n_kv, head_dim, false));
         case KvMode::Q4_1:  return static_cast<size_t>(kernels::kv_q4_1_stride(n_kv, head_dim));
         case KvMode::NvFp4: return static_cast<size_t>(kernels::kv_nvfp4_stride(n_kv, head_dim));
+        case KvMode::Bf16:
         case KvMode::Fp16:
         default:            return static_cast<size_t>(n_kv) * static_cast<size_t>(head_dim) * sizeof(__half);
     }
@@ -1856,6 +1866,12 @@ struct GlimmerEngine::Impl {
         preq.requested_ctx = max_ctx;
         preq.requested_parallel = parallel_slots;
         preq.kv_override = kv_mode_to_planner_fmt(opts.kv_mode);
+        preq.swa_kv_override = kv_mode_to_planner_fmt(opts.swa_kv_mode);
+        if (opts.prefill_chunk > 0) {
+            preq.prefill_chunk_override = std::clamp(opts.prefill_chunk, 64, 4096);
+        } else if (flags.prefill_chunk > 0) {
+            preq.prefill_chunk_override = std::clamp(flags.prefill_chunk, 64, 8192);
+        }
         preq.draft_policy = opts.draft_gguf.empty() ? GlimmerDraftPolicy::Off : GlimmerDraftPolicy::On;
         preq.has_vision = !mmproj_path.empty();
         preq.vision_policy = (opts.vision_mode == VisionDeviceMode::Cpu) ? GlimmerVisionPolicy::Cpu
@@ -2184,13 +2200,18 @@ struct GlimmerEngine::Impl {
                          static_cast<double>(host_ffn_bytes) / (1024.0 * 1024.0), n_workers);
         }
 
-        // 7. Compute compact modulo SWA & draft KV ring capacities (NO power-of-2 4096 rounding!).
-        const int max_write_t = std::max(kMaxChunk, kMaxDraft);
+        // 7. Compute compact modulo SWA & draft KV ring capacities using the single
+        // planner/runtime helper so CLI (--prefill-chunk) and env (GLIMMER_PREFILL_CHUNK)
+        // overrides produce identical SWA ring sizing in both places.
+        const bool has_prefill_chunk_override = (preq.prefill_chunk_override > 0);
         target_sw_win = (cfg.sliding_window > 0) ? std::min(max_ctx, cfg.sliding_window) : 0;
-        const bool ample_swa_headroom = (opts.prefill_chunk == 0 && !has_cpu_ffn && kMaxChunk >= 512 && target_sw_win >= 256);
-        const int swa_slack = (ample_swa_headroom && parallel_slots == 1) ? std::max(max_write_t, 2048) : max_write_t;
-        compute_compact_ring_caps(max_ctx, target_sw_win, swa_slack,
-                                  target_swa_alloc_cap, target_swa_ring_cap);
+        const GlimmerSwaRingSpec solo_swa_spec = compute_glimmer_swa_ring_spec(
+            max_ctx, target_sw_win, kMaxChunk, kMaxDraft, parallel_slots,
+            has_prefill_chunk_override, has_cpu_ffn, /*paged_batch=*/false);
+        target_swa_alloc_cap = solo_swa_spec.alloc_cap;
+        target_swa_ring_cap = solo_swa_spec.ring_cap;
+        const bool ample_swa_headroom =
+            (!has_prefill_chunk_override && !has_cpu_ffn && kMaxChunk >= 512 && target_sw_win >= 256);
         if (model.df_cfg.enabled) {
             draft_sw_win = (model.df_cfg.sliding_window > 0)
                                ? std::min(max_ctx, model.df_cfg.sliding_window)
@@ -2198,7 +2219,7 @@ struct GlimmerEngine::Impl {
             // Draft KV ring needs >= sliding_window + 32 (2080) for fixed-T=16 CondLoop tap ingest;
             // give up to 2048 rollback slack on ample-VRAM solo setups (#11186).
             const int df_slack = (ample_swa_headroom && parallel_slots == 1 && draft_sw_win >= 256)
-                                     ? std::max(2 * kMaxDraft, std::min(2048, swa_slack))
+                                     ? std::max(2 * kMaxDraft, std::min(2048, solo_swa_spec.slack_tokens))
                                      : (2 * kMaxDraft);
             compute_compact_ring_caps(max_ctx, draft_sw_win, df_slack,
                                       draft_kv_alloc_cap, draft_kv_ring_cap);
@@ -2216,13 +2237,11 @@ struct GlimmerEngine::Impl {
         paged_batch_active = (parallel_slots > 1 && model.num_gpus == 1);
         batch_slots_state.resize(static_cast<size_t>(parallel_slots));
         if (paged_batch_active) {
-            batch_prefill_chunk = std::min(kMaxChunk, (parallel_slots >= 16) ? 64 : 256);
-            const int batch_swa_slack = (ample_swa_headroom && parallel_slots <= 4)
-                                            ? std::max(batch_prefill_chunk, 2048)
-                                            : batch_prefill_chunk;
-            batch_swa_cap = (target_sw_win > 0 && target_sw_win + batch_swa_slack < max_ctx)
-                                ? (target_sw_win + batch_swa_slack)
-                                : max_ctx;
+            const GlimmerSwaRingSpec batch_swa_spec = compute_glimmer_swa_ring_spec(
+                max_ctx, target_sw_win, kMaxChunk, kMaxDraft, parallel_slots,
+                has_prefill_chunk_override, has_cpu_ffn, /*paged_batch=*/true);
+            batch_prefill_chunk = batch_swa_spec.batch_prefill_chunk;
+            batch_swa_cap = batch_swa_spec.alloc_cap;
             max_pages_per_slot = (max_ctx + 63) / 64;
         }
 
@@ -2871,17 +2890,59 @@ struct GlimmerEngine::Impl {
         rt_info.suffix_enabled = use_suffix;
         rt_info.fp8_prefill_active = use_fp8_prefill;
         rt_info.paged_batch_active = paged_batch_active;
+        const int n_swa_layers = std::max(0, cfg.n_layers - n_global_layers);
+        const size_t global_kv_bytes_single = kv_row_bytes_for_mode(global_kv_mode, cfg.n_kv, cfg.head_dim) * 2u;
+        const size_t swa_kv_bytes_single = kv_row_bytes_for_mode(swa_kv_mode, cfg.n_kv, cfg.head_dim) * 2u;
+        size_t computed_kv_vram_bytes = 0u;
+        size_t computed_kv_logical_bytes = 0u;
+        const size_t computed_kv_host_bytes =
+            ws[0].host_kv_bytes + (model.num_gpus > 1 ? ws[1].host_kv_bytes : 0u);
+        if (paged_batch_active) {
+            const size_t global_vram = static_cast<size_t>(total_phys_pages) * 64u *
+                                       static_cast<size_t>(kv_resident_layers) * global_kv_bytes_single;
+            const size_t swa_vram = static_cast<size_t>(n_swa_layers) * static_cast<size_t>(parallel_slots) *
+                                    static_cast<size_t>(batch_swa_cap) * swa_kv_bytes_single;
+            computed_kv_vram_bytes = global_vram + swa_vram;
+            computed_kv_logical_bytes = computed_kv_vram_bytes + computed_kv_host_bytes;
+        } else {
+            for (int l = 0; l < cfg.n_layers; ++l) {
+                const int dev = model.layers[l].device;
+                const auto& lw = ws[dev];
+                if (cfg.sw_pattern[l] == 0) {
+                    const size_t full_layer = static_cast<size_t>(max_ctx) * global_kv_bytes_single;
+                    computed_kv_logical_bytes += full_layer;
+                    if (lw.vmm_k[l].base && lw.vmm_v[l].base) {
+                        computed_kv_vram_bytes += lw.vmm_k[l].mapped_bytes + lw.vmm_v[l].mapped_bytes;
+                    } else {
+                        const int g_idx = global_layer_idx[static_cast<size_t>(l)];
+                        const bool is_resident = (g_idx >= 0 && g_idx < kv_resident_layers);
+                        if (is_resident) {
+                            computed_kv_vram_bytes += full_layer;
+                        }
+                    }
+                } else {
+                    const size_t swa_layer = static_cast<size_t>(target_swa_alloc_cap) * swa_kv_bytes_single;
+                    computed_kv_vram_bytes += swa_layer;
+                    computed_kv_logical_bytes += swa_layer;
+                }
+            }
+        }
+        rt_info.kv_vram_bytes = computed_kv_vram_bytes;
+        rt_info.kv_logical_bytes = computed_kv_logical_bytes;
+        rt_info.kv_host_bytes = computed_kv_host_bytes;
         rt_info.host_ffn_bytes = host_ffn_bytes;
         for (int d = 0; d < model.num_gpus; ++d) {
             rt_info.vram_bytes[d] = model.vram_bytes[d] + ws[d].alloc_bytes;
         }
         std::fprintf(stderr,
-                     "[glimmer] ready: arch=%s kv_global=%s(res=%d/%d,host_mib=%.1f) kv_swa=%s ctx=%d parallel=%d chunk=%d swa_ring=%d "
+                     "[glimmer] ready: arch=%s kv_global=%s(res=%d/%d,host_mib=%.1f) kv_swa=%s kv_vram_mib=%.1f(logical_mib=%.1f) ctx=%d parallel=%d chunk=%d swa_ring=%d "
                      "draft=%d(host_sel=%d,ring=%d) suffix=%d fp8_pf=%d nvfp4_pf=%d tile_mib=%zu bp_head=%d gpu_emb=%d cpu_ffn=%d/%d paged_pages=%lld\n",
                      rt_info.arch_class.c_str(), rt_info.global_kv_name.c_str(),
                      kv_resident_layers, n_global_layers,
-                     static_cast<double>(ws[0].host_kv_bytes + (model.num_gpus > 1 ? ws[1].host_kv_bytes : 0u)) / (1024.0 * 1024.0),
+                     static_cast<double>(rt_info.kv_host_bytes) / (1024.0 * 1024.0),
                      rt_info.swa_kv_name.c_str(),
+                     static_cast<double>(rt_info.kv_vram_bytes) / (1024.0 * 1024.0),
+                     static_cast<double>(rt_info.kv_logical_bytes) / (1024.0 * 1024.0),
                      rt_info.max_context, rt_info.batch_slots, kMaxChunk, rt_info.swa_ring_cap,
                      rt_info.dflash_loaded ? 1 : 0, rt_info.host_selector_active ? 1 : 0,
                      rt_info.draft_ring_cap, rt_info.suffix_enabled ? 1 : 0,
@@ -5143,6 +5204,18 @@ struct GlimmerEngine::Impl {
                     reinterpret_cast<uint8_t*>(w.cache_k8[l]), reinterpret_cast<uint8_t*>(w.cache_v8[l]),
                     w.d_pos, cfg.n_head, cfg.n_kv, cfg.head_dim, cfg.rms_eps, cfg.rope_base, use_rope, kv_cap);
                 break;
+            case KvMode::Bf16:
+                kernels::k_qk_norm_rope_kv_bf16<<<g, blk, 0, w.stream>>>(
+                    nullptr, w.k, w.v, lw.q_norm.d_ptr, lw.k_norm.d_ptr,
+                    reinterpret_cast<__nv_bfloat16*>(w.cache_k8[l]), reinterpret_cast<__nv_bfloat16*>(w.cache_v8[l]),
+                    w.d_pos, cfg.n_head, cfg.n_kv, cfg.head_dim, cfg.rms_eps, cfg.rope_base, use_rope, kv_cap);
+                break;
+            case KvMode::Fp8:
+                kernels::k_qk_norm_rope_kv_fp8<<<g, blk, 0, w.stream>>>(
+                    nullptr, w.k, w.v, lw.q_norm.d_ptr, lw.k_norm.d_ptr,
+                    reinterpret_cast<uint8_t*>(w.cache_k8[l]), reinterpret_cast<uint8_t*>(w.cache_v8[l]),
+                    w.d_pos, cfg.n_head, cfg.n_kv, cfg.head_dim, cfg.rms_eps, cfg.rope_base, use_rope, kv_cap);
+                break;
             case KvMode::Fp16:
             default:
                 kernels::k_qk_norm_rope_kv<<<g, blk, 0, w.stream>>>(
@@ -5196,6 +5269,18 @@ struct GlimmerEngine::Impl {
                     break;
                 case KvMode::NvFp4:
                     kernels::k_qk_norm_rope_kv_nvfp4<<<g, blk, 0, w.stream>>>(
+                        w.q, w.k, w.v, lw.q_norm.d_ptr, lw.k_norm.d_ptr,
+                        reinterpret_cast<uint8_t*>(w.cache_k8[l]), reinterpret_cast<uint8_t*>(w.cache_v8[l]),
+                        w.d_pos, cfg.n_head, cfg.n_kv, cfg.head_dim, cfg.rms_eps, cfg.rope_base, use_rope, kv_cap);
+                    break;
+                case KvMode::Bf16:
+                    kernels::k_qk_norm_rope_kv_bf16<<<g, blk, 0, w.stream>>>(
+                        w.q, w.k, w.v, lw.q_norm.d_ptr, lw.k_norm.d_ptr,
+                        reinterpret_cast<__nv_bfloat16*>(w.cache_k8[l]), reinterpret_cast<__nv_bfloat16*>(w.cache_v8[l]),
+                        w.d_pos, cfg.n_head, cfg.n_kv, cfg.head_dim, cfg.rms_eps, cfg.rope_base, use_rope, kv_cap);
+                    break;
+                case KvMode::Fp8:
+                    kernels::k_qk_norm_rope_kv_fp8<<<g, blk, 0, w.stream>>>(
                         w.q, w.k, w.v, lw.q_norm.d_ptr, lw.k_norm.d_ptr,
                         reinterpret_cast<uint8_t*>(w.cache_k8[l]), reinterpret_cast<uint8_t*>(w.cache_v8[l]),
                         w.d_pos, cfg.n_head, cfg.n_kv, cfg.head_dim, cfg.rms_eps, cfg.rope_base, use_rope, kv_cap);
@@ -5520,6 +5605,16 @@ struct GlimmerEngine::Impl {
                     kernels::k_gqa_attention_nvfp4_w<<<dim3(static_cast<unsigned>(cfg.n_head), static_cast<unsigned>(T)), 256, 0, w.stream>>>(
                         w.q, ck, cv, w.attn_out, w.d_pos, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, kv_cap, true, attn_scale);
                 }
+                break;
+            }
+            case KvMode::Bf16: {
+                kernels::k_gqa_attention_fmt_w<kernels::KvCacheFmt::Bf16><<<dim3(static_cast<unsigned>(cfg.n_head), static_cast<unsigned>(T)), 256, 0, w.stream>>>(
+                    w.q, w.cache_k8[l], w.cache_v8[l], w.attn_out, w.d_pos, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, kv_cap, true, attn_scale);
+                break;
+            }
+            case KvMode::Fp8: {
+                kernels::k_gqa_attention_fmt_w<kernels::KvCacheFmt::Fp8><<<dim3(static_cast<unsigned>(cfg.n_head), static_cast<unsigned>(T)), 256, 0, w.stream>>>(
+                    w.q, w.cache_k8[l], w.cache_v8[l], w.attn_out, w.d_pos, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, kv_cap, true, attn_scale);
                 break;
             }
             case KvMode::Fp16:
@@ -6254,7 +6349,9 @@ struct GlimmerEngine::Impl {
             }
             const size_t now = w.vmm_k[l].mapped_bytes + w.vmm_v[l].mapped_bytes;
             if (now > prev) {
-                w.alloc_bytes += (now - prev);
+                const size_t delta = now - prev;
+                w.alloc_bytes += delta;
+                rt_info.kv_vram_bytes += delta;
                 rt_info.vram_bytes[d] = model.vram_bytes[d] + w.alloc_bytes;
                 grew_dev[d] = true;
             }

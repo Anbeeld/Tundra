@@ -981,17 +981,28 @@ _GLIMMER_SM86_SWITCHES = frozenset({"--no-draft", "--gpu-embed", "--no-prompt-ca
 _GLIMMER_SM86_VALUE_FLAGS = frozenset({
     "--model-dir", "--gguf", "--draft-gguf", "--capacity", "--max-context",
     "--vision-device", "--cvec", "--cvec-scale", "--cvec-layers",
-    "--kv-type", "--vram-budget", "--gpus",
+    "--kv-type", "--kv", "--vram-budget", "--gpus",
 })
+#: The KV formats a profile's own arguments may name on the frontend and runner of before. A build whose two programs take
+#: more lists them itself (serve/modular_env.py kv_sm86_words), and a format --kv-type settles comes through that module.
+_GLIMMER_SM86_KV = ("q4", "int8", "auto")
 _GLIMMER_VRAM_BUDGET_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?[GM]")
 _GLIMMER_CVEC_LAYERS_RE = re.compile(r"[0-9]{1,2}:[0-9]{1,2}")
 
 
-def _validate_glimmer_sm86_args(words: list[str]) -> None:
-    """Validate and normalize the argv forwarded to glimmer_serve.py / tundra-glimmer-sm86."""
+def _validate_glimmer_sm86_args(words: list[str], kv: str | None = None, kv_words=_GLIMMER_SM86_KV) -> None:
+    """Validate and normalize the argv forwarded to glimmer_serve.py / tundra-glimmer-sm86.
+    `kv` is the format --kv-type settled for this start, checked against the frontend already. `kv_words` are the
+    formats this build's frontend and runner take. A format is read in any case and forwarded in lower case, and
+    --kv is forwarded as --kv-type, the spelling every frontend has."""
     seen = set()
     i = 0
     while i < len(words):
+        name, eq, inline = words[i].partition("=")
+        if eq and name in ("--kv", "--kv-type"):
+            words[i:i + 1] = [name, inline]                  # `--kv-type=FORMAT`, as the command line takes it: two words for the frontend
+        if words[i] == "--kv":
+            words[i] = "--kv-type"
         flag = words[i]
         key = "--capacity" if flag == "--max-context" else flag
         if key in seen:
@@ -1007,8 +1018,10 @@ def _validate_glimmer_sm86_args(words: list[str]) -> None:
             raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
         if flag in ("--gguf", "--draft-gguf") and Path(val).suffix != ".gguf":
             raise ProfileError(f"{flag} needs a .gguf file", 2)
-        if flag == "--kv-type" and val not in ("q4", "int8", "auto"):
-            raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
+        if flag == "--kv-type":
+            if val.lower() not in kv_words and val != kv:
+                raise ProfileError("Glimmer SM86 --kv-type takes " + ", ".join(kv_words) + " in this build", 2)
+            words[i + 1] = val if val == kv else val.lower()
         if flag == "--gpus" and val not in ("1", "2", "4"):
             raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
         if flag == "--vision-device" and val not in ("auto", "gpu", "cpu"):
@@ -1095,11 +1108,15 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
         engine_argv = engine_args(effective_cfg)
     for line in modular_env.lines(effective_cfg):
         print(line, file=notes)
+    kv = modular_env.kv_report(effective_cfg, engine_argv)       # --kv-type, the run config's "kv_type" or TUNDRA_KV_TYPE; auto when none names a format
+    if modular_env.kv_mismatch(kv):                              # the format that was asked for is not the one the engine's arguments name: nothing starts
+        raise ProfileError(f"{modular_env.KV_FLAG}: {modular_env.kv_mismatch(kv)}", 2)
     plan = {"profile": saved["id"] if saved else None, "profile_revision": revision,
             "source_config": str(path), "model_name": cfg.get("model_name"),
             "effective": values, "origin": origins, "server_argv": server_args,
             "ready_file": ready_path,
             "engine_exe": cfg["exe"], "engine_argv": _redact_argv(engine_argv),
+            "kv_type": kv["type"], "kv": {key: value for key, value in kv.items() if key != "type"},
             "notes": [line for line in (moved_notes.getvalue() + notes.getvalue()).splitlines() if line]}
     # The SM86 Glimmer runner speaks ATEM. Only its dedicated frontend can drive it.
     if _glimmer_exe_name(cfg["exe"]) == "tundra-glimmer-sm86" and getattr(cli, "engine", "strata") == "strata":
@@ -1114,7 +1131,8 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
         if not frontend.exists():
             frontend = frontend.parent / "engine/src/glimmer/sm86/glimmer_serve.py"
         words = list(engine_argv)
-        _validate_glimmer_sm86_args(words)
+        _validate_glimmer_sm86_args(words, kv["engine"][1] if kv["type"] != "auto" and kv["engine"][:1] == ["--kv-type"] else None,
+                                    modular_env.kv_sm86_words(effective_cfg))
         server_args = [str(frontend), "serve", "--runner", cfg["exe"], *words,
                        "--host", host, "--port", str(values["port"])]
         plan["server_argv"] = server_args

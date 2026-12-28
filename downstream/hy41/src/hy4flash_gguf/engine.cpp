@@ -214,7 +214,7 @@ int dfly_check(int argc, char** argv, const char* draft_path, const char* path, 
                      tokens.size(), w + 1, reserve);
         return 2;
     }
-    if (kv_format(cache) == kKvF32) { std::fprintf(stderr, "hy4_flash: --dfly-check needs F16 or Q8_0 KV\n"); return 2; }
+    if (kv_format(cache) == kKvF32) { std::fprintf(stderr, "hy4_flash: --dfly-check needs non-FP32 KV\n"); return 2; }
     std::string err;
     // Every sparse block's selection is kept; the context picks the drafter's five BY BLOCK ID.
     const int n_blk = (int) g.layers.size() - g.n_mtp_blocks;
@@ -643,11 +643,14 @@ int run_impl(int argc, char** argv, SessionPort* port) {
     for (const auto& [key, value] : port ? port->settings : cli->settings) {
         // Preserve native tuning overrides, but not settings explicitly
         // selected by a unified request or a read-only profile.
-        const bool selected = port || key == "STRATA_TP" || key == "STRATA_HY4_FLASH_EP" ||
+        const bool selected = port || key == "STRATA_TP" || key == "STRATA_KV_TYPE" || key == "STRATA_HY4_FLASH_EP" ||
             key == "STRATA_HY4_FLASH_NO_REUSE" || key.ends_with("_PROFILE") ||
             (key == "STRATA_HY4_FLASH_SUFFIX" && value == "0");
         const auto* override_value = selected ? nullptr : launch_env(key.c_str() + 7);
         settings.set(key, override_value ? override_value : value);
+        // The low-level cache also accepts the branded variable. Scope
+        // both names to the resolved request, including explicit "auto".
+        if (key == "STRATA_KV_TYPE") settings.set("TUNDRA_KV_TYPE", value);
     }
     strata::tp::configure(argc, argv);
     // Values 0, 1 and 2 already select EP projection modes.
@@ -967,16 +970,6 @@ int run_impl(int argc, char** argv, SessionPort* port) {
         std::fprintf(stderr, "\nhy4_flash: %s\n", err.c_str());
         return 2;
     }
-    const double kv_vram_mib = (double) kv_cache_vram_bytes(cache) / (1024.0 * 1024.0);
-    const double kv_host_mib = (double) kv_cache_host_bytes(cache) / (1024.0 * 1024.0);
-    std::printf("  kv cache       %d positions x %d blocks x %d latent = %.1f MiB VRAM", reserve, n_blocks,
-                g.kv_lora_rank + g.rope_dim, kv_vram_mib);
-    if (kv_host_mib > 0.0) std::printf(" + %.1f MiB pinned DDR4 (DSA tiered)", kv_host_mib);
-    if (cache.swa_ring_cap > 0) std::printf(" [SWA ring=%d]", cache.swa_ring_cap);
-    std::printf("%s\n",
-                kv_format(cache) == kKvQ8 ? " (Q8_0 latent, F16 rope)" : kv_format(cache) == kKvF16 ? " (F16)" : " (F32)");
-
-
     // Optionally log selected expert IDs per step and block.
     struct RouteDump { std::FILE* f; int step; };
     static RouteDump rd{nullptr, 0};
@@ -1128,6 +1121,20 @@ int run_impl(int argc, char** argv, SessionPort* port) {
         }
         const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
         std::fprintf(stderr, "HY4_FLASH_EXPERT_HOST init_ms=%.1f\n", elapsed.count() * 1000);
+        // TP can replace the initial allocation with a partially tiered
+        // one during expert placement. Report actual, not planned, bytes.
+        const int fmt = kv_format(cache);
+        const auto row = kv_cache_lat_row_bytes(cache.kv_lora, fmt) + kv_cache_pe_row_bytes(cache.n_rot, fmt);
+        const char* name = kv_format_name(fmt);
+        const double pinned = double(kv_cache_host_bytes(cache)) / 1048576.;
+        std::printf("  kv cache       %d positions x %d blocks x %d latent = %.1f MiB VRAM", reserve, n_blocks,
+                    g.kv_lora_rank + g.rope_dim, double(kv_cache_vram_bytes(cache)) / 1048576.);
+        if (pinned > 0) std::printf(" + %.1f MiB pinned DDR4 (DSA tiered)", pinned);
+        if (cache.swa_ring_cap > 0) std::printf(" [SWA ring=%d]", cache.swa_ring_cap);
+        std::printf(" (%s)\n", fmt == kKvQ8 ? "Q8_0 latent, F16 rope" :
+                    fmt == kKvF16 ? "F16" : fmt == kKvF32 ? "F32" : name);
+        std::printf("  kv format      DSA=%s SWA=%s %zu B/token/layer %zu B/token across %d layers%s\n",
+                    name, name, row, row * n_blocks, n_blocks, pinned > 0 ? "" : " (0 MiB pinned)");
     }
     if (trace) {
         if (!forward_router_trace(path, g, pack, tokens, trace, decode_start, err, fo)) {
@@ -1349,7 +1356,7 @@ int run_impl(int argc, char** argv, SessionPort* port) {
                 std::fprintf(stderr, "hy4_flash: --verify-require-exact needs the expert tier COMPLETE\n");
                 return 2;
             }
-            if (kv_format(cache) == kKvF32) { std::fprintf(stderr, "hy4_flash: --verify-require-exact needs F16 or Q8_0 KV\n"); return 2; }
+            if (kv_format(cache) == kKvF32) { std::fprintf(stderr, "hy4_flash: --verify-require-exact needs non-FP32 KV\n"); return 2; }
             std::vector<int> offs{0, 1, 2, 3};
             if (const char* v = flag_value(argc, argv, "--verify-offsets")) {
                 offs.clear();
@@ -2040,7 +2047,8 @@ int run_impl(int argc, char** argv, SessionPort* port) {
             return 2;
         }
         if (kv_format(cache) == kKvF32) {
-            std::fprintf(stderr, "hy4_flash: --draft dfly requires F16 or Q8_0 KV\n");
+            // The launcher probes this marker in the direct binary.
+            std::fprintf(stderr, "hy4_flash: --draft dfly requires F16 or Q8_0 KV (also BF16, FP8, Q8 or Q4); FP32 is unsupported\n");
             return 2;
         }
         draft_model = dm;

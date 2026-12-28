@@ -45,6 +45,22 @@ def _choice(label: str, options: tuple[str, ...]):
     return convert
 
 
+def _kv_word(value: str) -> str:
+    """--kv: a model family's own memory format word, or a word of --kv-type (q8, q4, ...)."""
+    v = str(value).strip().lower()
+    if v in S.KV_MODES or S.kv_type_word(v) is not None:
+        return v
+    return _choice("a memory format", (*S.KV_MODES, *(w for w in S.kv_type_words() if w not in S.KV_MODES)))(value)
+
+
+def _kv_type(value: str) -> str:
+    """--kv-type: one of the six formats every model family names the same way, in any spelling."""
+    word = S.kv_type_word(value)
+    if word is None:
+        raise argparse.ArgumentTypeError(f"'{value}' is not a KV format. Choose one of: auto, fp16, bf16, fp8, q8, q4.")
+    return word
+
+
 def _effort(value: str) -> str:
     from strata_control import qwen4_family
     low = str(value or "").strip().lower()
@@ -157,7 +173,10 @@ def add_parsers(sp: argparse._SubParsersAction) -> list[argparse.ArgumentParser]
                    help="with --data-dir: move the models you already have into the new folder. Without it nothing is moved: your models stay "
                         "where they are and stay usable, and the new folder gets the new downloads")
     g.add_argument("--context", type=_context, metavar="SIZE", help="how much text it remembers at once: 32k, 64k, 128k, 256k or a number of tokens")
-    g.add_argument("--kv", type=_choice("a memory format", S.KV_MODES), metavar="FORMAT", help="conversation memory format: int8 (default), q4_0 (half the memory), k8v4, fp16 (Inkling-2-Mini: fp16, fp8; CUDA also k8v8, k8v4)")
+    g.add_argument("--kv", type=_kv_word, metavar="FORMAT", help="conversation memory format: int8 (default), q4_0 (half the memory), k8v4, fp16 (Inkling-2-Mini: fp16, fp8; CUDA also k8v8, k8v4)")
+    g.add_argument("--kv-type", type=_kv_type, metavar="FORMAT",
+                   help="how the KV cache is stored, the same word for every model family: auto, fp16, bf16, fp8, q8 or q4. It is written to the run config as "
+                        "\"kv_type\" and the server stores it, or stops with exit code 2 when the model's engine cannot. --kv keeps the family's own words")
     g.add_argument("--vision", type=_choice("a picture setting", S.VISION_MODES), metavar="off|on|gpu|cpu",
                    help="let the model read pictures. Default: on when the model can read pictures and the engine has the picture reader. "
                         "'on' picks the reader by your graphics memory (NemoChonk: CPU under 40 GB discrete, GPU on 40 GB+ and unified memory; "
@@ -394,8 +413,8 @@ def settings_from_args(a: argparse.Namespace, catalog=None) -> tuple[S.LaunchSet
         s.context = a.context
     if getattr(a, "vision_mode", None) in ("cpu", "gpu"):
         s.extra["--vision-mode"] = a.vision_mode
-    if a.kv:
-        s.kv = a.kv
+    if a.kv or getattr(a, "kv_type", None):
+        S.ask_kv(s, a.kv, getattr(a, "kv_type", None))
     if a.vision:
         s.vision = a.vision
     if getattr(a, "vision_mode", None) and s.vision not in ("off", "no"):
@@ -547,6 +566,8 @@ def apply_defaults(s: S.LaunchSettings, catalog) -> tuple[S.LaunchSettings, list
     notices: list[S.Notice] = []
     comp = catalog.computer()
     hw = comp.raw
+    kv_backend = {"amd": "hip", "intel": "sycl", "apple": "metal"}.get(str(comp.engine_vendor or "").lower())
+    S.settle_kv(s, kv_backend)                              # --kv-type: the plans below count it with the family's own word
     if S.is_hy4_gguf(s):
         from strata_control import hy4_flash
         asked_context = s.context
@@ -617,13 +638,14 @@ def apply_defaults(s: S.LaunchSettings, catalog) -> tuple[S.LaunchSettings, list
         notices.append(S.Notice("warn", broken, ""))
     if s.family and s.model:
         if s.family == "inkling-2-mini" and s.model:
+            kv_named = {"kv_type": S.kv_format(s)} if S.kv_format(s) else {}      # --kv-type named a K/V format: the plan counts its bits
             if s.context is None:       # 128K, or the largest size that fits with one plain line saying so (owner, 2026-12-02)
-                dc = catalog.inkling_context(str(s.model), hw)
+                dc = catalog.inkling_context(str(s.model), hw, **kv_named)
                 s.context = dc["context"]
                 if dc["note"]:
                     notices.append(S.Notice("warn", dc["note"], ""))
             else:                       # a context named or saved (a preset) is never changed; refused only when it cannot load (nothing that ran in 0.2.24 is refused), else said
-                chk = catalog.inkling_context(str(s.model), hw, int(s.context))
+                chk = catalog.inkling_context(str(s.model), hw, int(s.context), **kv_named)
                 if chk["message"]:
                     notices.append(S.Notice("error" if chk["refuse"] else "warn", chk["message"], ""))
         elif s.context is None:
@@ -669,6 +691,9 @@ def apply_defaults(s: S.LaunchSettings, catalog) -> tuple[S.LaunchSettings, list
         else:
             notices.append(S.Notice("warn", "A new API key was made, because the server is shared beyond this computer.",
                                     "It is saved with the preset; show it with: strata launch --show-key", after_write=True))
+    for kv_note in (S.settle_kv(s, kv_backend), S.kv_env_note(s)):   # again: a family that was recommended above is known now
+        if kv_note:
+            notices.append(kv_note)
     notices += gpu_notices(s, comp)
     notices += S.check_cpu_isa()
     notices += S.check_access(s)

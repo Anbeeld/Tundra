@@ -14,6 +14,7 @@
 //   mla_generic_kernel<NC>        any R (multiple of 4, <= 1024) and P: one head per block, one warp per key.  Slow, simple, always right.
 //   mla_merge_kernel              combines the split-K partials (optional per-head sink in the denominator).
 #include "strata/hy41/mla_latent_attn.hpp"
+#include "strata/hy41/kv_codec.cuh"
 #include "strata/hy41/tree_rows.cuh"
 
 #include <cuda_fp16.h>
@@ -24,11 +25,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace strata::hy41_mla {
 namespace {
+namespace hf = strata::hy41_flash;
 
 constexpr int kThreads = 256;
 constexpr int kBN = 16;           // slots per key tile
@@ -177,7 +180,67 @@ template <> struct Rs<1, 0> {
 
 // ---------------------------------------------------------------------------------------------------------------- tile loaders (global -> regs -> fp32 smem)
 // A tile is 16 slots x 576 values.  `prow` holds the 16 physical rows (-1 = invalid: zero filled so 0 * p never meets garbage).
-template <int CT, int CS = kW> struct Loader;
+// Each thread prefetches eight contiguous values at a time. Leave them
+// packed in registers during the preceding MMA tile; expand only on commit
+// to shared memory. Invalid rows must be zero even for offset-binary codes.
+template <int CT, int CS = kW> struct Loader {
+    static_assert(CT >= hf::kKvBF16 && CT <= hf::kKvI4);
+    static constexpr bool integer = CT == hf::kKvI8 || CT == hf::kKvI4;
+    using Codes = std::conditional_t<CT == hf::kKvBF16, uint4,
+                  std::conditional_t<CT == hf::kKvI4, uint32_t, uint2>>;
+    static constexpr int cols = kW / 8, count = (kBN * cols + kThreads - 1) / kThreads;
+    Codes data[count];
+    __half scales[count];
+
+    __device__ __forceinline__ void issue(const DevArgs& a, const int* prow, int tid) {
+#pragma unroll
+        for (int u = 0; u < count; ++u) {
+            const int i = tid + kThreads * u;
+            Codes codes{};
+            __half d = __float2half_rn(0.f);
+            if (i < kBN * cols) {
+                const int row = prow[i / cols], col = i % cols;
+                if (row >= 0) {
+                    const auto* lat = static_cast<const uint8_t*>(a.lat) + row * a.lat_stride;
+                    const auto* pe = static_cast<const uint8_t*>(a.pe) + row * a.pe_stride;
+                    const auto* ptr = col < 64 ? reinterpret_cast<const Codes*>(lat) + col
+                                               : reinterpret_cast<const Codes*>(pe) + (col - 64);
+                    codes = __ldg(ptr);
+                    if constexpr (integer) {
+                        const auto* s = reinterpret_cast<const __half*>(lat + 64 * sizeof(Codes));
+                        d = __ldg(s + (col < 64 ? col / 16 : 4 + (col - 64) / 2));
+                    }
+                }
+            }
+            data[u] = codes;
+            if constexpr (integer) scales[u] = d;
+        }
+    }
+
+    __device__ __forceinline__ void commit_half(__half* tile, int tid) {
+#pragma unroll
+        for (int u = 0; u < count; ++u) {
+            const int i = tid + kThreads * u;
+            if (i >= kBN * cols) continue;
+            auto* dst = reinterpret_cast<__half2*>(tile + (i / cols) * CS + (i % cols) * 8);
+            const Codes v = data[u];
+#pragma unroll
+            for (int p = 0; p < 4; ++p) {
+                if constexpr (CT == hf::kKvBF16) {
+                    const uint32_t words[] = {v.x, v.y, v.z, v.w};
+                    dst[p] = __floats2half2_rn(__uint_as_float(words[p] << 16),
+                                               __uint_as_float(words[p] & 0xffff0000u));
+                } else if constexpr (CT == hf::kKvI4) {
+                    dst[p] = hf::kv_codec::unpack<4>(v >> (8 * p), scales[u]);
+                } else {
+                    const unsigned pair = (p < 2 ? v.x : v.y) >> (16 * (p & 1));
+                    if constexpr (CT == hf::kKvI8) dst[p] = hf::kv_codec::unpack<8>(pair, scales[u]);
+                    else dst[p] = hf::kv_codec::unpack_fp8(pair);
+                }
+            }
+        }
+    }
+};
 
 template <int CS> struct Loader<0, CS> {  // f32
     static constexpr int NU = 9;  // 16 * 144 float4 / 256 threads
@@ -771,6 +834,10 @@ struct Resolved { int64_t lat_stride, scale_stride, pe_stride; };
 
 Resolved resolve_strides(const MlaLatentArgs& a) {
     Resolved r;
+    const int fmt = int(a.type);
+    if (hf::kv_native_layout(fmt))
+        return {a.lat_stride ? a.lat_stride : int64_t(hf::kv_cache_lat_row_bytes(a.R, fmt)), 0,
+                a.pe_stride ? a.pe_stride : int64_t(hf::kv_cache_pe_row_bytes(a.P, fmt))};
     r.lat_stride = a.lat_stride ? a.lat_stride : (a.pe ? a.R : a.R + a.P);
     r.scale_stride = a.scale_stride ? a.scale_stride : a.R / 32;
     r.pe_stride = a.pe_stride ? a.pe_stride : a.P;
@@ -780,6 +847,12 @@ Resolved resolve_strides(const MlaLatentArgs& a) {
 cudaError_t validate(const MlaLatentArgs& a) {
     if (a.n_head <= 0 || a.n_tok <= 0 || a.R <= 0 || a.P < 0 || a.R % 4 || a.R > 1024) return cudaErrorInvalidValue;
     if (!a.q_abs || !a.q_rope || !a.lat) return cudaErrorInvalidValue;
+    if (hf::kv_native_layout(int(a.type))) {
+        const auto r = resolve_strides(a);
+        if (!a.pe || a.R != kR || a.P != kP || (r.lat_stride | r.pe_stride) & 15 ||
+            r.lat_stride < int64_t(hf::kv_cache_lat_row_bytes(kR, int(a.type))) ||
+            r.pe_stride < int64_t(hf::kv_cache_pe_row_bytes(kP, int(a.type)))) return cudaErrorInvalidValue;
+    }
     if (a.type == MlaCacheType::kQ8_0 && (!a.pe || !a.lat_scales || a.R % 32)) return cudaErrorInvalidValue;
     if (a.type == MlaCacheType::kF16x2) {   // the WMMA kernel: AMD only, R = 512, P = 64, interleaved k_pe, dense visibility, 16 B aligned rows
 #if !defined(STRATA_USE_HIP)
@@ -927,9 +1000,16 @@ cudaError_t launch_fast(const DevArgs& d, MlaCacheType type, dim3 grid, cudaStre
 
 template <int CT, bool SPLIT, int MT>
 cudaError_t launch_tc_t(const DevArgs& d, dim3 grid, cudaStream_t st, bool pdl) {
-    const size_t sm = tc_smem_bytes(CT == 1 || (CT == 2 && !SPLIT), MT, SPLIT);
+    const size_t sm = tc_smem_bytes(tc_half_tile<CT, SPLIT>, MT, SPLIT);
     set_smem(mla_tc_kernel<CT, SPLIT, MT>, sm);
     return launch_k(mla_tc_kernel<CT, SPLIT, MT>, grid, dim3(kThreads), sm, st, pdl, d);
+}
+
+template<int CT>
+cudaError_t launch_tc_shape(const DevArgs& d, bool split, bool mt32, dim3 grid, cudaStream_t st, bool pdl) {
+    if (split) return launch_tc_t<CT, true, 1>(d, grid, st, pdl);
+    if (mt32) return launch_tc_t<CT, false, 2>(d, grid, st, pdl);
+    return launch_tc_t<CT, false, 1>(d, grid, st, pdl);
 }
 
 // mt32: 32 heads a block (single-plane mode only)
@@ -938,9 +1018,14 @@ cudaError_t launch_tc(const DevArgs& d, MlaCacheType type, bool split, bool mt32
     // planes live, use two 16-head blocks per planned 32-head tile on Ampere.
     if (split && mt32) grid.y *= 2;
     switch (type) {
-        case MlaCacheType::kF32: return split ? launch_tc_t<0, true, 1>(d, grid, st, pdl) : mt32 ? launch_tc_t<0, false, 2>(d, grid, st, pdl) : launch_tc_t<0, false, 1>(d, grid, st, pdl);
-        case MlaCacheType::kF16: return split ? launch_tc_t<1, true, 1>(d, grid, st, pdl) : mt32 ? launch_tc_t<1, false, 2>(d, grid, st, pdl) : launch_tc_t<1, false, 1>(d, grid, st, pdl);
-        default: return split ? launch_tc_t<2, true, 1>(d, grid, st, pdl) : mt32 ? launch_tc_t<2, false, 2>(d, grid, st, pdl) : launch_tc_t<2, false, 1>(d, grid, st, pdl);
+        case MlaCacheType::kF32: return launch_tc_shape<0>(d, split, mt32, grid, st, pdl);
+        case MlaCacheType::kF16: return launch_tc_shape<1>(d, split, mt32, grid, st, pdl);
+        case MlaCacheType::kQ8_0: return launch_tc_shape<2>(d, split, mt32, grid, st, pdl);
+        case MlaCacheType::kBF16: return launch_tc_shape<hf::kKvBF16>(d, split, mt32, grid, st, pdl);
+        case MlaCacheType::kFP8: return launch_tc_shape<hf::kKvFP8>(d, split, mt32, grid, st, pdl);
+        case MlaCacheType::kI8: return launch_tc_shape<hf::kKvI8>(d, split, mt32, grid, st, pdl);
+        case MlaCacheType::kI4: return launch_tc_shape<hf::kKvI4>(d, split, mt32, grid, st, pdl);
+        default: return cudaErrorInvalidValue;
     }
 }
 
@@ -1008,6 +1093,7 @@ cudaError_t launch_main(const MlaLatentArgs& a, const Chosen& c, bool direct, bo
                          dim3(a.n_tok,ceil_div(a.n_head,c.rm),c.n_split),st,a.use_pdl);
     }
     if (c.variant == kVarTcFast || c.variant == kVarTcSplit) return launch_tc(d, a.type, c.variant == kVarTcSplit, c.rm == 32, dim3(a.n_tok, ceil_div(a.n_head, c.rm), c.n_split), st, a.use_pdl);
+    if (hf::kv_native_layout(int(a.type))) return cudaErrorNotSupported; // never reinterpret packed rows as Q8_0
     if (c.variant == kVarWmma) {
         set_smem(mla_wmma_kernel, mw_smem_bytes());
         return launch_k(mla_wmma_kernel, dim3(a.n_tok, ceil_div(a.n_head, 16), c.n_split), dim3(kThreads), mw_smem_bytes(), st, a.use_pdl, d);
@@ -1043,10 +1129,15 @@ cudaError_t launch_merge(const MlaLatentArgs& a, const Chosen& c, float* part, f
 
 // Sets the dynamic shared-memory attributes of the kernels a call will use, so that a launch inside a captured graph configures nothing.
 template <int CT, bool SPLIT, int MT>
-void prep_tc() { set_smem(mla_tc_kernel<CT, SPLIT, MT>, tc_smem_bytes(CT == 1 || (CT == 2 && !SPLIT), MT, SPLIT)); }
+void prep_tc() { set_smem(mla_tc_kernel<CT, SPLIT, MT>, tc_smem_bytes(tc_half_tile<CT, SPLIT>, MT, SPLIT)); }
 
 void prepare_kernels(const Chosen& c, const MlaLatentArgs& a) {
     const int ct = static_cast<int>(a.type);
+    if (hf::kv_native_layout(ct)) {
+        // No opt-in shared memory for the 16-head split / 32-head fast kernels.
+        static_assert(tc_smem_bytes(true, 1, true) <= 48 * 1024 && tc_smem_bytes(true, 2, false) <= 48 * 1024);
+        return;
+    }
     if (c.variant == kVarTcSplit) {
         if (ct == 0) prep_tc<0, true, 1>(); else if (ct == 1) prep_tc<1, true, 1>(); else prep_tc<2, true, 1>();
     }

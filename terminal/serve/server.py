@@ -5643,6 +5643,7 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"      # own default order (fastest first) can number the cards otherwise
         env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in ordered_gpus(cfg))
     env = brand.merge_config(env, cfg.get("env") or {}, update_test=cfg.get("_update_test_start") is True)
+    modular_env.scrub_kv(env)                        # the run config's own TUNDRA_KV_TYPE was read as a source of the format (serve/modular_env.py): it is in the arguments, not here too
     modular_env.engine_env(env, cfg)                 # --no-prompt-cache on an engine that takes it from its environment (Hy4.1, DeepSeek V4.1)
     setup_lanecell_dropped(cfg, env)                 # 0.2.34: an older setup's STRATA_ATTN_LANECELL=1 (780M / 890M switch set) is not passed on
     qwen4_kind.with_exact_default_env(cfg, env)     # a .strata build on a matched Strix Halo / a gfx1100: the engine's EXACT switches (a name of the person's in the environment or the config wins, =0 too)
@@ -7430,6 +7431,8 @@ class Service:
                          "in_flight": running + int(s.get("queued") or 0),
                          "last_request_at": int(last_at) if last_at else None},
             "last_timings": last_t,
+            **({"kv_type": self.kv["type"], "kv": {key: value for key, value in self.kv.items() if key != "type"}}
+               if isinstance(getattr(self, "kv", None), dict) else {}),
             **({"ling32": ling32_kind.stats_view(getattr(self.engine, "info", None), getattr(self.engine, "last", None), getattr(self.engine, "stat", None), self.totals, args=(getattr(self.engine, "spawn", None) or (None, []))[1])}
                if getattr(self.engine, "ling32_engine", False) is True else {}),
             **({"nemochonk": nemochonk_kind.stats_view(getattr(self.engine, "info", None), getattr(self.engine, "last", None), getattr(self.engine, "stat", None), self.totals)}
@@ -12489,9 +12492,21 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                     help="looped adapter (opt-in): automatically run non-thinking requests (enable_thinking=false) with "
                          "stock single-pass (loop_passes=1) unless the request explicitly sets loop_passes "
                          "(also \"loop_direct_t1\": true in the config)")
+    def kv_format(text: str) -> str:                   # --kv-type of a direct start: every one on the line is checked, the last decides
+        shared = modular_env.flags()
+        word = shared.kv_type(text) if shared is not None else None
+        if word is None:
+            raise argparse.ArgumentTypeError(f"one of {shared.kv_expected() if shared is not None else 'the KV formats'} is expected, got '{text}'")
+        return word
+    ap.add_argument("--kv-type", "--kv", dest="kv_type", type=kv_format, default=None, metavar="FORMAT",
+                    help="how the KV cache is stored: auto, fp16, bf16, fp8, q8 or q4. The flag wins over \"kv_type\" in the "
+                         "config, which wins over $TUNDRA_KV_TYPE; auto keeps the config's arguments and the engine's rule")
     launch_args = list(sys.argv[1:] if argv is None else argv)
     hy41_cvec.options(ap)
     a = ap.parse_args(launch_args)
+    if a.kv_type is not None:                          # handed on as `tundra serve` hands its flags on (terminal/modular_flags.py): the mark says it was a flag
+        for prefix in ("TUNDRA_", "STRATA_"):
+            os.environ[prefix + "KV_TYPE"], os.environ[prefix + "KV_TYPE_FLAG"] = a.kv_type, "1"
     if a.engine == "strata" and (_rt := rttime_limit_note()):   # #3238: say it before the first unexplained -9
         print("[strata] WARNING: " + _rt, flush=True)
     global OPENS_BROWSER
@@ -12733,9 +12748,13 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                 ap.error("each hy4-flash replica needs one distinct GPU")
         if not groups:  # start_replicas checks the per-engine budget on its own card group
             try:
-                warn_budget_over_ram(engine_args(cfg, announce=False) if "args" in cfg else [])
+                planned_args = engine_args(cfg, announce=False) if "args" in cfg else []
+                warn_budget_over_ram(planned_args)
             except ValueError as e:                     # #6809: an Inkling "layer_split" is checked in there
                 raise SystemExit(f"[strata] config {e}")
+            kv_problem = modular_env.kv_mismatch(modular_env.kv_report(cfg, planned_args))
+            if kv_problem:                              # the arguments name another KV format than the one asked for: nothing starts (`tundra serve` says the same in its plan)
+                ap.error(f"{modular_env.KV_FLAG}: {kv_problem}")
         note = None if groups else card_note(cfg, env)
         if note:
             print(note, flush=True)
@@ -12804,6 +12823,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.launch_attestation = launch_attestation
     svc.tools_off = modular_env.disabled(cfg, "tools")          # --no-tools / --no-thinking of `serve` (serve/modular_env.py)
     svc.thinking_off = modular_env.disabled(cfg, "thinking")
+    spawn = getattr(engine, "spawn", None)                       # --kv-type, the run config's "kv_type" or TUNDRA_KV_TYPE, for /v1/status
+    svc.kv = modular_env.kv_report(cfg, spawn[1] if isinstance(spawn, (list, tuple)) and len(spawn) > 1 else None)
     StrataEngine.prefix_cache_off = modular_env.disabled(cfg, "prompt-cache")
     if cfg.get("arch") == "hy4-flash" and "--vision-shard" in cfg.get("args", []) and a.engine == "strata":
         svc.vision = Hy4FlashPictures(tmp_dir=Path(cfg["log"]).parent / "hy4-flash-pictures" if cfg.get("log") else None)

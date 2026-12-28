@@ -272,7 +272,7 @@ DflyFinish dfly_generate(const std::string& gguf, const Geometry& g, const std::
         err = "dfly: the cache is not trusted after an earlier failure; start from position 0";
         return DflyFinish::error;
     }
-    if (kv_format(cache) == kKvF32) { err = "dfly: needs F16 or Q8_0 KV"; return DflyFinish::error; }
+    if (kv_format(cache) == kKvF32) { err = "dfly: needs non-FP32 KV"; return DflyFinish::error; }
     const std::vector<int32_t>& prompt = *req.prompt;
     const int N = (int) prompt.size();
     const int reuse = cache.len;

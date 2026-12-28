@@ -907,12 +907,13 @@ struct InkC64KvPrefetch {
 
     bool ensure(int slots, InkKvDtype kvd, int gpu_id) {
         if (ready && cap_slots >= slots && dtype == kvd) return true;
-        if (kvd == InkKvDtype::FP16 || slots < 16) return false;
+        if (ink_kv_is_16bit(kvd) || slots < 16) return false;
         free_all();
+        const int fmt = static_cast<int>(kvd);
         auto bytes_for_pos = [&](int pos_c) -> size_t {
-            const size_t k_b  = (size_t)slots * pos_c * kInkKVHeads * kInkHeadDim;
-            const size_t v_b  = (kvd == InkKvDtype::K8V4) ? (k_b / 2u) : k_b;
-            const size_t sc_b = (size_t)slots * pos_c * kInkKVHeads * sizeof(float);
+            const size_t k_b  = (size_t)slots * pos_c * ink_kv_k_row_bytes(fmt);
+            const size_t v_b  = (size_t)slots * pos_c * ink_kv_v_row_bytes(fmt);
+            const size_t sc_b = (size_t)slots * pos_c * ink_kv_sc_floats_per_pos(fmt) * sizeof(float);
             const size_t one  = ((k_b + 255ull) & ~255ull) + ((v_b + 255ull) & ~255ull)
                               + 2u * ((sc_b + 255ull) & ~255ull);
             return 2u * one;
@@ -931,9 +932,9 @@ struct InkC64KvPrefetch {
         const size_t tot = bytes_for_pos(chosen);
         if (cudaMalloc(&d_slab, tot) != cudaSuccess) { cudaGetLastError(); d_slab = nullptr; slab_bytes = 0; return false; }
         slab_bytes = tot;
-        const size_t k_b  = (size_t)slots * chosen * kInkKVHeads * kInkHeadDim;
-        const size_t v_b  = (kvd == InkKvDtype::K8V4) ? (k_b / 2u) : k_b;
-        const size_t sc_b = (size_t)slots * chosen * kInkKVHeads * sizeof(float);
+        const size_t k_b  = (size_t)slots * chosen * ink_kv_k_row_bytes(fmt);
+        const size_t v_b  = (size_t)slots * chosen * ink_kv_v_row_bytes(fmt);
+        const size_t sc_b = (size_t)slots * chosen * ink_kv_sc_floats_per_pos(fmt) * sizeof(float);
         size_t off = 0;
         auto bump = [&](size_t b) -> uint8_t* {
             uint8_t* p = d_slab + off;
@@ -972,9 +973,10 @@ struct InkC64KvPrefetch {
         if (!src_k || !src_v || !src_ksc || !src_vsc || src_cap == 0) return false;
         const int len = std::max(1, std::min<int>((int)src_cap, std::min(cap_pos, n_pos)));
         if (wait_comp) INK_CK(cudaStreamWaitEvent(dma_st, ev_comp[buf], 0));
-        const size_t k_row_b  = (size_t)kInkKVHeads * kInkHeadDim;
-        const size_t v_row_b  = (dtype == InkKvDtype::K8V4) ? (k_row_b / 2u) : k_row_b;
-        const size_t sc_row_b = (size_t)kInkKVHeads * sizeof(float);
+        const int fmt = static_cast<int>(dtype);
+        const size_t k_row_b  = ink_kv_k_row_bytes(fmt);
+        const size_t v_row_b  = ink_kv_v_row_bytes(fmt);
+        const size_t sc_row_b = ink_kv_sc_floats_per_pos(fmt) * sizeof(float);
         const cudaMemcpyKind kind = use_true_h2d ? cudaMemcpyHostToDevice : cudaMemcpyDefault;
         INK_CK(cudaMemcpy2DAsync(d_k[buf],   (size_t)cap_pos * k_row_b,  src_k,   src_cap * k_row_b,  (size_t)len * k_row_b,  cap_slots, kind, dma_st));
         INK_CK(cudaMemcpy2DAsync(d_v[buf],   (size_t)cap_pos * v_row_b,  src_v,   src_cap * v_row_b,  (size_t)len * v_row_b,  cap_slots, kind, dma_st));
@@ -2227,9 +2229,10 @@ __device__ __forceinline__ __half2 ink_cvt_e4m3x2_f16x2(uint16_t raw2, __half2 s
 #endif
 }
 
-__global__ void __launch_bounds__(128) k_ink_flash_pf_mma(
+template <int FMT>
+__device__ __forceinline__ void ink_flash_pf_mma_impl(
     const float* __restrict__ q,          // [M, 24, 128]
-    InkKvVisitDesc kv,
+    const InkKvVisitDesc& kv,
     const float* __restrict__ rel_table,  // [M, 24, 1025]
     const float* __restrict__ sinks,      // [M, 24]
     const float* __restrict__ gate_attn,  // [M, 24, 128]
@@ -2303,20 +2306,29 @@ __global__ void __launch_bounds__(128) k_ink_flash_pf_mma(
             if (j < nt) {
                 const int kp = kt + j;
                 const int p_idx = is_swa ? (kp % kv.cap_pos) : kp;
-                if (kv.kv_fmt == 1 && (is_swa || kv.host_cap == 0 || p_idx < kv.dev_cap)) {
-                    const size_t hb = ((size_t)slot0 * kv_stride + p_idx) * kInkKVHeads + kh;
-                    const size_t b4 = hb * kInkHeadDim + lane * 4;
-                    const uint32_t k4 = *reinterpret_cast<const uint32_t*>(kv.k_f8 + b4);
-                    const uint32_t v4 = *reinterpret_cast<const uint32_t*>(kv.v_f8 + b4);
-                    const __half2 ksc = __float2half2_rn(kv.k_sc[hb]);
-                    const __half2 vsc = __float2half2_rn(kv.v_sc[hb]);
-                    *reinterpret_cast<__half2*>(&s_k[j][lane * 4 + 0]) = ink_cvt_e4m3x2_f16x2((uint16_t)(k4 & 0xFFFFu), ksc);
-                    *reinterpret_cast<__half2*>(&s_k[j][lane * 4 + 2]) = ink_cvt_e4m3x2_f16x2((uint16_t)(k4 >> 16), ksc);
-                    *reinterpret_cast<__half2*>(&s_v[j][lane * 4 + 0]) = ink_cvt_e4m3x2_f16x2((uint16_t)(v4 & 0xFFFFu), vsc);
-                    *reinterpret_cast<__half2*>(&s_v[j][lane * 4 + 2]) = ink_cvt_e4m3x2_f16x2((uint16_t)(v4 >> 16), vsc);
+                if constexpr (FMT < 0) {
+                    if (kv.kv_fmt == 1 && (is_swa || kv.host_cap == 0 || p_idx < kv.dev_cap)) {
+                        const size_t hb = ((size_t)slot0 * kv_stride + p_idx) * kInkKVHeads + kh;
+                        const size_t b4 = hb * kInkHeadDim + lane * 4;
+                        const uint32_t k4 = *reinterpret_cast<const uint32_t*>(kv.k_f8 + b4);
+                        const uint32_t v4 = *reinterpret_cast<const uint32_t*>(kv.v_f8 + b4);
+                        const __half2 ksc = __float2half2_rn(kv.k_sc[hb]);
+                        const __half2 vsc = __float2half2_rn(kv.v_sc[hb]);
+                        *reinterpret_cast<__half2*>(&s_k[j][lane * 4 + 0]) = ink_cvt_e4m3x2_f16x2((uint16_t)(k4 & 0xFFFFu), ksc);
+                        *reinterpret_cast<__half2*>(&s_k[j][lane * 4 + 2]) = ink_cvt_e4m3x2_f16x2((uint16_t)(k4 >> 16), ksc);
+                        *reinterpret_cast<__half2*>(&s_v[j][lane * 4 + 0]) = ink_cvt_e4m3x2_f16x2((uint16_t)(v4 & 0xFFFFu), vsc);
+                        *reinterpret_cast<__half2*>(&s_v[j][lane * 4 + 2]) = ink_cvt_e4m3x2_f16x2((uint16_t)(v4 >> 16), vsc);
+                    } else {
+                        float4 kv4, vv4;
+                        ink_kv_load4_legacy(kv, slot0, p_idx, kh, lane, kv4, vv4);
+                        *reinterpret_cast<__half2*>(&s_k[j][lane * 4 + 0]) = __float22half2_rn(make_float2(kv4.x, kv4.y));
+                        *reinterpret_cast<__half2*>(&s_k[j][lane * 4 + 2]) = __float22half2_rn(make_float2(kv4.z, kv4.w));
+                        *reinterpret_cast<__half2*>(&s_v[j][lane * 4 + 0]) = __float22half2_rn(make_float2(vv4.x, vv4.y));
+                        *reinterpret_cast<__half2*>(&s_v[j][lane * 4 + 2]) = __float22half2_rn(make_float2(vv4.z, vv4.w));
+                    }
                 } else {
                     float4 kv4, vv4;
-                    ink_kv_load4(kv, slot0, p_idx, kh, lane, kv4, vv4);
+                    ink_kv_load4_fmt<FMT>(kv, slot0, p_idx, kh, lane, kv4, vv4);
                     *reinterpret_cast<__half2*>(&s_k[j][lane * 4 + 0]) = __float22half2_rn(make_float2(kv4.x, kv4.y));
                     *reinterpret_cast<__half2*>(&s_k[j][lane * 4 + 2]) = __float22half2_rn(make_float2(kv4.z, kv4.w));
                     *reinterpret_cast<__half2*>(&s_v[j][lane * 4 + 0]) = __float22half2_rn(make_float2(vv4.x, vv4.y));
@@ -2450,6 +2462,49 @@ __global__ void __launch_bounds__(128) k_ink_flash_pf_mma(
 #else
     (void)q; (void)kv; (void)rel_table; (void)sinks; (void)gate_attn; (void)slot0; (void)p0; (void)M; (void)is_swa; (void)out;
 #endif
+}
+
+template <int FMT>
+__global__ void __launch_bounds__(128) k_ink_flash_pf_mma_t(
+    const float* __restrict__ q,
+    InkKvVisitDesc kv,
+    const float* __restrict__ rel_table,
+    const float* __restrict__ sinks,
+    const float* __restrict__ gate_attn,
+    int slot0, int p0, int M, bool is_swa,
+    float* __restrict__ out) {
+    ink_flash_pf_mma_impl<FMT>(q, kv, rel_table, sinks, gate_attn, slot0, p0, M, is_swa, out);
+}
+
+__global__ void __launch_bounds__(128) k_ink_flash_pf_mma(
+    const float* __restrict__ q,          // [M, 24, 128]
+    InkKvVisitDesc kv,
+    const float* __restrict__ rel_table,  // [M, 24, 1025]
+    const float* __restrict__ sinks,      // [M, 24]
+    const float* __restrict__ gate_attn,  // [M, 24, 128]
+    int slot0, int p0, int M, bool is_swa,
+    float* __restrict__ out) {            // [M, 24, 128]
+    ink_flash_pf_mma_impl<-1>(q, kv, rel_table, sinks, gate_attn, slot0, p0, M, is_swa, out);
+}
+
+template <int FMT>
+inline void ink_flash_pf_mma_launch_one(
+    dim3 g, cudaStream_t st,
+    const float* q, InkKvVisitDesc kv, const float* rel_table, const float* sinks,
+    const float* gate_attn, int slot0, int p0, int M, bool is_swa, float* out) {
+    k_ink_flash_pf_mma_t<FMT><<<g, 128, 0, st>>>(
+        q, kv, rel_table, sinks, gate_attn, slot0, p0, M, is_swa, out);
+}
+
+inline void launch_ink_flash_pf_mma(
+    dim3 g, cudaStream_t st,
+    const float* q, InkKvVisitDesc kv, const float* rel_table, const float* sinks,
+    const float* gate_attn, int slot0, int p0, int M, bool is_swa, float* out) {
+    INK_KV_DISPATCH_EXT_FMT(
+        kv.kv_fmt,
+        (k_ink_flash_pf_mma<<<g, 128, 0, st>>>(q, kv, rel_table, sinks, gate_attn, slot0, p0, M, is_swa, out)),
+        ink_flash_pf_mma_launch_one,
+        g, st, q, kv, rel_table, sinks, gate_attn, slot0, p0, M, is_swa, out);
 }
 
 /// Fused Direct-I32 DP4A Large-M Q8_ROW Loop Controller Apply+Blend (eliminates k_ink_i32_to_f32_scale!)
@@ -2911,7 +2966,8 @@ __global__ void __launch_bounds__(128) k_ink_gemv_multi_sf4(
 /// Fused 1-Launch Mode-3 (C64 Multi-Chain) Post-QKV Kernel:
 /// Replaces 5 launches (sconv K + sconv V + qkvr_clip_tau + kv_write + 2nd sdesc kv_write) with ONE launch!
 /// Grid = dim3(64, B), Block = 128. Loops k = 0..K-1 in registers so ShortConv history & K/V never touch DRAM!
-__global__ void __launch_bounds__(128) k_ink_post_qkv_multichain(
+template <int FMT>
+__device__ __forceinline__ void ink_post_qkv_multichain_impl(
     float* __restrict__ q,                  // [B*K, 24, 128] in/out
     const float* __restrict__ q_scale, int q_scale_elems,
     const float* __restrict__ k_raw,        // [B*K, 8, 128]
@@ -2927,8 +2983,8 @@ __global__ void __launch_bounds__(128) k_ink_post_qkv_multichain(
     const float* __restrict__ r_scale, int r_scale_elems,
     const int32_t* __restrict__ slot_ids,   // [B]
     const int32_t* __restrict__ base_pos,   // [B]
-    InkKvVisitDesc kv,
-    InkKvVisitDesc sdesc,
+    const InkKvVisitDesc& kv,
+    const InkKvVisitDesc& sdesc,
     bool write_sdesc,
     bool is_global,
     int B, int K) {
@@ -3001,14 +3057,29 @@ __global__ void __launch_bounds__(128) k_ink_post_qkv_multichain(
             __syncthreads();
 
             const int p = p0 + k;
-            if (p >= 0 && (kv.is_swa || p < kv.cap_pos)) {
-                const int p_idx = kv.is_swa ? (p % kv.cap_pos) : p;
-                ink_kv_store_128(kv, sl, p_idx, kh, tid, val, is_k, sh);
-                __syncthreads();
-                if (write_sdesc && (sdesc.is_swa || p < sdesc.cap_pos)) {
-                    const int sp_idx = sdesc.is_swa ? (p % sdesc.cap_pos) : p;
-                    ink_kv_store_128(sdesc, sl, sp_idx, kh, tid, val, is_k, sh);
+            if constexpr (FMT < 0) {
+                if (p >= 0 && (kv.is_swa || p < kv.cap_pos)) {
+                    const int p_idx = kv.is_swa ? (p % kv.cap_pos) : p;
+                    ink_kv_store_128_legacy(kv, sl, p_idx, kh, tid, val, is_k, sh);
                     __syncthreads();
+                    if (write_sdesc && (sdesc.is_swa || p < sdesc.cap_pos)) {
+                        const int sp_idx = sdesc.is_swa ? (p % sdesc.cap_pos) : p;
+                        ink_kv_store_128_legacy(sdesc, sl, sp_idx, kh, tid, val, is_k, sh);
+                        __syncthreads();
+                    }
+                }
+            } else {
+                if (p >= 0 && (kv.is_swa || p < kv.cap_pos)) {
+                    const int n_pass = write_sdesc ? 2 : 1;
+#pragma unroll 1
+                    for (int pass = 0; pass < n_pass; ++pass) {
+                        const InkKvVisitDesc& dst = (pass == 0) ? kv : sdesc;
+                        if (pass == 0 || dst.is_swa || p < dst.cap_pos) {
+                            const int p_idx = dst.is_swa ? (p % dst.cap_pos) : p;
+                            ink_kv_store_128_fmt<FMT>(dst, sl, p_idx, kh, tid, val, is_k, sh);
+                            __syncthreads();
+                        }
+                    }
                 }
             }
         }
@@ -3041,6 +3112,96 @@ __global__ void __launch_bounds__(128) k_ink_post_qkv_multichain(
             rp[d] = val * factor;
         }
     }
+}
+
+template <int FMT>
+__global__ void __launch_bounds__(128) k_ink_post_qkv_multichain_t(
+    float* __restrict__ q,
+    const float* __restrict__ q_scale, int q_scale_elems,
+    const float* __restrict__ k_raw,
+    const float* __restrict__ v_raw,
+    const float* __restrict__ sw_k,
+    const float* __restrict__ sw_v,
+    const float* __restrict__ k_dyn,
+    const float* __restrict__ v_dyn,
+    float* __restrict__ hist_k_pool,
+    float* __restrict__ hist_v_pool,
+    uint16_t* __restrict__ stage_sconv,
+    float* __restrict__ r,
+    const float* __restrict__ r_scale, int r_scale_elems,
+    const int32_t* __restrict__ slot_ids,
+    const int32_t* __restrict__ base_pos,
+    InkKvVisitDesc kv,
+    InkKvVisitDesc sdesc,
+    bool write_sdesc,
+    bool is_global,
+    int B, int K) {
+    ink_post_qkv_multichain_impl<FMT>(
+        q, q_scale, q_scale_elems, k_raw, v_raw, sw_k, sw_v, k_dyn, v_dyn,
+        hist_k_pool, hist_v_pool, stage_sconv, r, r_scale, r_scale_elems,
+        slot_ids, base_pos, kv, sdesc, write_sdesc, is_global, B, K);
+}
+
+__global__ void __launch_bounds__(128) k_ink_post_qkv_multichain(
+    float* __restrict__ q,                  // [B*K, 24, 128] in/out
+    const float* __restrict__ q_scale, int q_scale_elems,
+    const float* __restrict__ k_raw,        // [B*K, 8, 128]
+    const float* __restrict__ v_raw,        // [B*K, 8, 128]
+    const float* __restrict__ sw_k,         // [1024, 4]
+    const float* __restrict__ sw_v,         // [1024, 4]
+    const float* __restrict__ k_dyn,        // [B*K, 8, 4] or nullptr
+    const float* __restrict__ v_dyn,        // [B*K, 8, 4] or nullptr
+    float* __restrict__ hist_k_pool,        // [max_slots, 3, 1024]
+    float* __restrict__ hist_v_pool,        // [max_slots, 3, 1024]
+    uint16_t* __restrict__ stage_sconv,     // [B, K, kInkSconvCh] BF16 or nullptr
+    float* __restrict__ r,                  // [B*K, 24, 16] in/out
+    const float* __restrict__ r_scale, int r_scale_elems,
+    const int32_t* __restrict__ slot_ids,   // [B]
+    const int32_t* __restrict__ base_pos,   // [B]
+    InkKvVisitDesc kv,
+    InkKvVisitDesc sdesc,
+    bool write_sdesc,
+    bool is_global,
+    int B, int K) {
+    ink_post_qkv_multichain_impl<-1>(
+        q, q_scale, q_scale_elems, k_raw, v_raw, sw_k, sw_v, k_dyn, v_dyn,
+        hist_k_pool, hist_v_pool, stage_sconv, r, r_scale, r_scale_elems,
+        slot_ids, base_pos, kv, sdesc, write_sdesc, is_global, B, K);
+}
+
+template <int FMT>
+inline void ink_post_qkv_multichain_launch_one(
+    dim3 g, cudaStream_t st,
+    float* q, const float* q_scale, int q_scale_elems,
+    const float* k_raw, const float* v_raw, const float* sw_k, const float* sw_v,
+    const float* k_dyn, const float* v_dyn, float* hist_k_pool, float* hist_v_pool,
+    uint16_t* stage_sconv, float* r, const float* r_scale, int r_scale_elems,
+    const int32_t* slot_ids, const int32_t* base_pos,
+    InkKvVisitDesc kv, InkKvVisitDesc sdesc, bool write_sdesc, bool is_global, int B, int K) {
+    k_ink_post_qkv_multichain_t<FMT><<<g, 128, 0, st>>>(
+        q, q_scale, q_scale_elems, k_raw, v_raw, sw_k, sw_v, k_dyn, v_dyn,
+        hist_k_pool, hist_v_pool, stage_sconv, r, r_scale, r_scale_elems,
+        slot_ids, base_pos, kv, sdesc, write_sdesc, is_global, B, K);
+}
+
+inline void launch_ink_post_qkv_multichain(
+    dim3 g, cudaStream_t st,
+    float* q, const float* q_scale, int q_scale_elems,
+    const float* k_raw, const float* v_raw, const float* sw_k, const float* sw_v,
+    const float* k_dyn, const float* v_dyn, float* hist_k_pool, float* hist_v_pool,
+    uint16_t* stage_sconv, float* r, const float* r_scale, int r_scale_elems,
+    const int32_t* slot_ids, const int32_t* base_pos,
+    InkKvVisitDesc kv, InkKvVisitDesc sdesc, bool write_sdesc, bool is_global, int B, int K) {
+    INK_KV_DISPATCH_EXT_FMT(
+        kv.kv_fmt,
+        (k_ink_post_qkv_multichain<<<g, 128, 0, st>>>(
+            q, q_scale, q_scale_elems, k_raw, v_raw, sw_k, sw_v, k_dyn, v_dyn,
+            hist_k_pool, hist_v_pool, stage_sconv, r, r_scale, r_scale_elems,
+            slot_ids, base_pos, kv, sdesc, write_sdesc, is_global, B, K)),
+        ink_post_qkv_multichain_launch_one,
+        g, st, q, q_scale, q_scale_elems, k_raw, v_raw, sw_k, sw_v, k_dyn, v_dyn,
+        hist_k_pool, hist_v_pool, stage_sconv, r, r_scale, r_scale_elems,
+        slot_ids, base_pos, kv, sdesc, write_sdesc, is_global, B, K);
 }
 
 }  // namespace strata::ink

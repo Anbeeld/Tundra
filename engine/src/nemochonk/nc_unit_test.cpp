@@ -2122,6 +2122,7 @@ static bool test_peer_link_decision() {
 
 static bool test_dsa_kv_quant_parity() {
     if (nc_kv_row_bytes(256, NcKvType::BF16) != 512 ||
+        nc_kv_row_bytes(256, NcKvType::FP8) != 256 ||
         nc_kv_row_bytes(256, NcKvType::Q8_0) != 272 ||
         nc_kv_row_bytes(256, NcKvType::Q4_0) != 144) {
         std::printf("[FAIL] nc_kv_row_bytes mismatch\n");
@@ -2165,6 +2166,7 @@ static bool test_dsa_kv_quant_parity() {
 
     void *d_k_in = nullptr, *d_v_in = nullptr, *d_q = nullptr, *d_sp = nullptr;
     void *d_k_bf16 = nullptr, *d_v_bf16 = nullptr;
+    void *d_k_fp8 = nullptr, *d_v_fp8 = nullptr, *d_o_fp8 = nullptr;
     void *d_k_q8 = nullptr, *d_v_q8 = nullptr;
     void *d_k_q4 = nullptr, *d_v_q4 = nullptr;
     void *d_o_bf16 = nullptr, *d_o_q8 = nullptr, *d_o_q4 = nullptr;
@@ -2176,6 +2178,9 @@ static bool test_dsa_kv_quant_parity() {
     cudaMalloc(&d_sp, h_sparse.size() * sizeof(int32_t));
     cudaMalloc(&d_k_bf16, (size_t)kv_len * nc_kv_row_bytes(head_dim, NcKvType::BF16));
     cudaMalloc(&d_v_bf16, (size_t)kv_len * nc_kv_row_bytes(head_dim, NcKvType::BF16));
+    cudaMalloc(&d_k_fp8, (size_t)kv_len * nc_kv_row_bytes(head_dim, NcKvType::FP8));
+    cudaMalloc(&d_v_fp8, (size_t)kv_len * nc_kv_row_bytes(head_dim, NcKvType::FP8));
+    cudaMalloc(&d_o_fp8, h_q.size() * 2);
     cudaMalloc(&d_k_q8, (size_t)kv_len * nc_kv_row_bytes(head_dim, NcKvType::Q8_0));
     cudaMalloc(&d_v_q8, (size_t)kv_len * nc_kv_row_bytes(head_dim, NcKvType::Q8_0));
     cudaMalloc(&d_k_q4, (size_t)kv_len * nc_kv_row_bytes(head_dim, NcKvType::Q4_0));
@@ -2201,7 +2206,14 @@ static bool test_dsa_kv_quant_parity() {
     nc_kv_cache_append((const __nv_bfloat16*)d_k_in, (const __nv_bfloat16*)d_v_in, d_k_q4, d_v_q4, 0, 600, head_dim, 0, NcKvType::Q4_0);
     nc_kv_cache_append((const __nv_bfloat16*)d_k_in + 600 * head_dim, (const __nv_bfloat16*)d_v_in + 600 * head_dim, d_k_q4, d_v_q4, 600, 40, head_dim, 0, NcKvType::Q4_0);
 
-    auto run_and_cos = [&](const int32_t* sp, double& cos_q8, double& cos_q4) {
+    for (int start : {0, 600})
+        nc_kv_cache_append(static_cast<const __nv_bfloat16*>(d_k_in) + start * head_dim,
+                           static_cast<const __nv_bfloat16*>(d_v_in) + start * head_dim,
+                           d_k_fp8, d_v_fp8, start, start ? 40 : 600, head_dim, 0, NcKvType::FP8);
+    auto run_and_cos = [&](const int32_t* sp, double& cos_q8, double& cos_q4, double& cos_fp8) {
+        nc_mqa_attention(static_cast<const __nv_bfloat16*>(d_q), d_k_fp8, d_v_fp8, sp, topk,
+                         static_cast<__nv_bfloat16*>(d_o_fp8), static_cast<float*>(d_split_o),
+                         static_cast<float*>(d_split_ml), kv_len - 1, 1, n_heads, head_dim, 0, nullptr, NcKvType::FP8);
         nc_mqa_attention((const __nv_bfloat16*)d_q, d_k_bf16, d_v_bf16, sp, topk, (__nv_bfloat16*)d_o_bf16, (float*)d_split_o, (float*)d_split_ml, kv_len - 1, 1, n_heads, head_dim, 0, nullptr, NcKvType::BF16);
         nc_mqa_attention((const __nv_bfloat16*)d_q, d_k_q8,   d_v_q8,   sp, topk, (__nv_bfloat16*)d_o_q8,   (float*)d_split_o, (float*)d_split_ml, kv_len - 1, 1, n_heads, head_dim, 0, nullptr, NcKvType::Q8_0);
         nc_mqa_attention((const __nv_bfloat16*)d_q, d_k_q4,   d_v_q4,   sp, topk, (__nv_bfloat16*)d_o_q4,   (float*)d_split_o, (float*)d_split_ml, kv_len - 1, 1, n_heads, head_dim, 0, nullptr, NcKvType::Q4_0);
@@ -2221,23 +2233,59 @@ static bool test_dsa_kv_quant_parity() {
         };
         cos_q8 = calc_cos(o_b, o_8);
         cos_q4 = calc_cos(o_b, o_4);
+        cudaMemcpy(o_8.data(), d_o_fp8, h_q.size() * 2, cudaMemcpyDeviceToHost);
+        cos_fp8 = calc_cos(o_b, o_8);
     };
 
     double c8_dense = 0.0, c4_dense = 0.0, c8_sp = 0.0, c4_sp = 0.0;
-    run_and_cos(nullptr, c8_dense, c4_dense);
-    run_and_cos((const int32_t*)d_sp, c8_sp, c4_sp);
+    double fp8_dense = 0.0, fp8_sp = 0.0;
+    run_and_cos(nullptr, c8_dense, c4_dense, fp8_dense);
+    run_and_cos((const int32_t*)d_sp, c8_sp, c4_sp, fp8_sp);
 
     cudaFree(d_k_in); cudaFree(d_v_in); cudaFree(d_q); cudaFree(d_sp);
     cudaFree(d_k_bf16); cudaFree(d_v_bf16);
+    cudaFree(d_k_fp8); cudaFree(d_v_fp8); cudaFree(d_o_fp8);
     cudaFree(d_k_q8); cudaFree(d_v_q8);
     cudaFree(d_k_q4); cudaFree(d_v_q4);
     cudaFree(d_o_bf16); cudaFree(d_o_q8); cudaFree(d_o_q4);
     cudaFree(d_split_o); cudaFree(d_split_ml);
 
-    bool pass = (c8_dense > 0.9995 && c4_dense > 0.985 && c8_sp > 0.9995 && c4_sp > 0.985);
+    std::printf("DSA FP8 E4M3 dense cos=%.6f sparse cos=%.6f\n", fp8_dense, fp8_sp);
+    bool pass = (c8_dense > 0.9995 && c4_dense > 0.985 && c8_sp > 0.9995 && c4_sp > 0.985 &&
+                 fp8_dense > 0.995 && fp8_sp > 0.995);
     std::printf("[%s] DSA KV quant parity (dense: Q8_0 cos=%.6f, Q4_0 cos=%.6f | sparse: Q8_0 cos=%.6f, Q4_0 cos=%.6f)\n",
                 pass ? "PASS/CHECK" : "FAIL", c8_dense, c4_dense, c8_sp, c4_sp);
     return pass;
+}
+
+static bool test_index_width(int D, int heads) {
+    // The portable index is BF16 even for quantized K/V. Check nonzero
+    // offsets and both sides of the vector scorer's shape restrictions.
+    constexpr int N = 5, T = 3;
+    std::vector<uint16_t> k(N * D), q(T * heads * D, f32_to_bf16(1));
+    for (int j = 0; j < N; ++j)
+        for (int i = 0; i < D; ++i) k[j * D + i] = f32_to_bf16(i % 32 == 31 ? float(j - 1) : 0.f);
+    __nv_bfloat16 *dk, *dq, *cache;
+    float* scores;
+    cudaMalloc(&dk, k.size() * 2);
+    cudaMalloc(&dq, q.size() * 2);
+    cudaMalloc(&scores, T * N * sizeof(float));
+    cudaMalloc(&cache, k.size() * 2);
+    cudaMemcpy(dk, k.data(), k.size() * 2, cudaMemcpyHostToDevice);
+    cudaMemcpy(dq, q.data(), q.size() * 2, cudaMemcpyHostToDevice);
+    nc_idx_k_cache_append(dk, cache, 0, 2, D, 0);
+    nc_idx_k_cache_append(dk + 2 * D, cache, 2, N - 2, D, 0);
+    nc_dsa_indexer_topk(dq, dq, cache, scores, nullptr, N - T, T, heads, D, 1, 0, nullptr, true, true);
+    float got[T * N] = {};
+    bool ok = cudaMemcpy(got, scores, sizeof(got), cudaMemcpyDeviceToHost) == cudaSuccess;
+    for (int t = 0; t < T; ++t)
+        for (int j = 0; j <= N - T + t; ++j) {
+            const float want = float((D / 32) * heads * std::max(0, j - 1)) / std::sqrt(float(D * heads));
+            ok &= std::fabs(got[t * N + j] - want) < .002f;
+        }
+    cudaFree(dk); cudaFree(dq); cudaFree(scores); cudaFree(cache);
+    std::printf("[%s] BF16 index width=%d heads=%d and append offsets\n", ok ? "PASS/CHECK" : "FAIL", D, heads);
+    return ok;
 }
 
 // MTP speculative sampling (nc_sampling.hpp) must emit tokens distributed exactly as plain sampling with the same
@@ -3187,6 +3235,7 @@ int main() {
     ok &= test_dsa_indexer_tc_parity();
     ok &= test_dense_bf16_prefill_cache();
     ok &= test_dsa_kv_quant_parity();
+    ok &= test_index_width(64, 2) && test_index_width(128, 4) && test_index_width(192, 9);
     ok &= test_mtp_spec_sampling_single_step();
     ok &= test_mtp_spec_sampling_chain();
     ok &= test_tekken_consecutive_turns();

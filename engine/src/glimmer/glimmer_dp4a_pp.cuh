@@ -163,11 +163,7 @@ struct alignas(16) Bk64Stage<BM, BN, 0> {
 };
 
 template <int BM, int BN, int TM, int TN, int MIN_BLOCKS, bool PAD_POW2>
-#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 800)
-__global__ void __launch_bounds__((BM / TM) * (BN / TN))
-#else
 __global__ void __launch_bounds__((BM / TM) * (BN / TN), MIN_BLOCKS)
-#endif
 k_dp4a_prefill_q4k_bk64_v2(
     const uint8_t* __restrict__ weights,
     const Q81Block* __restrict__ xq,
@@ -340,7 +336,12 @@ k_dp4a_prefill_q4k_bk64_v2(
 #pragma unroll
         for (int mh = 0; mh < M_HALVES; ++mh) {
             const int m_off = mh * 64 + tx * 4;
-            mma_4x4_sb<8>(acc[mh],
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800)
+            constexpr int K4_U = (M_HALVES > 1) ? 4 : 8;
+#else
+            constexpr int K4_U = 8;
+#endif
+            mma_4x4_sb<K4_U>(acc[mh],
                           &sc.sW[0][m_off], BM,
                           &sc.sX[0][n_off], BN,
                           &sc.s_dsc[0][m_off], &sc.s_ndmin[0][m_off],
@@ -406,7 +407,12 @@ k_dp4a_prefill_q4k_bk64_v2(
 #pragma unroll
         for (int mh = 0; mh < M_HALVES; ++mh) {
             const int m_off = mh * 64 + tx * 4;
-            mma_4x4_sb<8>(acc[mh],
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 800)
+            constexpr int K4_U = (M_HALVES > 1) ? 4 : 8;
+#else
+            constexpr int K4_U = 8;
+#endif
+            mma_4x4_sb<K4_U>(acc[mh],
                           &sc.sW[8][m_off], BM,
                           &sc.sX[8][n_off], BN,
                           &sc.s_dsc[1][m_off], &sc.s_ndmin[1][m_off],

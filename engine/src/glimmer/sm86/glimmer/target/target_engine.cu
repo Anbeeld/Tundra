@@ -84,6 +84,7 @@ void Engine::shadow(int m,cudaStream_t s,bool output) {
         auto a=c.layers[i];
         Cache kv{w.keys[i],w.values[i],&w.state->pos,c.bucket,c.heads,i%4==3,&w.state->error,w.wide_kv,w.cells};
         kv.fine=w.fine;
+        kv.fmt=w.kv_fmt;
         linear.project(Op::qkvg,i,m,hidden,w,s);
         linear.mark("attn");
         bool tp=c.heads<32;

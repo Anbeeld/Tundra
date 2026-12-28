@@ -202,9 +202,11 @@ def _qwen4_metal_plan(folder: Path, build: str, model_name: str, context: int, k
 
 def plan(*, family: str, model: str, model_dir: Path, data_dir: Path, src: Path, context: int, kv: str | None, model_name: str, family_def: dict,
          log: Path, backend: str | None, vram_gb: float = 0.0, notes: list | None = None, pack_name: str | None = None,
-         drafting: str | None = None, platform: str | None = None, ram_gb: float = 0.0, pin_half: bool | None = None, ple: str | None = None, loop: str | None = None) -> tuple[dict | None, list[str]]:
+         drafting: str | None = None, platform: str | None = None, ram_gb: float = 0.0, pin_half: bool | None = None, ple: str | None = None, loop: str | None = None,
+         kv_type: str | None = None) -> tuple[dict | None, list[str]]:
     """(config, problems): the config to write, or None with plain-words problems (what is missing). `pack_name`: the pack folder under
-    packs/ (default the model's name in lower case; Gyro's is its tag, gyro-gyro-s)."""
+    packs/ (default the model's name in lower case; Gyro's is its tag, gyro-gyro-s). `kv_type`: a K/V format this launch named
+    (--kv-type; NemoChonk: its plan counts the row the engine stores, nemochonk_fit)."""
     problems: list[str] = []
     if family == "inkling-2-mini":
         from strata_cli.launch import settings as S
@@ -332,7 +334,7 @@ def plan(*, family: str, model: str, model_dir: Path, data_dir: Path, src: Path,
         mac = str(backend or "").lower() == "metal"                           # the Metal engine: --model PACK --ctx N [--spec-pack DMTP5], no pictures; drafting on by default when the shard is there
         word = str(drafting or "").strip().lower()
         pl = nemochonk_fit.launch_plan(build, gpus, float(ram_gb or 64.0), backend="metal" if mac else "cuda", ctx=context, kv=kv if kv in nemochonk_family.KV_FORMATS else nemochonk_family.DEFAULT_KV, vision=vis is not None,
-                                       dmtp5=("on" if word in ("on", "mtp") else "off" if (word == "off" or not mac) else None), dmtp5_path=dm, vision_path=vis)
+                                       dmtp5=("on" if word in ("on", "mtp") else "off" if (word == "off" or not mac) else None), dmtp5_path=dm, vision_path=vis, kv_type=kv_type)
         serve_tok = nemochonk_family.serve_tokenizer_dir(tokenizer, data_dir=data_dir) if (nemochonk_family.is_ncx_model_path(native) and tokenizer.name == nemochonk_family.TOKENIZER_DIR) else tokenizer
         cfg = {"exe": f"component:{nemochonk_family.COMPONENT}", "args": ["--model", str(native), *pl["args"]], "cwd": str(src), "tokenizer": str(serve_tok),
                "model_name": model_name, "arch": nemochonk_family.ARCH, "log": str(log), "lib_dirs": [], "port": 8080, "drafting": "off", "family": nemochonk_family.FAMILY}

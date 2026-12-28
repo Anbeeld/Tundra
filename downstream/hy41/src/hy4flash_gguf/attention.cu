@@ -455,7 +455,7 @@ void mla_project(const float* cur, const void* wq_a, int wq_a_type, const float*
     // The rope half is channels [qk_head - n_rot, qk_head) of each head. Gathered contiguous first, which is
     // the shape the reference's roped view comes out as.
     const int nope = qk_head - n_rot;
-    out.appended = compact && cache && cache->q8 && layer >= 0 && layer < cache->n_blocks &&
+    out.appended = compact && cache && cache->legacy_q8() && layer >= 0 && layer < cache->n_blocks &&
                    append_at && !image.axes && kv_lora == 512 && n_rot == 64 &&
                    cache->kv_lora == kv_lora && cache->n_rot == n_rot;
     out.nope_q8 = !out.peer_query && out.appended && nope == 192 && n_tok <= 8 ? absorb_q8 : nullptr;
@@ -1434,13 +1434,17 @@ void mma_launch(int prec, int max_kv, const float* q_absorbed, const float* q_pe
                 int n_head, int n_tok, int n_kv, int n_split, const int32_t* d_n_kv, const int32_t* q_pos, const int32_t* kv_pos,
                 int causal_window, float kq_scale, float* part, float* pmd, void* stream, const uint32_t* sel_mask, int mask_words,
                 const int32_t* sel_slots, int n_sel, bool per_query, int ring_mask, bool kv_pos_linear, const uint8_t* tree_mask,
-                void* window_image, std::size_t window_bytes) {
+                void* window_image, std::size_t window_bytes, int storage) {
     namespace sk = strata::hy41_mla;
     sk::MlaLatentArgs a;
     a.n_head = n_head; a.n_tok = n_tok; a.R = kv_lora; a.P = n_rot; a.scale = kq_scale;
     a.q_abs = q_absorbed; a.qa_tok = kv_lora; a.qa_head = (int64_t) n_tok * kv_lora;
     a.q_rope = q_pe; a.qr_tok = (int64_t) n_head * n_rot; a.qr_head = n_rot;
-    if constexpr (std::is_same<KvT, __half>::value) {
+    if (kv_native_layout(storage)) {
+        a.type = static_cast<sk::MlaCacheType>(storage);
+        a.lat = kv_cmpr;
+        a.lat_stride = kv_cache_lat_row_bytes(kv_lora, storage);
+    } else if constexpr (std::is_same<KvT, __half>::value) {
         a.type = sk::MlaCacheType::kF16;
         a.lat = kv_cmpr; a.lat_stride = kv_lora;
     } else if constexpr (std::is_same<KvT, KvQ8>::value) {
@@ -1450,7 +1454,8 @@ void mma_launch(int prec, int max_kv, const float* q_absorbed, const float* q_pe
     } else {
         throw std::runtime_error("mla_attention: the tensor-core kernel serves FP16 and Q8_0 latent rows only");
     }
-    a.pe = k_pe; a.pe_stride = n_rot;
+    a.pe = k_pe;
+    a.pe_stride = kv_native_layout(storage) ? int64_t(kv_cache_pe_row_bytes(n_rot, storage)) : n_rot;
     a.n_kv = n_kv;
     if (d_n_kv != nullptr) { a.n_kv_dev = d_n_kv; a.n_kv_dev_stride = per_query ? 1 : 0; }
     // A gathered list stores slot t*n_sel+i, not an absolute position.
@@ -1472,7 +1477,7 @@ void mma_launch(int prec, int max_kv, const float* q_absorbed, const float* q_pe
     a.window_bytes=window_bytes;
     a.precision = prec <= 1 ? sk::MlaPrecision::kTcFast : sk::MlaPrecision::kTcSplit;
     a.use_pdl = true;
-    if (flash86::launch(a, static_cast<cudaStream_t>(stream))) return;
+    if (!kv_native_layout(storage) && flash86::launch(a, static_cast<cudaStream_t>(stream))) return;
     const cudaError_t e = sk::mla_latent_attn_partials(a, static_cast<cudaStream_t>(stream));
     if (e != cudaSuccess)
         throw std::runtime_error(std::string("mla_attention: mla_latent_attn_partials failed: ") + cudaGetErrorString(e));
@@ -1625,7 +1630,7 @@ void mla_attention_t(const float* q_absorbed, const float* q_pe, const KvT* kv_c
                    int causal_window, float kq_scale, float* out, void* scratch, void* stream,
                    int kv_stride, const int32_t* d_n_kv, const int32_t* sel, int n_sel, int max_sel,
                    const MlaPerQuery* pq, int ring_mask, bool kv_pos_linear, bool sel_is_slots,
-                   float* deferred_latent, int plan_heads) {
+                   float* deferred_latent, int plan_heads, int storage) {
     if (q_absorbed == nullptr || q_pe == nullptr || kv_cmpr == nullptr || k_pe == nullptr || wv_b == nullptr ||
         q_pos == nullptr || (!sel_is_slots && !(kv_pos_linear && causal_window > 0) && kv_pos == nullptr) ||
         out == nullptr || scratch == nullptr || stream == nullptr)
@@ -1651,6 +1656,8 @@ void mla_attention_t(const float* q_absorbed, const float* q_pe, const KvT* kv_c
     const bool fused = attn_fused_on() && kv_lora <= 4 * kBlock;
     // Use tensor cores only for supported head geometry and device capabilities.
     const bool mma = fused && mla_mma_usable(kv_lora, n_rot, n_head, !std::is_same<KvT, float>::value);
+    if (kv_native_layout(storage) && !mma)
+        throw std::runtime_error("Hy4.1 packed KV needs tensor-core attention (sm_80+)");
     if (ring_mask != 0 && !mma)
         throw std::runtime_error(
             "mla_attention: SWA circular ring buffer requires the tensor-core attention kernel (F16/Q8_0 on sm_80+)");
@@ -1803,7 +1810,7 @@ void mla_attention_t(const float* q_absorbed, const float* q_pe, const KvT* kv_c
                             sel_is_slots ? 0 : causal_window, kq_scale, part, pmd, stream, sel_mask,
                             mask_words, active_sel, n_sel, pq != nullptr,
                             sel_is_slots ? 0 : ring_mask, sel_is_slots ? false : kv_pos_linear,
-                            pq ? pq->tree_mask : nullptr,image,image_size);
+                            pq ? pq->tree_mask : nullptr,image,image_size,storage);
         } else
 #endif
         // The scalar split kernels below do not read the mask; the check beside `mma` has already refused a
@@ -1839,7 +1846,7 @@ void mla_attention_t(const float* q_absorbed, const float* q_pe, const KvT* kv_c
             const char* v = std::getenv("STRATA_HY4_FLASH_SPLIT_CHECK");
             return v != nullptr && std::atoi(v) != 0;
         }();
-        if (scheck && pq == nullptr) {   // the one-block kernel has no per-query count
+        if (scheck && pq == nullptr && !kv_native_layout(storage)) { // no packed scalar reference
             const std::size_t n = (std::size_t) kv_lora * n_tok * n_head;
             std::vector<float> a(n), b(n);
             cudaStreamSynchronize(static_cast<cudaStream_t>(stream));
@@ -1979,20 +1986,22 @@ void mla_attention(const float* q_absorbed, const float* q_pe, const void* kv_cm
                               static_cast<const __half*>(k_pe), sinks, wv_b, wv_b_type, kv_lora, n_rot,
                               v_head, n_head, n_tok, n_kv, q_pos, kv_pos, causal_window, kq_scale, out,
                               scratch, stream, kv_stride, d_n_kv, sel, n_sel, max_sel, per_query,
-                              ring_mask, kv_pos_linear, sel_is_slots, deferred_latent, plan_heads);
-    } else if (kv_format == kKvF16) {
+                              ring_mask, kv_pos_linear, sel_is_slots, deferred_latent, plan_heads, kv_format);
+    } else if (kv_format == kKvF16 || kv_native_layout(kv_format)) {
+        // Share only the host plan. Packed rows are opaque until the
+        // specialized tensor-core loader expands an eight-value fragment.
         mla_attention_t<__half>(q_absorbed, q_pe, static_cast<const __half*>(kv_cmpr),
                                 static_cast<const __half*>(k_pe), sinks, wv_b, wv_b_type, kv_lora, n_rot,
                                 v_head, n_head, n_tok, n_kv, q_pos, kv_pos, causal_window, kq_scale, out,
                                 scratch, stream, kv_stride, d_n_kv, sel, n_sel, max_sel, per_query,
-                                ring_mask, kv_pos_linear, sel_is_slots, deferred_latent, plan_heads);
-    } else {
+                                ring_mask, kv_pos_linear, sel_is_slots, deferred_latent, plan_heads, kv_format);
+    } else if (kv_format == kKvF32) {
         mla_attention_t<float>(q_absorbed, q_pe, static_cast<const float*>(kv_cmpr),
                                static_cast<const float*>(k_pe), sinks, wv_b, wv_b_type, kv_lora, n_rot,
                                v_head, n_head, n_tok, n_kv, q_pos, kv_pos, causal_window, kq_scale, out,
                                scratch, stream, kv_stride, d_n_kv, sel, n_sel, max_sel, per_query,
-                               ring_mask, kv_pos_linear, sel_is_slots, deferred_latent, plan_heads);
-    }
+                               ring_mask, kv_pos_linear, sel_is_slots, deferred_latent, plan_heads, kv_format);
+    } else throw std::invalid_argument("mla_attention: invalid KV format");
 }
 
 namespace {

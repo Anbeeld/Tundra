@@ -757,7 +757,7 @@ bool DflyDrafter::bind(const DenseResidency& res, KvCache& cache, std::string& e
         return false;
     }
     if (kv_format(cache) == kKvF32 || cache.kv_lora != m.kv_lora || cache.n_rot != m.n_rot) {
-        err = "dfly bind: the KV cache must be F16 or Q8_0 with the drafter's latent and rope widths";
+        err = "dfly bind: the KV cache must be non-FP32 with the drafter's latent and rope widths";
         return false;
     }
     std::array<int, 5> layers = m.file_layers;
@@ -776,7 +776,7 @@ bool DflyDrafter::bind(const DenseResidency& res, KvCache& cache, std::string& e
     m.max_tokens = cache.max_tokens;
     m.pq_ok = true;
     for (int i = 0; i < 5; ++i)
-        m.pq_ok = m.pq_ok && mla_per_query_supported(m.kv_lora, m.n_rot, m.n_head, cache.fp16,
+        m.pq_ok = m.pq_ok && mla_per_query_supported(m.kv_lora, m.n_rot, m.n_head, cache.tensor_core(),
                                                      m.layer[i][L_K_B].type, m.layer[i][L_V_B].type);
     {
         int elems = 0, bytes = 0;
@@ -834,11 +834,11 @@ bool DflyDrafter::bind(const DenseResidency& res, KvCache& cache, std::string& e
 #ifdef STRATA_HY41_SM86_MOE
     const char* gather=std::getenv("STRATA_HY41_DFLY_LOCAL_KV");
     if (!gather) gather=std::getenv("TUNDRA_HY41_DFLY_LOCAL_KV");
-    if ((!gather || std::atoi(gather)) && m.pq_ok && cache.q8 && !cache.dsa_recent_slots &&
+    if ((!gather || std::atoi(gather)) && m.pq_ok && cache.tensor_core() && !cache.dsa_recent_slots &&
         m.kv_lora==512 && m.n_rot==64 &&
         std::any_of(cache.peer_owner.begin(),cache.peer_owner.end(),[](auto g) { return g!=0; })) {
-        plan.emplace_back(&m.window_lat,size_t(m.max_sel)*544);
-        plan.emplace_back(&m.window_rope,size_t(m.max_sel)*128);
+        plan.emplace_back(&m.window_lat,size_t(m.max_sel)*kv_cache_lat_row_bytes(m.kv_lora, cache.format));
+        plan.emplace_back(&m.window_rope,size_t(m.max_sel)*kv_cache_pe_row_bytes(m.n_rot, cache.format));
         std::fprintf(stderr,"HY41_DFLY_LOCAL_KV rows=%d\n",m.max_sel);
     }
     const char* fast = std::getenv("STRATA_HY41_DFLY_FAST_HEAD");
@@ -1204,7 +1204,9 @@ DflyResult DflyDrafter::Impl::run(int32_t anchor, int a, const DflyContext& ctx,
                 // row once, then mask the appended tail for each query.
                 const int cap=ctx.engaged ? max_tokens : std::min(max_tokens,max_sel);
                 const int* prefix=ctx.engaged ? (graph ? source_sel+i*max_sel : ctx.sel[i]) : nullptr;
-                check(tp::gather_window(kv_ptr[i],pe_ptr[i],544,128,cap,d_pos,w,prefix,selections,
+                const int lat_bytes = int(kv_cache_lat_row_bytes(kv_lora, cache->format));
+                const int pe_bytes = int(kv_cache_pe_row_bytes(n_rot, cache->format));
+                check(tp::gather_window(kv_ptr[i],pe_ptr[i],lat_bytes,pe_bytes,cap,d_pos,w,prefix,selections,
                                         window_lat,window_rope,d_sel,s),"gather draft window");
                 kv_view.kv_cmpr=window_lat;
                 kv_view.k_pe=window_rope;

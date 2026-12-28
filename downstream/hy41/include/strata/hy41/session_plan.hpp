@@ -3,8 +3,10 @@
 #include "tundra/core/execution_config.hpp"
 #include "strata/hy41/presets.hpp"
 #include "strata/hy41/companions.hpp"
+#include "strata/hy41/kv_format.hpp"
 #include <algorithm>
 #include <charconv>
+#include <optional>
 #include <stdexcept>
 
 namespace strata::hy41_flash {
@@ -27,7 +29,8 @@ struct SessionPlan {
         if (auto* s = launch_env("MAX_CONTEXT")) return parse_context(s);
         return 262144;
     }
-    explicit SessionPlan(const tundra::core::ExecutionConfig& config, int ranks, int requested_context = 0)
+    explicit SessionPlan(const tundra::core::ExecutionConfig& config, int ranks, int requested_context = 0,
+                         std::optional<KvFormat> kv = std::nullopt)
         : context(requested_context ? parse_context(std::to_string(requested_context)) : context_of(config)) {
         using namespace tundra::core;
         if (config.model_path.empty()) throw std::invalid_argument("Hy4.1 needs a GGUF file");
@@ -48,6 +51,8 @@ struct SessionPlan {
             args.push_back(std::move(value));
         };
         settings = tp_defaults(ranks, config.model_path, vision);
+        if (!kv) kv = kv_type_env();
+        if (kv) settings["STRATA_KV_TYPE"] = kv_format_name(*kv);
         if (ep) {
             settings.erase("STRATA_HY4_FLASH_EP_SLOTS");
             settings["STRATA_TP"] = "1";

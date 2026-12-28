@@ -1,5 +1,6 @@
 // engine/src/nemochonk/nc_kernels.cu - Multi-SM (sm_75..sm_120) roofline CUDA kernels for Mistral 5 NemoChonk.
 #include "nc_kernels.cuh"
+#include "../nc_kv_codec.cuh"
 #include "nc_dense_lowbit_sm86.cuh"
 #include "strata/kernels/dp4a.hpp"
 
@@ -1787,12 +1788,16 @@ void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                          const __nv_bfloat16* idx_k_cache,
                          float* score_scratch, int32_t* topk_out,
                          int pos_start, int T, int idx_heads, int idx_dim, int topk,
-                         cudaStream_t stream, const int* live, int capacity, bool ordered) {
+                         cudaStream_t stream, const int* live, int capacity, bool ordered, NcKvType idx_type) {
     int max_kv = live ? capacity : pos_start + T;
     float w_scale = 1.0f / sqrtf((float)(idx_dim * idx_heads));
     dim3 grid((max_kv + 3) / 4, T);
-    k_dsa_indexer_scores<<<grid, 128, 0, stream>>>(
-        q_idx, w_idx, idx_k_cache, score_scratch, pos_start, max_kv, idx_heads, w_scale, live);
+    if (idx_type == NcKvType::BF16)
+        k_dsa_indexer_scores<<<grid, 128, 0, stream>>>(
+            q_idx, w_idx, idx_k_cache, score_scratch, pos_start, max_kv, idx_heads, w_scale, live);
+    else
+        nc_kv::score(idx_type, q_idx, w_idx, idx_k_cache, score_scratch, pos_start, T,
+                     max_kv, idx_heads, w_scale, stream, live);
     if(ordered && topk==2048){
         k_dsa_stable<<<T,256,0,stream>>>(score_scratch,max_kv,topk_out,pos_start,topk,live);
         return;

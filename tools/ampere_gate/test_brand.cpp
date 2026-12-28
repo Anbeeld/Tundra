@@ -52,4 +52,15 @@ int main() {
     assert(strata::ds4::size_index_by_run());
     assert(!strata::ds4::flow_option("STRATA_DS4_FLOW_COPY_DMA", "DS4_FLOW_COPY_DMA"));
     assert(!std::strcmp(std::getenv("STRATA_TEST"), "0"));
+    for (const char* blank : {"", "  ", "\t\r\n\v\f"}) {
+        setenv("STRATA_KV_TYPE", "fp8", 1);
+        setenv(STRATA_BRAND_PREFIX "KV_TYPE", blank, 1);
+        import_brand_env();
+        assert(!std::getenv(STRATA_BRAND_PREFIX "KV_TYPE"));
+        assert(!std::strcmp(std::getenv("STRATA_KV_TYPE"), "fp8"));
+        assert(!std::strcmp(brand_getenv("KV_TYPE", "KV_TYPE"), "fp8"));
+    }
+    setenv(STRATA_BRAND_PREFIX "KV_TYPE", "q4", 1);
+    import_brand_env();
+    assert(!std::strcmp(std::getenv("STRATA_KV_TYPE"), "q4"));
 }

@@ -1,5 +1,6 @@
 // engine/src/nemochonk/nc_kernels.cuh - Native multi-SM (sm_75..sm_120) CUDA kernel interface for Mistral 5 NemoChonk.
 #pragma once
+#include "../nc_kv.hpp"
 
 #include <cublas_v2.h>
 #include <cuda_bf16.h>
@@ -177,7 +178,8 @@ void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                          const __nv_bfloat16* idx_k_cache,
                          float* score_scratch, int32_t* topk_out,
                          int pos_start, int T, int idx_heads, int idx_dim, int topk,
-                         cudaStream_t stream, const int* live = nullptr, int capacity = 0, bool ordered = false);
+                         cudaStream_t stream, const int* live = nullptr, int capacity = 0, bool ordered = false,
+                         NcKvType idx_type = NcKvType::BF16);
 
 void nc_mqa_attention(const __nv_bfloat16* q,
                       const __nv_bfloat16* k_cache, const __nv_bfloat16* v_cache,

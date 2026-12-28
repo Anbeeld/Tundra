@@ -865,7 +865,7 @@ class Catalog:
             from strata_control import nemochonk_fit
             from strata_control import nemochonk_family
             fmt = kv if kv in nemochonk_fit.KV_LAYER_BYTES else nemochonk_family.DEFAULT_KV                      # nothing said (or another model's word, int8 ...) is the engine's own default, bf16
-            return nemochonk_fit.kv_gib(tokens, fmt, dmtp5=False) * 1.073741824      # the 8 DSA layers' K/V by format (bf16 1152 B, q8_0 672, q4_0 416 a token and layer); the 32 GDP layers keep a fixed state
+            return nemochonk_fit.kv_gib(tokens, fmt, dmtp5=False) * 1.073741824      # the 8 DSA layers' K/V by format (bf16 1280 B, q8_0 800, q4_0 544 a token and layer, nemochonk_fit.KV_LAYER_BYTES); the 32 GDP layers keep a fixed state
         if family == "qwen4-35b-a3b":
             from strata_control import qwen4_fit
             return tokens * qwen4_fit.kv_bytes_per_token(kv) / 1e9           # the 10 full-attention layers' K/V by format; the 30 GDN layers keep a fixed state
@@ -886,7 +886,7 @@ class Catalog:
             return self.inkling_context(str(model or ""), hw)["context"]       # 128K, or the largest size that fits this computer (inkling_fit.default_context)
         return default_context.pick(self.contexts_for(family, model))
 
-    def inkling_context(self, model: str, hw: dict | None = None, ctx: int | None = None) -> dict:
+    def inkling_context(self, model: str, hw: dict | None = None, ctx: int | None = None, kv_type: str | None = None) -> dict:
         """Inkling-2-Mini's start context on this computer (owner, 2026-12-02): with `ctx` None the default, 128K or the largest size of the bucket list that fits this machine's memory
         ({"context", "stepped", "note"}: the note is the one plain line saying why it stepped down); with `ctx` named by the person, the check that refuses it with the number that would fit
         ({"fits", "fits_at", "message"}). The same planner as setup's (strata_control/inkling_fit.py); a failed look keeps 128K and accepts the named size."""
@@ -903,6 +903,8 @@ class Catalog:
             backend = "metal" if hw.get("mac") else {"amd": "hip", "intel": "sycl"}.get(vendor, "cuda" if gpus else None)
             arch = str(g0.get("arch") or "")
             kw = dict(backend=backend, sm=int(arch) if arch.isdigit() else None)
+            if kv_type:
+                kw["kv_type"] = kv_type                      # --kv-type named a K/V format: the plan counts its bits
             if unified:
                 vram = None
             else:

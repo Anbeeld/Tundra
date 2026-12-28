@@ -1,0 +1,356 @@
+#pragma once
+// Selectable KV-cache quantization policy, OCP FP8 E4M3FN re-export, and
+// deterministic per-rank VRAM budget planner for Muse-Glimmer 1.5 SM86.
+
+#include "../glimmer/kernels/kv_fp8_codec.cuh"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace glimmer {
+
+enum class KvChoice : int {
+    Auto = 0,
+    Fp16 = 1,
+    Bf16 = 2,
+    Fp8  = 3,
+    Q8   = 4,
+    Q4   = 5,
+};
+
+inline constexpr const char* kKvSupportedList =
+    "auto, fp16 (f16), bf16, fp8 (fp8_e4m3, e4m3, fp8_e4m3fn), q8 (int8, q8_0, i8), q4 (int4, q4_0, q4_1, i4)";
+
+inline const char* kv_choice_name(KvChoice c) noexcept {
+    switch (c) {
+        case KvChoice::Auto: return "auto";
+        case KvChoice::Fp16: return "fp16";
+        case KvChoice::Bf16: return "bf16";
+        case KvChoice::Fp8:  return "fp8";
+        case KvChoice::Q8:   return "q8";
+        case KvChoice::Q4:   return "q4";
+    }
+    return "auto";
+}
+
+// Trim leading/trailing ASCII whitespace only; internal spaces remain invalid (e.g. "q 8" is rejected).
+inline std::optional<KvChoice> parse_kv_choice(std::string_view raw) {
+    size_t b = 0;
+    size_t e = raw.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(raw[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(raw[e - 1]))) --e;
+    if (b == e) return std::nullopt;
+    std::string s;
+    s.reserve(e - b);
+    for (size_t i = b; i < e; ++i) {
+        s.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(raw[i]))));
+    }
+    if (s == "auto") return KvChoice::Auto;
+    if (s == "fp16" || s == "f16") return KvChoice::Fp16;
+    if (s == "bf16") return KvChoice::Bf16;
+    if (s == "fp8" || s == "fp8_e4m3" || s == "e4m3" || s == "fp8_e4m3fn") return KvChoice::Fp8;
+    if (s == "q8" || s == "int8" || s == "q8_0" || s == "i8") return KvChoice::Q8;
+    if (s == "q4" || s == "int4" || s == "q4_0" || s == "q4_1" || s == "i4") return KvChoice::Q4;
+    return std::nullopt;
+}
+
+struct KvResolution {
+    bool ok = true;
+    KvChoice choice = KvChoice::Auto;
+    bool explicit_source = false; // true when CLI or env explicitly requested a non-auto format
+    std::string source;           // "--kv-type", "--kv", "TUNDRA_KV_TYPE", ..., or "default"
+    std::string bad_value;
+};
+
+// Precedence: CLI > TUNDRA_KV_TYPE > STRATA_KV_TYPE > GLIMMER_KV > auto.
+// When cli_val is non-null (CLI flag was supplied), an empty string is rejected rather than falling through to env.
+inline KvResolution resolve_kv_choice(
+    const char* cli_val,
+    const char* tundra_env,
+    const char* strata_env,
+    const char* glimmer_env,
+    const char* cli_source = "--kv-type") {
+    if (cli_val != nullptr) {
+        const char* src = (cli_source && *cli_source) ? cli_source : "--kv-type";
+        auto parsed = parse_kv_choice(cli_val);
+        if (!parsed.has_value()) {
+            return KvResolution{false, KvChoice::Auto, false, src, cli_val};
+        }
+        return KvResolution{true, *parsed, *parsed != KvChoice::Auto, src, ""};
+    }
+    struct Entry {
+        const char* src;
+        const char* val;
+    };
+    const Entry order[3] = {
+        {"TUNDRA_KV_TYPE", tundra_env},
+        {"STRATA_KV_TYPE", strata_env},
+        {"GLIMMER_KV", glimmer_env},
+    };
+    for (const auto& e : order) {
+        if (!e.val || !*e.val) continue;
+        auto parsed = parse_kv_choice(e.val);
+        if (!parsed.has_value()) {
+            return KvResolution{false, KvChoice::Auto, false, e.src, e.val};
+        }
+        return KvResolution{true, *parsed, *parsed != KvChoice::Auto, e.src, ""};
+    }
+    return KvResolution{true, KvChoice::Auto, false, "default", ""};
+}
+
+// Default concrete KV choice when Auto is not decided by fit_memory().
+inline KvChoice kv_default_concrete(bool gguf_tiles) noexcept {
+    return gguf_tiles ? KvChoice::Q8 : KvChoice::Q4;
+}
+
+// GGUF q8 and q4 stay on the zero-regression 8-bit IMMA split8 path.
+inline bool kv_uses_split8(KvChoice c, bool gguf_tiles) noexcept {
+    const KvChoice concrete = (c == KvChoice::Auto) ? kv_default_concrete(gguf_tiles) : c;
+    return gguf_tiles && (concrete == KvChoice::Q8 || concrete == KvChoice::Q4);
+}
+
+// Muse-Glimmer has 2 KV heads total. At attention TP=1 each rank stores both heads;
+// at attention TP=2 or TP=4 each rank stores 1 full KV head (kr = ar * 2 / na -> 0,0,1,1).
+inline int kv_rank_divisor(int attention_tp) noexcept {
+    return std::min(std::max(1, attention_tp), 2);
+}
+
+// Exact total bytes/token across all 13 global NoPE layers (2 KV heads, head_dim=128).
+inline uint64_t kv_global_bytes_per_token(KvChoice c, bool gguf_tiles) noexcept {
+    const KvChoice concrete = (c == KvChoice::Auto) ? kv_default_concrete(gguf_tiles) : c;
+    if (gguf_tiles) {
+        switch (concrete) {
+            case KvChoice::Q8:   return 6968ull;  // 13 * (8576 * 2 / 32) KVBlock
+            case KvChoice::Q4:   return 5512ull;  // 13 * (6784 * 2 / 32) KVPacked
+            case KvChoice::Fp8:  return 6864ull;  // 13 * 4 * 132 KV128Fp8
+            case KvChoice::Bf16: return 13312ull; // 13 * 4 * 256 BF16
+            case KvChoice::Fp16: return 13312ull; // 13 * 4 * 256 FP16
+            case KvChoice::Auto: return 6968ull;
+        }
+    } else {
+        switch (concrete) {
+            case KvChoice::Q4:   return 4160ull;  // 13 * 4 * 80  KV32
+            case KvChoice::Q8:   return 7488ull;  // 13 * 4 * 144 KV32x8
+            case KvChoice::Fp8:  return 6864ull;  // 13 * 4 * 132 KV128Fp8
+            case KvChoice::Bf16: return 13312ull; // 13 * 4 * 256 BF16
+            case KvChoice::Fp16: return 13312ull; // 13 * 4 * 256 FP16
+            case KvChoice::Auto: return 4160ull;
+        }
+    }
+    return 6968ull;
+}
+
+// Exact total bytes across all 39 local SWA layers (2 KV heads, head_dim=128).
+inline uint64_t kv_local_ring_bytes(KvChoice c, bool gguf_tiles) noexcept {
+    if (kv_uses_split8(c, gguf_tiles)) {
+        // 39 layers * (ring8=2560 / 32) * 2 heads * sizeof(KVBlock)=8576 = 53,514,240 B
+        return 39ull * 2560ull * 536ull;
+    }
+    // 39 layers * (ring=2176) * 2 heads * 2 (K+V) * 256 B = 86,900,736 B
+    return 39ull * 2176ull * 1024ull;
+}
+
+inline uint64_t kv_global_total_bytes(KvChoice c, int capacity, bool gguf_tiles) noexcept {
+    const uint64_t pos = kv_uses_split8(c, gguf_tiles)
+        ? static_cast<uint64_t>(((capacity + 63) / 64) * 64)
+        : static_cast<uint64_t>(capacity);
+    return pos * kv_global_bytes_per_token(c, gguf_tiles);
+}
+
+inline uint64_t kv_total_bytes(KvChoice c, int capacity, bool gguf_tiles) noexcept {
+    return kv_global_total_bytes(c, capacity, gguf_tiles) + kv_local_ring_bytes(c, gguf_tiles);
+}
+
+inline uint64_t kv_global_rank_bytes(KvChoice c, int capacity, bool gguf_tiles, int attention_tp) noexcept {
+    return kv_global_total_bytes(c, capacity, gguf_tiles) / static_cast<uint64_t>(kv_rank_divisor(attention_tp));
+}
+
+inline uint64_t kv_local_rank_bytes(KvChoice c, bool gguf_tiles, int attention_tp) noexcept {
+    return kv_local_ring_bytes(c, gguf_tiles) / static_cast<uint64_t>(kv_rank_divisor(attention_tp));
+}
+
+inline uint64_t kv_rank_bytes(KvChoice c, int capacity, bool gguf_tiles, int attention_tp) noexcept {
+    return kv_global_rank_bytes(c, capacity, gguf_tiles, attention_tp) +
+           kv_local_rank_bytes(c, gguf_tiles, attention_tp);
+}
+
+// Exact GPU byte size of one weight slice, matching Arena::weight() for both GGUF tiles and packed INT4.
+inline uint64_t weight_slice_bytes(int rows, int col, int k, int ggml_type, int tile_bytes_val) noexcept {
+    const int phase = col % 256;
+    const uint64_t groups = static_cast<uint64_t>((phase + k + 255) / 256);
+    if (ggml_type == 30) {
+        return static_cast<uint64_t>(rows) * static_cast<uint64_t>(k) * 2ull;
+    }
+    if (ggml_type != 0) {
+        return (static_cast<uint64_t>(rows) / 8ull) * groups * static_cast<uint64_t>(tile_bytes_val);
+    }
+    // Packed INT4: 4-bit codes (rows * k / 2) + Params (4 B per group per row).
+    return (static_cast<uint64_t>(rows) * static_cast<uint64_t>(k)) / 2ull +
+           static_cast<uint64_t>(rows) * groups * 4ull;
+}
+
+inline bool is_valid_prefill_batch(int batch) noexcept {
+    return batch == 16 || batch == 64 || batch == 128 || batch == 256 || batch == 512;
+}
+
+struct FitMemoryInput {
+    double budget_mib = 0.0;
+    double weights_bytes = 0.0;      // Aggregate weights fallback when rank_weights_bytes == 0
+    double rank_weights_bytes = 0.0; // Exact heaviest-rank GPU weights (views, replicated fc/KV, edge tiles, embed)
+    int devices = 1;                 // Total ranks nr (1, 2, or 4)
+    int attention_tp = 0;            // Attention TP na (0 -> devices; hybrid uses nr=4, na=2)
+    int requested_capacity = 262144;
+    int forced_batch = 0;            // Nonzero when GLIMMER_PREFILL forces a fixed prefill width
+    bool has_draft = false;
+    bool allow_step_down = false;
+    bool gguf_tiles = true;
+    KvChoice requested_kv = KvChoice::Auto;
+};
+
+struct FitMemoryPlan {
+    bool ok = false;
+    int capacity = 0;
+    int batch = 128;
+    KvChoice choice = KvChoice::Q8;
+    double estimated_mib = 0.0;
+    double kv_mib = 0.0;
+    double global_kv_mib = 0.0;
+    double local_kv_mib = 0.0;
+    double usable_mib = 0.0;
+    int smallest_capacity = 0;
+    double smallest_needed_mib = 0.0;
+    std::string error;
+};
+
+inline std::array<double, 4> estimate_rank_memory_mib(
+    const FitMemoryInput& in, int cap, KvChoice choice, int batch) noexcept {
+    constexpr double kH = 6656.0;
+    constexpr double kI = 19968.0;
+    constexpr double kMiB = 1048576.0;
+    const int devices = std::max(1, in.devices);
+    const int attn_tp = (in.attention_tp > 0) ? in.attention_tp : devices;
+    const double rank_w = (in.rank_weights_bytes > 0.0)
+                              ? in.rank_weights_bytes
+                              : (in.weights_bytes / static_cast<double>(devices));
+    const double rank_gkv = static_cast<double>(kv_global_rank_bytes(choice, cap, in.gguf_tiles, attn_tp));
+    const double rank_lkv = static_cast<double>(kv_local_rank_bytes(choice, in.gguf_tiles, attn_tp));
+    const double rank_kv = rank_gkv + rank_lkv;
+    const double rows = static_cast<double>(batch) *
+                        (2.0 * (2.0 * kH + 3.0 * kI + 2.0 * 4096.0 + 2.0 * 256.0 + 5.0 * kH) +
+                         (in.has_draft ? 10.0 * kH : 0.0) +
+                         (devices > 1 ? 8.0 * kH : 0.0));
+    const double fixed = (24.0 + 48.0 + 16.0 + 14.0) * kMiB + (in.has_draft ? 48.0 * kMiB : 0.0);
+    const double total_mib = (rank_w + rank_kv + rows + fixed) / kMiB +
+                             (in.has_draft ? 755.0 : 685.0);
+    return {total_mib, rank_kv / kMiB, rank_gkv / kMiB, rank_lkv / kMiB};
+}
+
+// Validate across one or more requested topologies simultaneously, selecting a single
+// (capacity, batch, choice) that fits the heaviest rank of EVERY topology.
+inline FitMemoryPlan plan_gguf_memory_multi(const std::vector<FitMemoryInput>& topologies) {
+    if (topologies.empty()) {
+        FitMemoryPlan fail;
+        fail.error = "empty topology list";
+        return fail;
+    }
+    const auto& primary = topologies.front();
+    const double usable = primary.budget_mib * 0.96;
+
+    if (primary.forced_batch != 0 && !is_valid_prefill_batch(primary.forced_batch)) {
+        FitMemoryPlan fail;
+        fail.usable_mib = usable;
+        fail.error = "invalid GLIMMER_PREFILL width " + std::to_string(primary.forced_batch) +
+                     " (expected 16, 64, 128, 256, or 512)";
+        return fail;
+    }
+
+    std::vector<int> caps = {primary.requested_capacity};
+    if (primary.allow_step_down) {
+        for (int c : {131072, 65536, 32768, 16384, 8192}) {
+            if (c < primary.requested_capacity) caps.push_back(c);
+        }
+    }
+
+    std::vector<int> batches;
+    if (primary.forced_batch > 0) {
+        batches = {primary.forced_batch};
+    } else {
+        batches = {512, 256, 128};
+    }
+
+    // Preserve exact auto search order of b93c07edc: try Q8 then Q4 for GGUF, Q4 for packed INT4.
+    std::vector<KvChoice> candidates;
+    if (primary.requested_kv == KvChoice::Auto) {
+        candidates = primary.gguf_tiles ? std::vector<KvChoice>{KvChoice::Q8, KvChoice::Q4}
+                                        : std::vector<KvChoice>{KvChoice::Q4};
+    } else {
+        candidates = {primary.requested_kv};
+    }
+
+    auto worst_across_topos = [&](int cap, KvChoice choice, int batch) {
+        std::array<double, 4> worst = {-1.0, 0.0, 0.0, 0.0};
+        for (const auto& topo : topologies) {
+            const auto m = estimate_rank_memory_mib(topo, cap, choice, batch);
+            if (m[0] > worst[0]) worst = m;
+        }
+        return worst;
+    };
+
+    for (int cap : caps) {
+        for (int batch : batches) {
+            for (KvChoice choice : candidates) {
+                const auto m = worst_across_topos(cap, choice, batch);
+                if (m[0] > usable) continue;
+                FitMemoryPlan plan;
+                plan.ok = true;
+                plan.capacity = cap;
+                plan.batch = batch;
+                plan.choice = choice;
+                plan.estimated_mib = m[0];
+                plan.kv_mib = m[1];
+                plan.global_kv_mib = m[2];
+                plan.local_kv_mib = m[3];
+                plan.usable_mib = usable;
+                return plan;
+            }
+        }
+    }
+
+    FitMemoryPlan fail;
+    fail.ok = false;
+    fail.usable_mib = usable;
+    fail.smallest_capacity = caps.back();
+    const KvChoice min_choice = candidates.back();
+    const int min_batch = batches.back();
+    const auto m = worst_across_topos(fail.smallest_capacity, min_choice, min_batch);
+    fail.smallest_needed_mib = m[0];
+    fail.choice = min_choice;
+    fail.batch = min_batch;
+    fail.kv_mib = m[1];
+    fail.global_kv_mib = m[2];
+    fail.local_kv_mib = m[3];
+    const int deficit = std::max(1, static_cast<int>(fail.smallest_needed_mib - usable + 0.999));
+    fail.error = "needs about " + std::to_string(static_cast<int>(fail.smallest_needed_mib)) +
+                 " MiB per GPU (short by ~" + std::to_string(deficit) + " MiB of " +
+                 std::to_string(static_cast<int>(usable)) + " MiB usable) for context " +
+                 std::to_string(fail.smallest_capacity) + " with KV " + kv_choice_name(min_choice) +
+                 (primary.forced_batch > 0
+                      ? (" and GLIMMER_PREFILL=" + std::to_string(primary.forced_batch))
+                      : "") +
+                 (primary.has_draft
+                      ? ", try --specdec off with tundra serve, --no-draft with the standalone runner, or a smaller quantization"
+                      : ", lower --max-ctx, try --kv-type q4, or use a smaller quantization");
+    return fail;
+}
+
+inline FitMemoryPlan plan_gguf_memory(const FitMemoryInput& in) {
+    return plan_gguf_memory_multi({in});
+}
+
+} // namespace glimmer

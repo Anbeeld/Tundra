@@ -210,8 +210,51 @@ __global__ void __launch_bounds__(128) k_ink_kv_write_tier2_page(
     const float kv_val = k_in[((size_t)m * kInkKVHeads + h) * kInkHeadDim + d];
     const float vv_val = v_in[((size_t)m * kInkKVHeads + h) * kInkHeadDim + d];
     __shared__ float sk[4], sv[4];
-    ink_kv_store_128(page_desc, sl, p, h, d, kv_val, true, sk);
-    ink_kv_store_128(page_desc, sl, p, h, d, vv_val, false, sv);
+    ink_kv_store_128_legacy(page_desc, sl, p, h, d, kv_val, true, sk);
+    ink_kv_store_128_legacy(page_desc, sl, p, h, d, vv_val, false, sv);
+}
+
+template <int FMT>
+__global__ void __launch_bounds__(128) k_ink_kv_write_tier2_page_t(
+    const float* __restrict__ k_in,
+    const float* __restrict__ v_in,
+    const int32_t* __restrict__ slots,
+    int slot0,
+    const int32_t* __restrict__ pos,
+    InkKvVisitDesc page_desc,
+    int page_start,
+    int M) {
+    const int m = blockIdx.y;
+    const int h = blockIdx.x;
+    const int d = threadIdx.x;
+    if (m >= M || h >= kInkKVHeads) return;
+
+    const int sl = slots ? slots[m] : slot0;
+    const int p = pos[m];
+    if (p < page_start || p >= page_desc.cap_pos) return;
+    const float kv_val = k_in[((size_t)m * kInkKVHeads + h) * kInkHeadDim + d];
+    const float vv_val = v_in[((size_t)m * kInkKVHeads + h) * kInkHeadDim + d];
+    __shared__ float sk[4], sv[4];
+    ink_kv_store_128_fmt<FMT>(page_desc, sl, p, h, d, kv_val, true, sk);
+    ink_kv_store_128_fmt<FMT>(page_desc, sl, p, h, d, vv_val, false, sv);
+}
+
+template <int FMT>
+inline void ink_kv_write_tier2_page_launch_one(
+    dim3 g, cudaStream_t st,
+    const float* k_in, const float* v_in, const int32_t* slots, int slot0,
+    const int32_t* pos, InkKvVisitDesc page_desc, int page_start, int M) {
+    k_ink_kv_write_tier2_page_t<FMT><<<g, 128, 0, st>>>(k_in, v_in, slots, slot0, pos, page_desc, page_start, M);
+}
+
+inline void launch_ink_kv_write_tier2_page(
+    dim3 g, cudaStream_t st,
+    const float* k_in, const float* v_in, const int32_t* slots, int slot0,
+    const int32_t* pos, InkKvVisitDesc page_desc, int page_start, int M) {
+    INK_KV_DISPATCH_EXT_FMT(
+        page_desc.kv_fmt,
+        (k_ink_kv_write_tier2_page<<<g, 128, 0, st>>>(k_in, v_in, slots, slot0, pos, page_desc, page_start, M)),
+        ink_kv_write_tier2_page_launch_one, g, st, k_in, v_in, slots, slot0, pos, page_desc, page_start, M);
 }
 
 /// Commit accepted tree nodes `path[0..n_acc-1]` for ONE global visit `visit` into Tier-2 page [page_start, page_desc.cap_pos)!
@@ -235,14 +278,227 @@ __global__ void __launch_bounds__(128) k_ink_commit_kv_tier2_page(
         if (p < page_start || p >= page_desc.cap_pos) continue;
         const int node = path[k];
         const size_t sbase = (((size_t)visit * tree_cap + node) * kInkKVHeads + h) * kInkHeadDim + d;
-        ink_kv_store_128(page_desc, slot0, p, h, d, stage_k[sbase], true, sk);
-        ink_kv_store_128(page_desc, slot0, p, h, d, stage_v[sbase], false, sv);
+        ink_kv_store_128_legacy(page_desc, slot0, p, h, d, stage_k[sbase], true, sk);
+        ink_kv_store_128_legacy(page_desc, slot0, p, h, d, stage_v[sbase], false, sv);
         if (page_desc.kv_fmt != 0) __syncthreads();
     }
 }
 
+template <int FMT>
+__global__ void __launch_bounds__(128) k_ink_commit_kv_tier2_page_t(
+    const float* __restrict__ stage_k,
+    const float* __restrict__ stage_v,
+    const int32_t* __restrict__ path,
+    int visit,
+    int p0,
+    int n_acc,
+    int slot0,
+    int tree_cap,
+    InkKvVisitDesc page_desc,
+    int page_start) {
+    const int h = blockIdx.x;
+    const int d = threadIdx.x;
+    if (h >= kInkKVHeads) return;
+    __shared__ float sk[4], sv[4];
+    for (int k = 0; k < n_acc; ++k) {
+        const int p = p0 + k;
+        if (p < page_start || p >= page_desc.cap_pos) continue;
+        const int node = path[k];
+        const size_t sbase = (((size_t)visit * tree_cap + node) * kInkKVHeads + h) * kInkHeadDim + d;
+        ink_kv_store_128_fmt<FMT>(page_desc, slot0, p, h, d, stage_k[sbase], true, sk);
+        ink_kv_store_128_fmt<FMT>(page_desc, slot0, p, h, d, stage_v[sbase], false, sv);
+        if constexpr (FMT != 4) __syncthreads();
+    }
+}
+
+template <int FMT>
+inline void ink_commit_kv_tier2_page_launch_one(
+    dim3 g, cudaStream_t st,
+    const float* stage_k, const float* stage_v, const int32_t* path,
+    int visit, int p0, int n_acc, int slot0, int tree_cap, InkKvVisitDesc page_desc, int page_start) {
+    k_ink_commit_kv_tier2_page_t<FMT><<<g, 128, 0, st>>>(
+        stage_k, stage_v, path, visit, p0, n_acc, slot0, tree_cap, page_desc, page_start);
+}
+
+inline void launch_ink_commit_kv_tier2_page(
+    dim3 g, cudaStream_t st,
+    const float* stage_k, const float* stage_v, const int32_t* path,
+    int visit, int p0, int n_acc, int slot0, int tree_cap, InkKvVisitDesc page_desc, int page_start) {
+    INK_KV_DISPATCH_EXT_FMT(
+        page_desc.kv_fmt,
+        (k_ink_commit_kv_tier2_page<<<g, 128, 0, st>>>(
+            stage_k, stage_v, path, visit, p0, n_acc, slot0, tree_cap, page_desc, page_start)),
+        ink_commit_kv_tier2_page_launch_one,
+        g, st, stage_k, stage_v, path, visit, p0, n_acc, slot0, tree_cap, page_desc, page_start);
+}
+
 /// Range-bounded Split-K Flash-GQA kernel for 3-Tier (VRAM + Host RAM + NVMe SSD) Decode (up to 1M+ tokens, 100% size_t safe!).
 /// Attends to keys in `[range_beg, min(range_end, k_end))` backed by `kv` (plus optional sink & tree ancestors).
+template <int FMT>
+__device__ __forceinline__ void ink_flash_gqa_splitk_range_impl(
+    const float* __restrict__ q,          // [M, 24, 128]
+    const float* __restrict__ rel_table,  // [M, 24, 1025]
+    const float* __restrict__ sinks,      // [M, 24]
+    const InkKvVisitDesc& kv,
+    const int32_t* __restrict__ slots,    // [M] (null -> slot0)
+    int slot0,
+    const int32_t* __restrict__ q_pos,    // [M]
+    const float* __restrict__ tree_k,     // [M, 8, 128] optional (pass ONLY on first chunk!)
+    const float* __restrict__ tree_v,     // [M, 8, 128] optional
+    const uint8_t* __restrict__ tree_anc, // [M, 8]
+    int tree_p0,
+    int range_beg,                        // inclusive global position start of this chunk
+    int range_end,                        // exclusive global position end of this chunk
+    bool include_sink,                    // true ONLY on the first chunk
+    bool include_tree,                    // true ONLY on the chunk covering tree_k (or final chunk)
+    float* __restrict__ part_m,           // [M, 24, n_splits]
+    float* __restrict__ part_l,           // [M, 24, n_splits]
+    float* __restrict__ part_o,           // [M, 24, n_splits, 128]
+    int M,
+    int n_splits) {
+    const int kh = blockIdx.x;  // 0..7
+    const int sp = blockIdx.y;  // 0..n_splits-1
+    const int m  = blockIdx.z;  // 0..M-1
+    if (kh >= kInkKVHeads || sp >= n_splits || m >= M) return;
+
+    const int tid  = threadIdx.x;
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    const int sl   = slots ? slots[m] : slot0;
+    const int qp   = q_pos[m];
+    const float scale = 0.08838834764831845f;
+
+    const int h0 = 3 * kh;
+    __shared__ float4 sm_qv[3][32];
+    if (warp < 3) {
+        sm_qv[warp][lane] = *(const float4*)(q + ((size_t)m * kInkHeads + h0 + warp) * kInkHeadDim + lane * 4);
+    }
+    __syncthreads();
+    const float* rt0 = rel_table + ((size_t)m * kInkHeads + h0) * (kInkRelExtent + 1);
+    constexpr int kRtStride = kInkRelExtent + 1;
+
+    const int tp0 = tree_k ? q_pos[0] : tree_p0;
+    const int committed_end = tree_k ? tp0 : (qp + 1);
+    const int k_beg = max(0, range_beg);
+    const int k_end = min(range_end, committed_end);
+    const int k_len = max(0, k_end - k_beg);
+    const int per_sp = (k_len + n_splits - 1) / n_splits;
+    const int s_beg = k_beg + sp * per_sp;
+    const int s_end = min(k_end, s_beg + per_sp);
+
+    const bool fold_sk = (include_sink && sp == 0 && warp == 0);
+    float mw[3] = {
+        fold_sk ? sinks[(size_t)m * kInkHeads + h0 + 0] : -1e30f,
+        fold_sk ? sinks[(size_t)m * kInkHeads + h0 + 1] : -1e30f,
+        fold_sk ? sinks[(size_t)m * kInkHeads + h0 + 2] : -1e30f
+    };
+    float lw[3] = { fold_sk ? 1.0f : 0.0f, fold_sk ? 1.0f : 0.0f, fold_sk ? 1.0f : 0.0f };
+    __shared__ float4 sm_acc[3][4][32];
+#pragma unroll
+    for (int r = 0; r < 3; ++r) sm_acc[r][warp][lane] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+
+    auto attend3 = [&](float4 kv4, float4 vv4, int k_pos) {
+        const int dist = min(max(qp - k_pos, 0), kInkRelExtent);
+        float sc[3];
+#pragma unroll
+        for (int r = 0; r < 3; ++r) {
+            const float4 qvr = sm_qv[r][lane];
+            sc[r] = warp_sum(qvr.x * kv4.x + qvr.y * kv4.y + qvr.z * kv4.z + qvr.w * kv4.w) * scale + rt0[dist + r * kRtStride];
+        }
+#pragma unroll
+        for (int r = 0; r < 3; ++r) {
+            const float mn = fmaxf(mw[r], sc[r]);
+            const float al = (lw[r] > 0.0f) ? __expf(mw[r] - mn) : 0.0f;
+            const float p  = __expf(sc[r] - mn);
+            lw[r] = lw[r] * al + p;
+            float4 cur = sm_acc[r][warp][lane];
+            cur.x = cur.x * al + p * vv4.x;
+            cur.y = cur.y * al + p * vv4.y;
+            cur.z = cur.z * al + p * vv4.z;
+            cur.w = cur.w * al + p * vv4.w;
+            sm_acc[r][warp][lane] = cur;
+            mw[r] = mn;
+        }
+    };
+
+    for (int kp = s_beg + warp; kp < s_end; kp += 4) {
+        if (kp < 0 || kp >= kv.cap_pos) continue;
+        float4 kv4, vv4;
+        ink_kv_load4_fmt<FMT>(kv, sl, kp, kh, lane, kv4, vv4);
+        attend3(kv4, vv4, kp);
+    }
+
+    if (include_tree && tree_k && sp == 0) {
+        for (int kp = tp0 + warp; kp <= qp; kp += 4) {
+            const int anc_node = (int)tree_anc[m * kInkMaxTreeDepth + (kp - tp0)];
+            const size_t tbase = ((size_t)anc_node * kInkKVHeads + kh) * kInkHeadDim + lane * 4;
+            const float4 kv4 = *(const float4*)(tree_k + tbase);
+            const float4 vv4 = *(const float4*)(tree_v + tbase);
+            attend3(kv4, vv4, kp);
+        }
+    }
+
+    __shared__ float sm_m[3][4], sm_l[3][4];
+    if (lane == 0) {
+#pragma unroll
+        for (int r = 0; r < 3; ++r) {
+            sm_m[r][warp] = mw[r];
+            sm_l[r][warp] = lw[r];
+        }
+    }
+    __syncthreads();
+    if (warp == 0) {
+#pragma unroll
+        for (int r = 0; r < 3; ++r) {
+            float mg = -1e30f;
+            for (int w = 0; w < 4; ++w) if (sm_l[r][w] > 0.0f) mg = fmaxf(mg, sm_m[r][w]);
+            const float w0 = sm_l[r][0] > 0.0f ? __expf(sm_m[r][0] - mg) : 0.0f;
+            const float w1 = sm_l[r][1] > 0.0f ? __expf(sm_m[r][1] - mg) : 0.0f;
+            const float w2 = sm_l[r][2] > 0.0f ? __expf(sm_m[r][2] - mg) : 0.0f;
+            const float w3 = sm_l[r][3] > 0.0f ? __expf(sm_m[r][3] - mg) : 0.0f;
+            const float lt = sm_l[r][0] * w0 + sm_l[r][1] * w1 + sm_l[r][2] * w2 + sm_l[r][3] * w3;
+            const size_t idx_sp = ((size_t)m * kInkHeads + h0 + r) * n_splits + sp;
+            if (lane == 0) { part_m[idx_sp] = mg; part_l[idx_sp] = lt; }
+            const float4 a0 = sm_acc[r][0][lane];
+            const float4 a1 = sm_acc[r][1][lane];
+            const float4 a2 = sm_acc[r][2][lane];
+            const float4 a3 = sm_acc[r][3][lane];
+            *(float4*)(part_o + idx_sp * kInkHeadDim + lane * 4) = make_float4(
+                a0.x * w0 + a1.x * w1 + a2.x * w2 + a3.x * w3,
+                a0.y * w0 + a1.y * w1 + a2.y * w2 + a3.y * w3,
+                a0.z * w0 + a1.z * w1 + a2.z * w2 + a3.z * w3,
+                a0.w * w0 + a1.w * w1 + a2.w * w2 + a3.w * w3);
+        }
+    }
+}
+
+template <int FMT>
+__global__ void __launch_bounds__(128) k_ink_flash_gqa_splitk_range_t(
+    const float* __restrict__ q,
+    const float* __restrict__ rel_table,
+    const float* __restrict__ sinks,
+    InkKvVisitDesc kv,
+    const int32_t* __restrict__ slots,
+    int slot0,
+    const int32_t* __restrict__ q_pos,
+    const float* __restrict__ tree_k,
+    const float* __restrict__ tree_v,
+    const uint8_t* __restrict__ tree_anc,
+    int tree_p0,
+    int range_beg,
+    int range_end,
+    bool include_sink,
+    bool include_tree,
+    float* __restrict__ part_m,
+    float* __restrict__ part_l,
+    float* __restrict__ part_o,
+    int M,
+    int n_splits) {
+    ink_flash_gqa_splitk_range_impl<FMT>(
+        q, rel_table, sinks, kv, slots, slot0, q_pos, tree_k, tree_v, tree_anc,
+        tree_p0, range_beg, range_end, include_sink, include_tree, part_m, part_l, part_o, M, n_splits);
+}
+
 __global__ void __launch_bounds__(128) k_ink_flash_gqa_splitk_range(
     const float* __restrict__ q,          // [M, 24, 128]
     const float* __restrict__ rel_table,  // [M, 24, 1025]
@@ -326,7 +582,7 @@ __global__ void __launch_bounds__(128) k_ink_flash_gqa_splitk_range(
     for (int kp = s_beg + warp; kp < s_end; kp += 4) {
         if (kp < 0 || kp >= kv.cap_pos) continue;
         float4 kv4, vv4;
-        ink_kv_load4(kv, sl, kp, kh, lane, kv4, vv4);
+        ink_kv_load4_legacy(kv, sl, kp, kh, lane, kv4, vv4);
         attend3(kv4, vv4, kp);
     }
 
@@ -367,6 +623,36 @@ __global__ void __launch_bounds__(128) k_ink_flash_gqa_splitk_range(
         }
         __syncthreads();
     }
+}
+
+template <int FMT>
+inline void ink_flash_gqa_splitk_range_launch_one(
+    dim3 g, cudaStream_t st,
+    const float* q, const float* rel_table, const float* sinks, InkKvVisitDesc kv,
+    const int32_t* slots, int slot0, const int32_t* q_pos,
+    const float* tree_k, const float* tree_v, const uint8_t* tree_anc, int tree_p0,
+    int range_beg, int range_end, bool include_sink, bool include_tree,
+    float* part_m, float* part_l, float* part_o, int M, int n_splits) {
+    k_ink_flash_gqa_splitk_range_t<FMT><<<g, 128, 0, st>>>(
+        q, rel_table, sinks, kv, slots, slot0, q_pos, tree_k, tree_v, tree_anc,
+        tree_p0, range_beg, range_end, include_sink, include_tree, part_m, part_l, part_o, M, n_splits);
+}
+
+inline void launch_ink_flash_gqa_splitk_range(
+    dim3 g, cudaStream_t st,
+    const float* q, const float* rel_table, const float* sinks, InkKvVisitDesc kv,
+    const int32_t* slots, int slot0, const int32_t* q_pos,
+    const float* tree_k, const float* tree_v, const uint8_t* tree_anc, int tree_p0,
+    int range_beg, int range_end, bool include_sink, bool include_tree,
+    float* part_m, float* part_l, float* part_o, int M, int n_splits) {
+    INK_KV_DISPATCH_EXT_FMT(
+        kv.kv_fmt,
+        (k_ink_flash_gqa_splitk_range<<<g, 128, 0, st>>>(
+            q, rel_table, sinks, kv, slots, slot0, q_pos, tree_k, tree_v, tree_anc,
+            tree_p0, range_beg, range_end, include_sink, include_tree, part_m, part_l, part_o, M, n_splits)),
+        ink_flash_gqa_splitk_range_launch_one,
+        g, st, q, rel_table, sinks, kv, slots, slot0, q_pos, tree_k, tree_v, tree_anc,
+        tree_p0, range_beg, range_end, include_sink, include_tree, part_m, part_l, part_o, M, n_splits);
 }
 
 /// Fold `n_splits` partials into running online-softmax accumulators (run_m, run_l, run_o).
@@ -562,9 +848,7 @@ struct InkElasticKvSsd {
     }
 
     static size_t kv_bytes_per_pos(InkKvDtype dt) noexcept {
-        if (dt == InkKvDtype::FP16) return (size_t)kInkKVDim * 4u;
-        if (dt == InkKvDtype::K8V4) return (size_t)kInkKVDim + ((size_t)kInkKVDim / 2u) + (size_t)(2 * kInkKVHeads * 4);
-        return (size_t)kInkKVDim * 2u + (size_t)(2 * kInkKVHeads * 4);
+        return ink_kv_bytes_per_visit_pos(dt);
     }
 
     /// Plan 3-tier global KV capacities at runner init (when STRATA_INK_ELASTIC_1M=1).
@@ -629,16 +913,11 @@ struct InkElasticKvSsd {
         num_ssd_pages = (max_ctx > ssd_base) ? ((max_ctx - ssd_base + kPageTokens - 1) / kPageTokens) : 0;
 
         // Compute 16 KiB-aligned page layout
-        const size_t elems_page = (size_t)max_slots * kPageTokens * kInkKVHeads * kInkHeadDim;
-        if (kv_dtype == InkKvDtype::FP16) {
-            k_bytes_page  = elems_page * sizeof(__half);
-            v_bytes_page  = elems_page * sizeof(__half);
-            sc_bytes_page = 0;
-        } else {
-            k_bytes_page  = elems_page;
-            v_bytes_page  = (kv_dtype == InkKvDtype::K8V4) ? (elems_page / 2u) : elems_page;
-            sc_bytes_page = (size_t)max_slots * kPageTokens * kInkKVHeads * sizeof(float);
-        }
+        const int fmt = static_cast<int>(kv_dtype);
+        const size_t pos_page = (size_t)max_slots * kPageTokens;
+        k_bytes_page  = pos_page * ink_kv_k_row_bytes(fmt);
+        v_bytes_page  = pos_page * ink_kv_v_row_bytes(fmt);
+        sc_bytes_page = pos_page * ink_kv_sc_floats_per_pos(fmt) * sizeof(float);
         const size_t raw_pb = k_bytes_page + v_bytes_page + 2u * sc_bytes_page;
         page_bytes = ((raw_pb + kAlignBytes - 1u) / kAlignBytes) * kAlignBytes;
 
@@ -703,7 +982,7 @@ struct InkElasticKvSsd {
         d.host_cap = kPageTokens;
         d.cap_pos  = page_start + kPageTokens;
         uint8_t* p = pb.d_base;
-        if (kv_dtype == InkKvDtype::FP16) {
+        if (ink_kv_is_16bit(kv_dtype)) {
             d.h_k_f16 = reinterpret_cast<__half*>(p);
             d.h_v_f16 = reinterpret_cast<__half*>(p + k_bytes_page);
         } else {
@@ -991,13 +1270,16 @@ struct InkElasticKvSsd {
                 uint8_t *dk8 = nullptr, *dv8 = nullptr;
                 float *dks = nullptr, *dvs = nullptr;
                 bool ok = false;
-                if (kv_dtype == InkKvDtype::FP16) {
+                const int fmt = static_cast<int>(kv_dtype);
+                if (ink_kv_is_16bit(fmt)) {
                     ok = RunnerT::template alloc_mapped_host<__half>(new_tot_el, rk, dk16)
                       && RunnerT::template alloc_mapped_host<__half>(new_tot_el, rv, dv16);
                 } else {
-                    const size_t v_b  = (kv_dtype == InkKvDtype::K8V4) ? (new_tot_el / 2u) : new_tot_el;
-                    const size_t sc_n = (size_t)max_slots * (size_t)want_t1 * kInkKVHeads;
-                    ok = RunnerT::template alloc_mapped_host<uint8_t>(new_tot_el, rk, dk8)
+                    const size_t new_pos = (size_t)max_slots * (size_t)want_t1;
+                    const size_t k_b  = new_pos * ink_kv_k_row_bytes(fmt);
+                    const size_t v_b  = new_pos * ink_kv_v_row_bytes(fmt);
+                    const size_t sc_n = new_pos * ink_kv_sc_floats_per_pos(fmt);
+                    ok = RunnerT::template alloc_mapped_host<uint8_t>(k_b, rk, dk8)
                       && RunnerT::template alloc_mapped_host<uint8_t>(v_b, rv, dv8)
                       && RunnerT::template alloc_mapped_host<float>(sc_n, rks, dks)
                       && RunnerT::template alloc_mapped_host<float>(sc_n, rvs, dvs);
@@ -1021,7 +1303,7 @@ struct InkElasticKvSsd {
                 }
                 // Copy preserved Tier-1 tokens [0 .. old_h) per slot!
                 if (old_h > 0) {
-                    if (kv_dtype == InkKvDtype::FP16) {
+                    if (ink_kv_is_16bit(fmt)) {
                         for (int sl = 0; sl < max_slots; ++sl) {
                             std::memcpy(reinterpret_cast<__half*>(rk) + (size_t)sl * new_slot_el,
                                         reinterpret_cast<const __half*>(r.host_kv_raw_k[v]) + (size_t)sl * old_slot_el,
@@ -1031,15 +1313,19 @@ struct InkElasticKvSsd {
                                         old_slot_el * sizeof(__half));
                         }
                     } else {
-                        const bool v4 = (kv_dtype == InkKvDtype::K8V4);
-                        const size_t old_vb = v4 ? (old_slot_el / 2u) : old_slot_el;
-                        const size_t new_vb = v4 ? (new_slot_el / 2u) : new_slot_el;
-                        const size_t old_sc = (size_t)old_h * kInkKVHeads;
-                        const size_t new_sc = (size_t)want_t1 * kInkKVHeads;
+                        const size_t k_rb = ink_kv_k_row_bytes(fmt);
+                        const size_t v_rb = ink_kv_v_row_bytes(fmt);
+                        const size_t sc_f = ink_kv_sc_floats_per_pos(fmt);
+                        const size_t old_kb = (size_t)old_h * k_rb;
+                        const size_t new_kb = (size_t)want_t1 * k_rb;
+                        const size_t old_vb = (size_t)old_h * v_rb;
+                        const size_t new_vb = (size_t)want_t1 * v_rb;
+                        const size_t old_sc = (size_t)old_h * sc_f;
+                        const size_t new_sc = (size_t)want_t1 * sc_f;
                         for (int sl = 0; sl < max_slots; ++sl) {
-                            std::memcpy(reinterpret_cast<uint8_t*>(rk) + (size_t)sl * new_slot_el,
-                                        reinterpret_cast<const uint8_t*>(r.host_kv_raw_k[v]) + (size_t)sl * old_slot_el,
-                                        old_slot_el);
+                            std::memcpy(reinterpret_cast<uint8_t*>(rk) + (size_t)sl * new_kb,
+                                        reinterpret_cast<const uint8_t*>(r.host_kv_raw_k[v]) + (size_t)sl * old_kb,
+                                        old_kb);
                             std::memcpy(reinterpret_cast<uint8_t*>(rv) + (size_t)sl * new_vb,
                                         reinterpret_cast<const uint8_t*>(r.host_kv_raw_v[v]) + (size_t)sl * old_vb,
                                         old_vb);
@@ -1157,7 +1443,7 @@ struct InkElasticKvSsd {
             if (!bind_write_page(gv, pg, st)) return;
             const int pstart = ssd_base + pg * kPageTokens;
             const InkKvVisitDesc pdesc = make_page_desc(write_buf[gv], pstart);
-            k_ink_kv_write_tier2_page<<<dim3(kInkKVHeads, M), 128, 0, st>>>(
+            launch_ink_kv_write_tier2_page(dim3(kInkKVHeads, M), st,
                 d_k, d_v, d_slots, slot0, d_pos, pdesc, pstart, M);
             write_buf[gv].dirty = true;
             // If we completed this page during prefill, flush immediately to keep active state clean!
@@ -1184,7 +1470,7 @@ struct InkElasticKvSsd {
                 if (!bind_write_page(gv, pg, st)) continue;
                 const int pstart = ssd_base + pg * kPageTokens;
                 const InkKvVisitDesc pdesc = make_page_desc(write_buf[gv], pstart);
-                k_ink_commit_kv_tier2_page<<<kInkKVHeads, 128, 0, st>>>(
+                launch_ink_commit_kv_tier2_page(dim3(kInkKVHeads), st,
                     d_stage_k, d_stage_v, d_acc_path, visit, p0, n_acc, slot0, tree_cap, pdesc, pstart);
                 write_buf[gv].dirty = true;
             }
@@ -1285,8 +1571,7 @@ struct InkElasticKvSsd {
                 if (kt + K_t == first_ssd_kt && first_ssd_kt < K_tot) {
                     kick_next_ssd_page(0, 0);
                 }
-                if (use_fp16_pf) k_ink_pf_pack_kv<true><<<dim3(kInkKVHeads, K_t), 128, 0, st>>>(kv_t01, slot0, kt, K_t, d_pf_k, d_pf_v);
-                else             k_ink_pf_pack_kv<false><<<dim3(kInkKVHeads, K_t), 128, 0, st>>>(kv_t01, slot0, kt, K_t, d_pf_k, d_pf_v);
+                launch_ink_pf_pack_kv(dim3(kInkKVHeads, K_t), st, use_fp16_pf, kv_t01, slot0, kt, K_t, d_pf_k, d_pf_v);
             } else {
                 // Tier 2 (NVMe SSD)
                 const int pg = (kt - ssd_base) / kPageTokens;
@@ -1313,13 +1598,11 @@ struct InkElasticKvSsd {
                     sdesc = make_page_desc(read_buf[use_buf], pstart);
                     // Kick off async NVMe prefetch of pg + 1 into the OTHER staging buffer while GPU computes!
                     kick_next_ssd_page(pg + 1, 1 - use_buf);
-                    if (use_fp16_pf) k_ink_pf_pack_kv<true><<<dim3(kInkKVHeads, K_t), 128, 0, st>>>(sdesc, slot0, kt, K_t, d_pf_k, d_pf_v);
-                    else             k_ink_pf_pack_kv<false><<<dim3(kInkKVHeads, K_t), 128, 0, st>>>(sdesc, slot0, kt, K_t, d_pf_k, d_pf_v);
+                    launch_ink_pf_pack_kv(dim3(kInkKVHeads, K_t), st, use_fp16_pf, sdesc, slot0, kt, K_t, d_pf_k, d_pf_v);
                     mark_buf_gpu_used(use_buf, st);
                     goto pf_tile_packed;
                 }
-                if (use_fp16_pf) k_ink_pf_pack_kv<true><<<dim3(kInkKVHeads, K_t), 128, 0, st>>>(sdesc, slot0, kt, K_t, d_pf_k, d_pf_v);
-                else             k_ink_pf_pack_kv<false><<<dim3(kInkKVHeads, K_t), 128, 0, st>>>(sdesc, slot0, kt, K_t, d_pf_k, d_pf_v);
+                launch_ink_pf_pack_kv(dim3(kInkKVHeads, K_t), st, use_fp16_pf, sdesc, slot0, kt, K_t, d_pf_k, d_pf_v);
             pf_tile_packed:;
             }
 
@@ -1393,7 +1676,7 @@ struct InkElasticKvSsd {
         if (n_active_ssd_pages > 0) kick_page(0, 0);
 
         // Pass 0: Tier 0 (VRAM) + Tier 1 (Host RAM) [0 .. ssd_base) + per-query sink + Tree ancestors
-        k_ink_flash_gqa_splitk_range<<<gsp, 128, 0, st>>>(
+        launch_ink_flash_gqa_splitk_range(gsp, st,
             d_q, d_rel_table, d_sinks, kv_t01, (mode == 1) ? d_slots : nullptr, slot0, d_pos,
             (mode == 2) ? tree_k : nullptr, (mode == 2) ? tree_v : nullptr, (mode == 2) ? tree_anc : nullptr,
             p0_val, 0, ssd_base, /*include_sink=*/true, /*include_tree=*/(mode == 2),
@@ -1428,7 +1711,7 @@ struct InkElasticKvSsd {
                 used_read_buf = true;
                 kick_page(pg + 1, 1 - use_buf);
             }
-            k_ink_flash_gqa_splitk_range<<<gsp, 128, 0, st>>>(
+            launch_ink_flash_gqa_splitk_range(gsp, st,
                 d_q, d_rel_table, d_sinks, sdesc, (mode == 1) ? d_slots : nullptr, slot0, d_pos,
                 nullptr, nullptr, nullptr, p0_val, pstart, pend, /*include_sink=*/false, /*include_tree=*/false,
                 d_attn_pm, d_attn_pl, d_attn_po, M, n_sp);
