@@ -13,7 +13,8 @@ struct GlimmerKvExtConfig {
     bool has_precision_tail() const { return tail > 0; }
     bool active() const { return is_kvarn_codec() || has_precision_tail(); }
     bool supported(int slots, int devices) const {
-        return slots == 1 && devices == 1 && tail >= 0 &&
+        return slots >= 1 && slots <= 64 && devices >= 1 && devices <= 2 &&
+            (slots == 1 || devices == 1) && tail >= 0 &&
             (is_kvarn_codec() ? standard == None && core::kv_ext_kvarn_pair_compiled(k,v)
                               : has_precision_tail() && (standard == Q4 || standard == Q8 || standard == Fp8));
     }

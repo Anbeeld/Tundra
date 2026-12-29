@@ -135,6 +135,7 @@ struct VmmBuffer {
     CUdeviceptr base = 0;
     size_t reserved_bytes = 0;
     size_t mapped_bytes = 0;
+    size_t row_bytes = 0; // K and V can have different compressed strides.
     size_t gran = 0;
     std::vector<CUmemGenericAllocationHandle> handles;
 
@@ -1105,7 +1106,7 @@ struct DeviceWorkspace {
     float* k = nullptr;         // [max_t, 1024] (holds stacked K+V [max_t, 512] or draft K [max_t, 1024])
     float* v = nullptr;         // [max_t, 1024]
     float* attn_gate = nullptr; // [max_t, 4096]
-    std::vector<GlimmerLayerKvExt> extended;
+    std::vector<std::vector<GlimmerLayerKvExt>> extended; // [slot][layer]
     float* attn_out = nullptr;  // [max_t, 4096]
     float* branch = nullptr;    // [max_t, H]
     float* ffn_g = nullptr;     // [max_t, I]
@@ -1716,31 +1717,45 @@ struct GlimmerEngine::Impl {
         return paged_batch_active ? batch_swa_cap : target_swa_ring_cap;
     }
 
-    bool can_resume_ext(int pos) const {
-        for (const auto& a : ws[0].extended) if (!a.can_resume(pos)) return false;
-        return true;
-    }
-
-    void rewind_ext(int pos) {
-        if (!can_resume_ext(pos)) throw std::runtime_error("Glimmer exact KV prefix expired");
-        for (auto& a : ws[0].extended) a.rollback(pos);
-    }
-
-    void commit_ext(int end) {
-#ifdef GLIMMER_KV_EXT
+    template<class Fn>
+    void for_ext_slot(int slot, Fn visit) {
         if (ws[0].extended.empty()) return;
-        GLIMMER_CUDA_CHECK(cudaSetDevice(0));
-        for (auto& a : ws[0].extended) {
-            if (a.boundary(end)>a.committed_groups)
-                GLIMMER_CUDA_CHECK(encode_ext(a,nullptr,end,ws[0].stream));
-            a.record_commit(end);
+        int previous;
+        GLIMMER_CUDA_CHECK(cudaGetDevice(&previous));
+        for (int d = 0; d < model.num_gpus; ++d) {
+            GLIMMER_CUDA_CHECK(cudaSetDevice(d));
+            auto& w = ws[d];
+            for (int l = 0; l < model.cfg.n_layers; ++l)
+                if (model.layers[l].device == d) visit(w.extended[slot][l], w, l);
         }
+        GLIMMER_CUDA_CHECK(cudaSetDevice(previous));
+    }
+
+    bool can_resume_ext(int pos, int slot = 0) {
+        bool ok = true;
+        for_ext_slot(slot, [&](auto& a, auto&, int) { ok = ok && a.can_resume(pos); });
+        return ok;
+    }
+
+    void rewind_ext(int pos, int slot = 0) {
+        if (!can_resume_ext(pos, slot)) throw std::runtime_error("Glimmer exact KV prefix expired");
+        for_ext_slot(slot, [&](auto& a, auto&, int) { a.rollback(pos); });
+    }
+
+    void commit_ext(int end, int slot = 0) {
+#ifdef GLIMMER_KV_EXT
+        for_ext_slot(slot, [&](auto& a, auto& w, int) {
+            if (a.boundary(end) > a.committed_groups)
+                GLIMMER_CUDA_CHECK(encode_ext(a, nullptr, end, w.stream));
+            a.record_commit(end);
+        });
 #endif
     }
 
     void note_target_kv_write(int pos0, int T) {
-        for (auto& a : ws[0].extended)
-            a.high_water = std::max(a.high_water,pos0+T);
+        for_ext_slot(0, [&](auto& a, auto&, int) {
+            a.high_water = std::max(a.high_water, pos0 + T);
+        });
         const int cap = active_target_swa_ring_cap();
         if (cap > 0 && T > 0) {
             const int64_t evicted = static_cast<int64_t>(pos0) + T - cap;
@@ -2613,13 +2628,58 @@ struct GlimmerEngine::Impl {
                  cfg.n_kv != 2 || cfg.head_dim != 128 || cfg.sliding_window != 2048))
                 throw std::runtime_error("Unsupported extended Glimmer KV geometry");
 
+#ifdef GLIMMER_KV_EXT
+            if (opts.kv_ext.active()) {
+                if (paged_batch_active && elastic)
+                    throw std::runtime_error("Elastic extended KV requires a single slot");
+                w.extended.resize(parallel_slots, std::vector<GlimmerLayerKvExt>(cfg.n_layers));
+                w.vmm_k.resize(cfg.n_layers);
+                w.vmm_v.resize(cfg.n_layers);
+                // Scratch is consumed in stream order. Only persistent KV is slot-private.
+                auto* partial = w.alloc<float>(ext::partial_floats);
+                uint8_t* preview[2]{};
+                if (opts.kv_ext.k) {
+                    GLIMMER_CUDA_CHECK(init_ext_encoder());
+                    for (int i = 0; i < 2; ++i)
+                        preview[i] = w.alloc<uint8_t>(2 * ((kMaxChunk + 127) / 128) *
+                            core::kvarn_slice_bytes(i ? opts.kv_ext.v : opts.kv_ext.k));
+                }
+                for (auto& slot : w.extended) {
+                    for (int l = 0; l < cfg.n_layers; ++l) {
+                        if (model.layers[l].device != d) continue;
+                        auto& a = slot[l];
+                        a.init(opts.kv_ext, cfg.sw_pattern[l] != 0, max_ctx, kMaxChunk);
+                        a.partial = partial;
+                        for (int i = 0; i < 2; ++i) {
+                            a.exact[i] = w.alloc<half>(size_t(a.ring) * 256);
+                            if (a.native_exact || (a.cfg.k && !a.groups)) continue;
+                            a.preview[i] = preview[i];
+                            const size_t stride = a.cfg.k
+                                ? 2 * core::kvarn_slice_bytes(i ? a.cfg.v : a.cfg.k) / 128
+                                : global_row_bytes;
+                            const size_t bytes = stride * (a.cfg.k ? a.groups * 128 : a.standard_cap);
+                            if (elastic && !a.local) {
+                                auto& buf = i ? w.vmm_v[l] : w.vmm_k[l];
+                                buf.row_bytes = stride;
+                                if (!buf.init(d, stride * max_ctx, stride * std::min(max_ctx, kv_init_tokens)))
+                                    throw std::runtime_error("CUDA VMM extended KV allocation failed");
+                                w.alloc_bytes += buf.mapped_bytes;
+                                a.tiles[i] = reinterpret_cast<uint8_t*>(buf.base);
+                            } else {
+                                a.tiles[i] = w.alloc<uint8_t>(bytes);
+                            }
+                        }
+                    }
+                }
+            }
+#endif
             if (paged_batch_active) {
                 w.batch_swa_k.assign(static_cast<size_t>(cfg.n_layers), nullptr);
                 w.batch_swa_v.assign(static_cast<size_t>(cfg.n_layers), nullptr);
                 const size_t swa_layer_bytes = static_cast<size_t>(parallel_slots) *
                                                static_cast<size_t>(batch_swa_cap) * swa_row_bytes;
                 for (int l = 0; l < cfg.n_layers; ++l) {
-                    if (cfg.sw_pattern[l] != 0) {
+                    if (w.extended.empty() && cfg.sw_pattern[l] != 0) {
                         w.batch_swa_k[static_cast<size_t>(l)] = w.alloc<uint8_t>(swa_layer_bytes);
                         w.batch_swa_v[static_cast<size_t>(l)] = w.alloc<uint8_t>(swa_layer_bytes);
                     }
@@ -2700,7 +2760,8 @@ struct GlimmerEngine::Impl {
                     const int64_t host_pages = static_cast<int64_t>(host_cap / std::max<uint64_t>(1ull, host_bpp));
                     avail_pages = std::min<int64_t>(avail_pages, host_pages);
                 }
-                total_phys_pages = std::min(max_needed_pages, avail_pages);
+                // Extended slots use page metadata for admission only. No shared payload.
+                total_phys_pages = w.extended.empty() ? std::min(max_needed_pages, avail_pages) : max_needed_pages;
                 if (total_phys_pages < parallel_slots) {
                     throw std::runtime_error(
                         "Insufficient free VRAM/RAM for paged global KV pool (need at least " +
@@ -2711,7 +2772,7 @@ struct GlimmerEngine::Impl {
                 w.paged_global_k.assign(static_cast<size_t>(n_global_layers), nullptr);
                 w.paged_global_v.assign(static_cast<size_t>(n_global_layers), nullptr);
                 const size_t pool_layer_bytes = static_cast<size_t>(total_phys_pages) * 64u * global_row_bytes;
-                for (int g = 0; g < n_global_layers; ++g) {
+                for (int g = 0; w.extended.empty() && g < n_global_layers; ++g) {
                     if (g < res_global) {
                         w.paged_global_k[static_cast<size_t>(g)] = w.alloc<uint8_t>(pool_layer_bytes);
                         w.paged_global_v[static_cast<size_t>(g)] = w.alloc<uint8_t>(pool_layer_bytes);
@@ -2726,26 +2787,12 @@ struct GlimmerEngine::Impl {
                         w.paged_global_v[static_cast<size_t>(g)] = hv;
                     }
                 }
-                tiered_kv.configure(
+                if (w.extended.empty()) tiered_kv.configure(
                     static_cast<uint64_t>(total_phys_pages) * static_cast<uint64_t>(res_global) * bytes_per_page_1layer,
                     static_cast<uint64_t>(total_phys_pages) * static_cast<uint64_t>(n_global_layers - res_global) * bytes_per_page_1layer,
                     plan.global_kv_ssd_tier2_bytes,
                     opts.kv_spill_dir.empty() ? std::string() : (opts.kv_spill_dir + "/glimmer_kv_manifest.bin"));
             } else {
-#ifdef GLIMMER_KV_EXT
-                float* partial = nullptr;
-                uint8_t* preview[2]{};
-                if (opts.kv_ext.active()) {
-                    w.extended.resize(cfg.n_layers);
-                    partial = w.alloc<float>(ext::partial_floats);
-                    if (opts.kv_ext.k) {
-                        GLIMMER_CUDA_CHECK(init_ext_encoder());
-                        for (int i=0;i<2;++i)
-                            preview[i]=w.alloc<uint8_t>(2*((kMaxChunk+127)/128)*
-                                core::kvarn_slice_bytes(i ? opts.kv_ext.v : opts.kv_ext.k));
-                    }
-                }
-#endif
                 w.cache_k.resize(static_cast<size_t>(cfg.n_layers), nullptr);
                 w.cache_v.resize(static_cast<size_t>(cfg.n_layers), nullptr);
                 w.cache_k8.resize(static_cast<size_t>(cfg.n_layers), nullptr);
@@ -2759,19 +2806,7 @@ struct GlimmerEngine::Impl {
                     const int g_idx = global_layer_idx[static_cast<size_t>(l)];
 #ifdef GLIMMER_KV_EXT
                     if (!w.extended.empty()) {
-                        auto& a=w.extended[l];
-                        a.init(opts.kv_ext,!is_full,max_ctx,kMaxChunk);
-                        a.partial=partial;
-                        for (int i=0;i<2;++i) {
-                            a.exact[i]=w.alloc<half>(size_t(a.ring)*256);
-                            if (a.groups) {
-                                a.preview[i]=preview[i];
-                                a.tiles[i]=w.alloc<uint8_t>(size_t(a.groups)*2*
-                                    core::kvarn_slice_bytes(i ? a.cfg.v : a.cfg.k));
-                            } else if (!a.native_exact && !a.cfg.k) {
-                                a.tiles[i]=w.alloc<uint8_t>(size_t(a.standard_cap)*global_row_bytes);
-                            }
-                        }
+                        auto& a = w.extended[0][l];
                         w.cache_k[l]=static_cast<half*>(a.exact[0]);
                         w.cache_v[l]=static_cast<half*>(a.exact[1]);
                         w.cache_k8[l]=reinterpret_cast<int8_t*>(a.tiles[0]);
@@ -2800,6 +2835,7 @@ struct GlimmerEngine::Impl {
                         }
                     } else if (elastic && is_full) {
                         const size_t init_bytes = static_cast<size_t>(std::min(cap, kv_init_tokens)) * rb;
+                        w.vmm_k[l].row_bytes = w.vmm_v[l].row_bytes = rb;
                         if (!w.vmm_k[l].init(d, total_bytes, init_bytes) ||
                             !w.vmm_v[l].init(d, total_bytes, init_bytes)) {
                             throw std::runtime_error("CUDA VMM elastic KV allocation failed on layer " +
@@ -2827,20 +2863,19 @@ struct GlimmerEngine::Impl {
                 }
                 if (elastic) {
                     bool dev_has_vmm = false;
-                    size_t min_mapped = SIZE_MAX;
+                    size_t min_mapped_tokens = SIZE_MAX;
                     for (int l = 0; l < cfg.n_layers; ++l) {
                         if (model.layers[l].device != d || cfg.sw_pattern[l] != 0) continue;
                         if (!w.vmm_k[l].base || !w.vmm_v[l].base) continue;
                         dev_has_vmm = true;
-                        min_mapped = std::min(min_mapped, std::min(w.vmm_k[l].mapped_bytes, w.vmm_v[l].mapped_bytes));
+                        min_mapped_tokens = std::min(min_mapped_tokens, std::min(w.vmm_k[l].mapped_bytes / w.vmm_k[l].row_bytes,
+                                                           w.vmm_v[l].mapped_bytes / w.vmm_v[l].row_bytes));
                     }
                     if (dev_has_vmm) {
                         // Commit initial VMM page-table and access updates before any stream capture or launch.
                         GLIMMER_CUDA_CHECK(cudaSetDevice(d));
                         GLIMMER_CUDA_CHECK(cudaDeviceSynchronize());
-                        const int dev_cap_tok = (global_row_bytes > 0)
-                                                    ? std::min(max_ctx, static_cast<int>(min_mapped / global_row_bytes))
-                                                    : max_ctx;
+                        const int dev_cap_tok = int(std::min<size_t>(max_ctx, min_mapped_tokens));
                         kv_mapped_tokens = (kv_mapped_tokens == 0) ? dev_cap_tok : std::min(kv_mapped_tokens, dev_cap_tok);
                     }
                 }
@@ -2971,15 +3006,17 @@ struct GlimmerEngine::Impl {
             if (ext.k) rt_info.global_kv_name = core::kv_type::kKvarnNames[ext.k-2][ext.v-2];
             rt_info.swa_kv_name = ext.tail >= 2048 ? "native_exact" : rt_info.global_kv_name;
             kv_resident_layers = n_global_layers;
-            for (const auto& a : ws[0].extended) {
-                if (a.local) rt_info.swa_ring_cap = a.ring;
-                computed_kv_vram_bytes += size_t(a.ring)*1024;
-                if (a.groups)
-                    computed_kv_vram_bytes += size_t(a.groups)*2*(1536+2048*(ext.k+ext.v));
-                else if (!a.native_exact && !ext.k)
-                    computed_kv_vram_bytes += size_t(a.standard_cap)*global_kv_bytes_single;
+            for (int slot = 0; slot < parallel_slots; ++slot) {
+                for_ext_slot(slot, [&](auto& a, auto& w, int l) {
+                    if (a.local) rt_info.swa_ring_cap = a.ring;
+                    const size_t exact = size_t(a.ring) * 1024;
+                    const size_t tiles = a.groups ? size_t(a.groups) * 2 * (1536 + 2048 * (ext.k + ext.v))
+                        : !a.native_exact && !ext.k ? size_t(a.standard_cap) * global_kv_bytes_single : 0;
+                    computed_kv_logical_bytes += exact + tiles;
+                    computed_kv_vram_bytes += exact + (w.vmm_k[l].base
+                        ? w.vmm_k[l].mapped_bytes + w.vmm_v[l].mapped_bytes : tiles);
+                });
             }
-            computed_kv_logical_bytes = computed_kv_vram_bytes;
         } else if (paged_batch_active) {
             const size_t global_vram = static_cast<size_t>(total_phys_pages) * 64u *
                                        static_cast<size_t>(kv_resident_layers) * global_kv_bytes_single;
@@ -5380,7 +5417,7 @@ struct GlimmerEngine::Impl {
 
 #ifdef GLIMMER_KV_EXT
         if (!w.extended.empty()) {
-            GLIMMER_CUDA_CHECK(ext::launch(w.extended[l],kernels::ExtIO{w.q,w.attn_out},w.d_pos,T,w.stream));
+            GLIMMER_CUDA_CHECK(ext::launch(w.extended[0][l],kernels::ExtIO{w.q,w.attn_out},w.d_pos,T,w.stream));
             return;
         }
 #endif
@@ -5908,7 +5945,7 @@ struct GlimmerEngine::Impl {
 
             const bool use_rope = (cfg.sw_pattern[l] != 0);
             const int sw_win = use_rope ? target_sw_win : 0;
-            const auto* layer_ext = w.extended.empty() ? nullptr : &w.extended[l];
+            const auto* layer_ext = w.extended.empty() ? nullptr : &w.extended[0][l];
             const int kv_cap = layer_ext ? layer_ext->ring : (use_rope ? target_swa_ring_cap : 0);
             const KvMode lkv = layer_ext ? KvMode::Fp16 : use_rope ? swa_kv_mode : global_kv_mode;
             const kernels::KvCacheFmt lfmt = layer_ext ? kv_mode_to_kernel_fmt(lkv) : use_rope ? swa_kv_fmt : global_kv_fmt;
@@ -6379,12 +6416,9 @@ struct GlimmerEngine::Impl {
     void ensure_kv_mapped(int needed_tokens) {
         if (!elastic || paged_batch_active || needed_tokens <= kv_mapped_tokens) return;
         const auto& cfg = model.cfg;
-        const size_t rb = kv_row_bytes_for_mode(global_kv_mode, cfg.n_kv, cfg.head_dim);
         const int target_tokens = std::min(max_ctx, needed_tokens);
-        const size_t need_bytes = static_cast<size_t>(target_tokens) * rb;
-
         size_t grow_dev[2] = {0, 0};
-        size_t min_mapped = SIZE_MAX;
+        size_t min_mapped_tokens = SIZE_MAX;
         bool has_vmm = false;
         for (int l = 0; l < cfg.n_layers; ++l) {
             if (cfg.sw_pattern[l] != 0) continue;
@@ -6394,16 +6428,17 @@ struct GlimmerEngine::Impl {
             has_vmm = true;
             const size_t cur_k = w.vmm_k[l].mapped_bytes;
             const size_t cur_v = w.vmm_v[l].mapped_bytes;
-            min_mapped = std::min(min_mapped, std::min(cur_k, cur_v));
-            if (need_bytes > cur_k) grow_dev[d] += (need_bytes - cur_k);
-            if (need_bytes > cur_v) grow_dev[d] += (need_bytes - cur_v);
+            const size_t rk = w.vmm_k[l].row_bytes, rv = w.vmm_v[l].row_bytes;
+            min_mapped_tokens = std::min(min_mapped_tokens, std::min(cur_k / rk, cur_v / rv));
+            if (target_tokens * rk > cur_k) grow_dev[d] += target_tokens * rk - cur_k;
+            if (target_tokens * rv > cur_v) grow_dev[d] += target_tokens * rv - cur_v;
         }
         if (!has_vmm) {
             kv_mapped_tokens = max_ctx;
             return;
         }
         if (grow_dev[0] == 0 && grow_dev[1] == 0) {
-            kv_mapped_tokens = (rb > 0) ? std::min(max_ctx, static_cast<int>(min_mapped / rb)) : max_ctx;
+            kv_mapped_tokens = int(std::min<size_t>(max_ctx, min_mapped_tokens));
             return;
         }
 
@@ -6432,18 +6467,20 @@ struct GlimmerEngine::Impl {
         }
 
         bool grew_dev[2] = {false, false};
-        size_t new_min_mapped = SIZE_MAX;
+        size_t new_min_mapped_tokens = SIZE_MAX;
         for (int l = 0; l < cfg.n_layers; ++l) {
             if (cfg.sw_pattern[l] != 0) continue;
             const int d = model.layers[l].device;
             auto& w = ws[d];
             if (!w.vmm_k[l].base || !w.vmm_v[l].base) continue; // host-mapped global layer
             const size_t prev = w.vmm_k[l].mapped_bytes + w.vmm_v[l].mapped_bytes;
-            bool ok = w.vmm_k[l].ensure_mapped(need_bytes) && w.vmm_v[l].ensure_mapped(need_bytes);
+            const size_t need_k = target_tokens * w.vmm_k[l].row_bytes;
+            const size_t need_v = target_tokens * w.vmm_v[l].row_bytes;
+            bool ok = w.vmm_k[l].ensure_mapped(need_k) && w.vmm_v[l].ensure_mapped(need_v);
             if (!ok && !repacked_entries.empty()) {
                 // Retry once after evicting additional repacked shadow headroom on device d.
-                evict_repacked_for_bytes(d, std::max<size_t>(256ull << 20, need_bytes * 4u));
-                ok = w.vmm_k[l].ensure_mapped(need_bytes) && w.vmm_v[l].ensure_mapped(need_bytes);
+                evict_repacked_for_bytes(d, std::max<size_t>(256ull << 20, (need_k + need_v) * 2u));
+                ok = w.vmm_k[l].ensure_mapped(need_k) && w.vmm_v[l].ensure_mapped(need_v);
             }
             const size_t now = w.vmm_k[l].mapped_bytes + w.vmm_v[l].mapped_bytes;
             if (now > prev) {
@@ -6457,7 +6494,8 @@ struct GlimmerEngine::Impl {
                 cudaSetDevice(0);
                 throw std::runtime_error("CUDA VMM elastic KV grow failed on layer " + std::to_string(l));
             }
-            new_min_mapped = std::min(new_min_mapped, std::min(w.vmm_k[l].mapped_bytes, w.vmm_v[l].mapped_bytes));
+            new_min_mapped_tokens = std::min(new_min_mapped_tokens, std::min(w.vmm_k[l].mapped_bytes / w.vmm_k[l].row_bytes,
+                                                           w.vmm_v[l].mapped_bytes / w.vmm_v[l].row_bytes));
         }
         for (int d = 0; d < model.num_gpus; ++d) {
             if (!grew_dev[d]) continue;
@@ -6465,9 +6503,7 @@ struct GlimmerEngine::Impl {
             GLIMMER_CUDA_CHECK(cudaDeviceSynchronize());
         }
         GLIMMER_CUDA_CHECK(cudaSetDevice(0));
-        kv_mapped_tokens = (rb > 0 && new_min_mapped != SIZE_MAX)
-                               ? std::min(max_ctx, static_cast<int>(new_min_mapped / rb))
-                               : target_tokens;
+        kv_mapped_tokens = int(std::min<size_t>(max_ctx, new_min_mapped_tokens));
     }
 
     // ---- Penalties & Verification Helpers ----
@@ -7395,6 +7431,42 @@ struct GlimmerEngine::Impl {
                                       tap_idx < static_cast<int>(model.df_cfg.target_layers.size()) &&
                                       (l + 1) == model.df_cfg.target_layers[tap_idx];
 
+#ifdef GLIMMER_KV_EXT
+            // Prefill is one contiguous slot. Decode lanes can be reordered or padded.
+            // Finish all writes before attention because interleaved KV may alias attn_out.
+            auto extended_kv = [&](const float* kv, bool attend) {
+                const int rows = is_batched_decode ? 1 : B;
+                const int q_dim = cfg.n_head * cfg.head_dim;
+                for (int r = 0; r < B; r += rows) {
+                    const int slot = is_batched_decode ? h_slot_ids.get()[r] : h_prefill_slot_ids[0];
+                    if (slot < 0) break;
+                    const auto& a = w.extended[slot][l];
+                    auto write = [&](kernels::KvCacheFmt fmt, float* query, void* k, void* v, int cap) {
+                        kernels::launch_qk_norm_rope_kv_stacked(
+                            fmt, query, kv + r * 2 * kv_dim, lw.q_norm.d_ptr, lw.k_norm.d_ptr,
+                            k, v, d_spos + r, rows, cfg.n_head, cfg.n_kv, cfg.head_dim,
+                            cfg.rms_eps, cfg.rope_base, is_local, cap, w.stream);
+                    };
+                    if (!a.cfg.k && !a.native_exact)
+                        write(global_kv_fmt, nullptr, a.tiles[0], a.tiles[1], a.standard_cap);
+                    write(kv_mode_to_kernel_fmt(KvMode::Fp16), attend ? w.q + r * q_dim : nullptr,
+                          a.exact[0], a.exact[1], a.ring);
+                }
+                if (!attend) return;
+                for (int r = 0; r < B; r += rows) {
+                    const int slot = is_batched_decode ? h_slot_ids.get()[r] : h_prefill_slot_ids[0];
+                    if (slot < 0) {
+                        GLIMMER_CUDA_CHECK(cudaMemsetAsync(w.attn_out + r * q_dim, 0,
+                            size_t(B - r) * q_dim * sizeof(float), w.stream));
+                        break;
+                    }
+                    GLIMMER_CUDA_CHECK(ext::launch(w.extended[slot][l],
+                        kernels::ExtIO{w.q + r * q_dim, w.attn_out + r * q_dim}, d_spos + r, rows, w.stream));
+                }
+                kernels::k_attn_gate<<<(B * q_dim + 255) / 256, 256, 0, w.stream>>>(
+                    w.attn_out, w.attn_gate, B * q_dim);
+            };
+#endif
             if (last_layer && !compute_logits && !is_tap_layer) {
                 const bool reuse_in_q8 = w.q8_1_valid;
                 const float* kv_buf = w.k;
@@ -7407,6 +7479,12 @@ struct GlimmerEngine::Impl {
                                            256, 0, w.stream>>>(w.k, w.v, w.attn_out, B, kv_dim);
                     kv_buf = w.attn_out;
                 }
+#ifdef GLIMMER_KV_EXT
+                if (!w.extended.empty()) {
+                    extended_kv(kv_buf, false);
+                    break;
+                }
+#endif
                 kernels::launch_qk_norm_rope_kv_stacked_paged(
                     lfmt, nullptr, kv_buf, lw.q_norm.d_ptr, lw.k_norm.d_ptr,
                     ck, cv, d_sids, d_spos, w.d_page_tables, max_pages_per_slot, 64,
@@ -7561,41 +7639,48 @@ struct GlimmerEngine::Impl {
                 kv_buf = w.attn_out;
             }
 
-            // QK-norm + RoPE + paged/per-slot-ring KV write.
-            kernels::launch_qk_norm_rope_kv_stacked_paged(
-                lfmt, w.q, kv_buf, lw.q_norm.d_ptr, lw.k_norm.d_ptr,
-                ck, cv, d_sids, d_spos, w.d_page_tables, max_pages_per_slot, 64,
-                B, cfg.n_head, cfg.n_kv, cfg.head_dim,
-                cfg.rms_eps, cfg.rope_base, is_local, swa_cap, w.stream);
+#ifdef GLIMMER_KV_EXT
+            if (!w.extended.empty()) {
+                extended_kv(kv_buf, true);
+            } else
+#endif
+            {
+                // QK-norm + RoPE + paged/per-slot-ring KV write.
+                kernels::launch_qk_norm_rope_kv_stacked_paged(
+                    lfmt, w.q, kv_buf, lw.q_norm.d_ptr, lw.k_norm.d_ptr,
+                    ck, cv, d_sids, d_spos, w.d_page_tables, max_pages_per_slot, 64,
+                    B, cfg.n_head, cfg.n_kv, cfg.head_dim,
+                    cfg.rms_eps, cfg.rope_base, is_local, swa_cap, w.stream);
 
-            // Paged/SWA batched GQA attention WITH fused attn_gate sigmoid multiplication!
-            bool paged_tc_ok = false;
-            if (ada_attn::available(w.sm_major, w.sm_minor)) {
-                paged_tc_ok = ada_attn::launch_ada_attn_batched_decode_sm89(
-                    static_cast<int>(lfmt), w.q, ck, cv, w.attn_gate, w.attn_out,
-                    d_sids, d_spos, w.d_page_tables, max_pages_per_slot, 64,
-                    B, cfg.n_head, cfg.n_kv, cfg.head_dim,
-                    sw_win, swa_cap, attn_scale, w.sm_major, w.sm_minor, w.stream);
-            } else {
-                const size_t part_ml_cap = static_cast<size_t>(kMaxDraft) * static_cast<size_t>(cfg.n_head) *
-                                           static_cast<size_t>(DeviceWorkspace::kMaxKvSplits);
-                paged_tc_ok =
-                    (cfg.n_head == 32 && cfg.n_kv == 2 && cfg.head_dim == 128 && B >= 2 &&
-                     w.kv_part_o != nullptr && fatc::available(w.sm_major, w.sm_minor) &&
-                     fatc::supports_kv_fmt(static_cast<int>(lfmt))) &&
-                    fatc::launch_gqa16_paged_splitk_tc(
+                // Paged/SWA batched GQA attention WITH fused attn_gate sigmoid multiplication!
+                bool paged_tc_ok = false;
+                if (ada_attn::available(w.sm_major, w.sm_minor)) {
+                    paged_tc_ok = ada_attn::launch_ada_attn_batched_decode_sm89(
                         static_cast<int>(lfmt), w.q, ck, cv, w.attn_gate, w.attn_out,
-                        w.kv_part_o, w.kv_part_m, w.kv_part_l, w.kv_part_o_floats, part_ml_cap,
                         d_sids, d_spos, w.d_page_tables, max_pages_per_slot, 64,
-                        B, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, swa_cap, attn_scale,
-                        w.sm_major, w.sm_count, w.stream);
-            }
-            if (!paged_tc_ok) {
-                kernels::launch_gqa_paged_batched_decode(
-                    lfmt, w.q, ck, cv, w.attn_gate, w.attn_out,
-                    d_sids, d_spos, w.d_page_tables, max_pages_per_slot, 64,
-                    B, cfg.n_head, cfg.n_kv, cfg.head_dim,
-                    sw_win, swa_cap, attn_scale, use_fast_exp2, w.stream);
+                        B, cfg.n_head, cfg.n_kv, cfg.head_dim,
+                        sw_win, swa_cap, attn_scale, w.sm_major, w.sm_minor, w.stream);
+                } else {
+                    const size_t part_ml_cap = static_cast<size_t>(kMaxDraft) * static_cast<size_t>(cfg.n_head) *
+                                               static_cast<size_t>(DeviceWorkspace::kMaxKvSplits);
+                    paged_tc_ok =
+                        (cfg.n_head == 32 && cfg.n_kv == 2 && cfg.head_dim == 128 && B >= 2 &&
+                         w.kv_part_o != nullptr && fatc::available(w.sm_major, w.sm_minor) &&
+                         fatc::supports_kv_fmt(static_cast<int>(lfmt))) &&
+                        fatc::launch_gqa16_paged_splitk_tc(
+                            static_cast<int>(lfmt), w.q, ck, cv, w.attn_gate, w.attn_out,
+                            w.kv_part_o, w.kv_part_m, w.kv_part_l, w.kv_part_o_floats, part_ml_cap,
+                            d_sids, d_spos, w.d_page_tables, max_pages_per_slot, 64,
+                            B, cfg.n_head, cfg.n_kv, cfg.head_dim, sw_win, swa_cap, attn_scale,
+                            w.sm_major, w.sm_count, w.stream);
+                }
+                if (!paged_tc_ok) {
+                    kernels::launch_gqa_paged_batched_decode(
+                        lfmt, w.q, ck, cv, w.attn_gate, w.attn_out,
+                        d_sids, d_spos, w.d_page_tables, max_pages_per_slot, 64,
+                        B, cfg.n_head, cfg.n_kv, cfg.head_dim,
+                        sw_win, swa_cap, attn_scale, use_fast_exp2, w.stream);
+                }
             }
 
             // Output projection + post-attn residual norm (1e-8f) + FFN pre-norm (1e-5f) + fused Q8_1!
@@ -7695,6 +7780,7 @@ struct GlimmerEngine::Impl {
 
     void release_solo_paged_slot0() {
         if (!paged_batch_active) return;
+        rewind_ext(0);
         kv_pool.release_from(0, 0, batch_fence);
         GLIMMER_CUDA_CHECK(cudaSetDevice(0));
         GLIMMER_CUDA_CHECK(cudaStreamSynchronize(ws[0].stream));
@@ -7730,6 +7816,7 @@ struct GlimmerEngine::Impl {
         auto& st = batch_slots_state[static_cast<size_t>(slot)];
         st.active = false;
         st.pen_hist.clear();
+        rewind_ext(0, slot);
         if (paged_batch_active) {
             if (slot == 0) invalidate_cache();
             // Defer physical page release until post-sync fence so in-flight GPU ops never race.
@@ -7850,9 +7937,11 @@ struct GlimmerEngine::Impl {
 
         int reused = 0;
         int best_src_slot = -1;
+        rewind_ext(0, slot);
+        // Private 128-token tiles cannot be shared through 64-token page references.
         // Search active/retained slots for longest prefix with BOTH valid global pages and intact SWA ring.
         const int max_share_lim = n_prompt - 1; // Always run at least the final prompt token to emit exact logits.
-        for (int s = 0; s < parallel_slots; ++s) {
+        for (int s = 0; ws[0].extended.empty() && s < parallel_slots; ++s) {
             if (s == slot) continue;
             const auto& cand = batch_slots_state[static_cast<size_t>(s)];
             const int cand_kv_len = std::min(cand.pos, static_cast<int>(cand.all_tokens.size()));
@@ -7909,6 +7998,7 @@ struct GlimmerEngine::Impl {
                 st.active = false;
                 return false;
             }
+            commit_ext(off + chunk, slot);
         }
         {
             const LogitMode lm = greedy_fast ? LogitMode::LastGreedyArgmax : LogitMode::LastRaw;
@@ -7923,6 +8013,7 @@ struct GlimmerEngine::Impl {
                 st.active = false;
                 return false;
             }
+            commit_ext(n_prompt, slot);
         }
 
         st.opts = opts;
@@ -7941,7 +8032,7 @@ struct GlimmerEngine::Impl {
         if (pen_on) st.pen_hist.push_back(tok);
 
         // Publish immutable full prompt pages into Radix prefix cache.
-        if (n_prompt >= 64) {
+        if (ws[0].extended.empty() && n_prompt >= 64) {
             kv_pool.publish_radix_prefix(slot, prompt_ids.data(), n_prompt);
         }
 
@@ -8113,7 +8204,8 @@ struct GlimmerEngine::Impl {
             }
             forward_paged_body(B_exec, w.d_slot_ids, w.d_slot_pos, lm, false, /*is_batched_decode=*/true);
         };
-        if (!prof_ops_active && !has_cpu_ffn && exec_bidx >= 0) {
+        // Extended lane pointers depend on the current host slot order.
+        if (w.extended.empty() && !prof_ops_active && !has_cpu_ffn && exec_bidx >= 0) {
             cudaGraphExec_t& g_exec = all_greedy_no_pen ? graph_batch_greedy[exec_bidx] : graph_batch_raw[exec_bidx];
             uint8_t& g_state = all_greedy_no_pen ? graph_batch_greedy_state[exec_bidx] : graph_batch_raw_state[exec_bidx];
             if (!run_or_capture_graph(0, w.stream, g_exec, g_state, run_body, nullptr, /*warmup_first=*/(B_exec >= 16))) {
@@ -8121,6 +8213,10 @@ struct GlimmerEngine::Impl {
             }
         } else {
             run_body();
+        }
+
+        if (!w.extended.empty()) {
+            for (int slot : step_slots) commit_ext(batch_slots_state[slot].pos + 1, slot);
         }
 
         // 3. Harvest emitted tokens per active slot.
@@ -8558,6 +8654,18 @@ bool GlimmerEngine::eval_teacher_forced(
     std::vector<int32_t>& out_top_ids,
     std::vector<float>& out_top_logits,
     std::vector<float>& out_lse) {
+    return eval_teacher_forced(prompt_ids, cont_ids, tf_count, top_k,
+                               out_top_ids, out_top_logits, out_lse, {});
+}
+
+bool GlimmerEngine::eval_teacher_forced(
+    const std::vector<int32_t>& prompt_ids,
+    const std::vector<int32_t>& cont_ids,
+    int tf_count, int top_k,
+    std::vector<int32_t>& out_top_ids,
+    std::vector<float>& out_top_logits,
+    std::vector<float>& out_lse,
+    const std::function<bool(const float*, int)>& write_row) {
     out_top_ids.clear();
     out_top_logits.clear();
     out_lse.clear();
@@ -8578,9 +8686,11 @@ bool GlimmerEngine::eval_teacher_forced(
         if (cont_ids[static_cast<size_t>(i)] < 0 || cont_ids[static_cast<size_t>(i)] >= vocab) return false;
     }
 
-    out_top_ids.assign(static_cast<size_t>(tf_count) * static_cast<size_t>(K), 0);
-    out_top_logits.assign(static_cast<size_t>(tf_count) * static_cast<size_t>(K), 0.0f);
-    out_lse.assign(static_cast<size_t>(tf_count), 0.0f);
+    if (!write_row) {
+        out_top_ids.assign(static_cast<size_t>(tf_count) * static_cast<size_t>(K), 0);
+        out_top_logits.assign(static_cast<size_t>(tf_count) * static_cast<size_t>(K), 0.0f);
+        out_lse.assign(static_cast<size_t>(tf_count), 0.0f);
+    }
 
     impl_->invalidate_cache();
     impl_->release_solo_paged_slot0();
@@ -8613,6 +8723,10 @@ bool GlimmerEngine::eval_teacher_forced(
         GLIMMER_CUDA_CHECK(cudaStreamSynchronize(tw.stream));
 
         const float* lg = impl_->h_logits.data();
+        if (write_row) {
+            if (!write_row(lg, vocab)) throw std::runtime_error("writing raw Glimmer logits failed");
+            return;
+        }
         bool any_nonfinite = false;
         double max_v = -std::numeric_limits<double>::infinity();
         for (int v = 0; v < vocab; ++v) {

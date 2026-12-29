@@ -206,6 +206,17 @@ public:
                              std::vector<float>& out_top_logits,
                              std::vector<float>& out_lse);
 
+#ifdef GLIMMER_KV_EXT
+    // A row sink receives vocabulary-order FP32 logits instead of materialized top-k arrays.
+    bool eval_teacher_forced(const std::vector<int32_t>& prompt_ids,
+                             const std::vector<int32_t>& cont_ids,
+                             int tf_count, int top_k,
+                             std::vector<int32_t>& out_top_ids,
+                             std::vector<float>& out_top_logits,
+                             std::vector<float>& out_lse,
+                             const std::function<bool(const float*, int)>& write_row);
+#endif
+
     // ---- Multi-request C1..C64 continuous batching API (Shared Paged CoW KV + Bucketed CUDA Graphs) ----
     // Admit and prefill a request into `slot` (0 <= slot < batch_slots()). Emits first token in out_first_token.
     // Returns true if admitted (slot becomes active if max_tokens > 1 and first token != stop).

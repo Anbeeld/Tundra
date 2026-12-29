@@ -113,6 +113,17 @@ static void exercise(Config cfg,bool swa,bool encoder_only=false) {
     for (int q:{126,127,128,255,256}) verify(q);
     for (int q:{126,127,128,255,256}) { launch(q,1); verify(q); }
     if (cfg.k && !cfg.tail) {
+        // Compare the same queries using provisional and sealed tiles, including
+        // the first row of a width-16 verification starting at position 136.
+        for (int start : {126, 136}) {
+            launch(start, 16);
+            std::vector<float> wide(out + start*4096, out + (start+16)*4096);
+            for (int r = 0; r < 16; ++r) {
+                launch(start+r, 1);
+                require(!memcmp(wide.data()+r*4096, out+(start+r)*4096, 4096*sizeof(float)),
+                        "width-one and width-16 attention differ");
+            }
+        }
         a.rollback(127);
         auto k=static_cast<half*>(a.exact[0]);
         std::vector<half> clean(k+127*256,k+129*256);
@@ -158,7 +169,53 @@ static void wrapped_swa() {
     require(a.can_resume(*pos) && !a.can_resume(1),"expired exact prefix");
 }
 
+static void isolated_slots(int device) {
+    check(cudaSetDevice(device));
+    check(init_ext_encoder());
+    Memory mem;
+    GlimmerLayerKvExt slots[2];
+    auto pos = mem.get<int>(2);
+    auto q = mem.get<float>(4096);
+    auto out = mem.get<float>(8192);
+    std::fill_n(q, 4096, 0.f);
+    for (int s = 0; s < 2; ++s) {
+        auto& a = slots[s];
+        a.init({4,4,128}, false, 512, 128);
+        a.partial = mem.get<float>(ext::partial_floats);
+        pos[s] = 256 + 128 * s;
+        for (int side = 0; side < 2; ++side) {
+            auto exact = mem.get<half>(a.ring * 256);
+            std::fill_n(exact, a.ring * 256, half(side ? (s ? -2.f : 2.f) : 0.f));
+            a.exact[side] = exact;
+            a.tiles[side] = mem.get<uint8_t>(a.groups * 2 * kvarn_slice_bytes(4));
+        }
+    }
+    for (int s = 0; s < 2; ++s) {
+        auto& a = slots[s];
+        const int end = 256 + 128 * s;
+        check(encode_ext(a, nullptr, end, nullptr));
+        a.record_commit(end);
+        check(ext::launch(a, kernels::ExtIO{q, out + 4096*s}, pos + s, 1, nullptr));
+    }
+    check(cudaDeviceSynchronize());
+    for (int i = 0; i < 4096; ++i)
+        require(out[i] > 1.f && out[4096+i] < -1.f, "slot KV contamination");
+    slots[1].rollback(255);
+    require(slots[1].committed_groups == 0 && slots[1].high_water == 384 &&
+            slots[0].committed_tokens == 256 && slots[0].committed_groups == 1, "slot rollback");
+    slots[0].rollback(0);
+    require(!slots[0].high_water && slots[1].committed_tokens == 255, "slot reset");
+    printf("GPU %d independent slot commits and rollback passed\n", device);
+}
+
 int main() try {
+    Config cfg{4,4,128};
+    require(cfg.supported(2,1) && cfg.supported(1,2) && !cfg.supported(2,2) &&
+            !cfg.supported(1,3), "device/slot geometry");
+    int devices = 0;
+    check(cudaGetDeviceCount(&devices));
+    for (int d = 0; d < std::min(2, devices); ++d) isolated_slots(d);
+    check(cudaSetDevice(0));
     wrapped_swa();
     check(init_ext_encoder());
     for (int b=2;b<=8;++b) exercise({b,b,0},false,true);

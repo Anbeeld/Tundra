@@ -118,7 +118,8 @@ inline bool resolve_extended(KvResolution& kv,ExtConfig& ext,std::string_view ta
     if(kv.choice==KvChoice::Q4)ext.standard=ExtConfig::Q4;
     if(kv.choice==KvChoice::Q8)ext.standard=ExtConfig::Q8;
     if(kv.choice==KvChoice::Fp8)ext.standard=ExtConfig::Fp8;
-    return ext.supported(1,devices);
+    // The rank-sharded runner requires both KV heads on one rank.
+    return devices == 1 && ext.supported(1,devices);
 }
 
 // Default concrete KV choice when Auto is not decided by fit_memory().

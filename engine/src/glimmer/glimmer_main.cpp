@@ -1325,7 +1325,7 @@ bool write_tf_bin(const std::filesystem::path& path, int32_t P, int32_t K,
     return true;
 }
 
-int run_jobs_mode(GlimmerEngine& engine, const std::string& jobs_path, const std::string& out_dir, bool full) {
+int run_jobs_mode(GlimmerEngine& engine, const std::string& jobs_path, const std::string& out_dir, bool full, bool raw) {
     if (out_dir.empty()) {
         std::cerr << "FAIL --jobs requires --jobs-out <dir>\n";
         return 2;
@@ -1377,9 +1377,37 @@ int run_jobs_mode(GlimmerEngine& engine, const std::string& jobs_path, const std
         if (tf_n > 0) {
             std::vector<int32_t> top_ids;
             std::vector<float> top_logits, lse;
+#ifdef GLIMMER_KV_EXT
+            std::ofstream stream;
+            std::function<bool(const float*, int)> write_row;
+            if (raw) {
+                if (id.find_first_of("/\\:") != std::string::npos || id.find('\0') != std::string::npos) {
+                    std::fprintf(stderr, "[jobs] invalid raw output id at job %d\n", total_jobs);
+                    ++failed_jobs;
+                    continue;
+                }
+                stream.open(std::filesystem::path(out_dir) / (id + ".logits.f32"), std::ios::binary);
+                if (!stream) {
+                    std::fprintf(stderr, "[jobs] %s: cannot open raw logits output\n", id.c_str());
+                    ++failed_jobs;
+                    continue;
+                }
+                write_row = [&](const float* row, int count) {
+                    for (int i = 0; i < count; ++i)
+                        if (!std::isfinite(row[i])) has_nan = true;
+                    stream.write(reinterpret_cast<const char*>(row), count * sizeof(float));
+                    return stream.good();
+                };
+            }
             const bool tf_ok = engine.eval_teacher_forced(
+                prompt_ids, cont_ids, tf_n, kTopK, top_ids, top_logits, lse, write_row);
+            if (raw) stream.close();
+            const bool ok = tf_ok && (!raw || stream.good());
+#else
+            const bool ok = engine.eval_teacher_forced(
                 prompt_ids, cont_ids, tf_n, kTopK, top_ids, top_logits, lse);
-            if (!tf_ok) {
+#endif
+            if (!ok) {
                 std::fprintf(stderr, "[jobs] %s: eval_teacher_forced failed\n", id.c_str());
                 ++failed_jobs;
                 continue;
@@ -1393,7 +1421,7 @@ int run_jobs_mode(GlimmerEngine& engine, const std::string& jobs_path, const std
                 }
             }
             const auto tf_path = std::filesystem::path(out_dir) / (id + ".tf.bin");
-            if (!write_tf_bin(tf_path, static_cast<int32_t>(tf_n), kTopK, top_ids, top_logits, lse, err)) {
+            if (!raw && !write_tf_bin(tf_path, static_cast<int32_t>(tf_n), kTopK, top_ids, top_logits, lse, err)) {
                 std::fprintf(stderr, "[jobs] %s: %s\n", id.c_str(), err.c_str());
                 ++failed_jobs;
                 continue;
@@ -1601,7 +1629,9 @@ void print_usage() {
               << "  strata-glimmer --model MODEL.gguf [--draft DRAFT.gguf] [--mmproj PATH]\n"
               << "                 [--gpus 1|2] [--capacity|--ctx N] [--split-layer N]\n"
 #if STRATA_GLIMMER_CUDA_KV_EXT
-              << "                 [--kv-type kvarn2..kvarn8|kvarn_kNvM] [--kv-tail N|--kv-pt N] [--jobs-full-logits]\n"
+              << "                 [--kv-type kvarn2..kvarn8|kvarn_kNvM] [--kv-tail N|--kv-pt N] [--jobs-full-logits|--jobs-full-logits-f32]\n"
+              << "                 Extended KV with a draft disables TC16 for greedy parity.\n"
+              << "                 --jobs-full-logits-f32 writes <id>.logits.f32 in position then vocabulary order\n"
               << "                 [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4|q5_0|q4_1|nvfp4]\n"
               << "                 [--kv-swa auto|fp16|bf16|fp8|q8] [--elastic 0|1] [--kv-init N]\n"
 #else
@@ -1643,7 +1673,7 @@ int main(int argc, char** argv) {
 
         GlimmerEngineOptions opts;
         opts.max_context = 262144;
-        bool kv_cli_set = false, jobs_full = false;
+        bool kv_cli_set = false, jobs_full = false, jobs_raw = false;
         std::string tail = strata::core::kv_type::tail_environment(
             std::getenv("TUNDRA_KV_TAIL"), std::getenv("STRATA_KV_TAIL"));
         auto parse_target = [&](const std::string& v) {
@@ -1703,6 +1733,10 @@ int main(int argc, char** argv) {
                 opts.split_layer = std::max(0, std::stoi(argv[++i]));
             } else if (a == "--jobs-full-logits") {
                 jobs_full = true;
+#ifdef GLIMMER_KV_EXT
+            } else if (a == "--jobs-full-logits-f32") {
+                jobs_raw = true;
+#endif
             } else if (strata::core::kv_type::is_tail_option(a)) {
                 if (++i >= argc) return 2;
                 tail = argv[i];
@@ -1869,8 +1903,9 @@ int main(int argc, char** argv) {
                 return 2;
             }
             if (!ext.supported(std::max(opts.parallel_slots,bench_batch),opts.gpus) ||
-                opts.swa_kv_mode != KvMode::Auto || opts.elastic || info_mode) {
-                std::cerr << "Unsupported Glimmer KVarN pair or Precision Tail mode (single GPU, solo, fixed KV only)\n";
+                opts.swa_kv_mode != KvMode::Auto || info_mode ||
+                (opts.elastic && std::max(opts.parallel_slots,bench_batch) > 1)) {
+                std::cerr << "Unsupported Glimmer KVarN pair or Precision Tail mode (batching requires one GPU and fixed KV)\n";
                 return 2;
             }
 #else
@@ -1892,6 +1927,10 @@ int main(int argc, char** argv) {
 
         if (opts.target_gguf.empty()) {
             print_usage();
+            return 2;
+        }
+        if (jobs_raw && (jobs_full || jobs_path.empty())) {
+            std::cerr << "--jobs-full-logits-f32 requires --jobs and excludes --jobs-full-logits\n";
             return 2;
         }
         if (bench_batch > 0 && opts.parallel_slots < bench_batch) {
@@ -1918,7 +1957,7 @@ int main(int argc, char** argv) {
         }
 
         if (!jobs_path.empty()) {
-            return run_jobs_mode(engine, jobs_path, jobs_out_dir, jobs_full);
+            return run_jobs_mode(engine, jobs_path, jobs_out_dir, jobs_full, jobs_raw);
         }
 
         if (bench_batch > 0) {
