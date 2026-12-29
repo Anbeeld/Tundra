@@ -1,4 +1,4 @@
-# Building Tundra v0.2.0
+# Building Tundra v0.2.1
 
 [Overview](../../README.md) · [Hardware](HARDWARE.md) · [Benchmarks](BENCHMARKS.md)
 
@@ -122,7 +122,7 @@ Use an unused output directory.
 python -m pip install -r terminal/requirements-dev.txt
 python -m pytest -q tools/ampere_gate downstream
 cmake --build engine/build/ampere-first --target SpillGate
-python downstream/ci/package.py engine/build/ampere-first --version 0.2.0 --arch 86 --out dist
+python downstream/ci/package.py engine/build/ampere-first --version 0.2.1 --arch 86 --out dist
 ```
 
 The Windows ZIP includes the CUDA 12 runtime, cuBLAS, cuBLASLt and Microsoft
@@ -197,7 +197,7 @@ after installing the Windows build dependencies. Extract the resulting ZIP in a 
 ```sh
 cmake -S engine --preset ampere-first -B engine/build/flash_next -DSTRATA_GEOMETRY=flash_next -DSTRATA_NANO_SM86=ON
 cmake --build engine/build/flash_next -j 4
-python downstream/ci/package.py engine/build/flash_next --version 0.2.0 --arch 86 --out dist-flash
+python downstream/ci/package.py engine/build/flash_next --version 0.2.1 --arch 86 --out dist-flash
 ```
 
 For [Looped Flash-Next](https://huggingface.co/alesha-pro/Looped-Qwen3.8-Flash-Next), first prepare the full IQ3_S profile from the README.
@@ -354,7 +354,7 @@ a local tag or a file-only remote. Port a change by hand, then run
 
 ## HTTP clients
 
-Check `/health` for service `tundra` and version `0.2.0`. Read
+Check `/health` for service `tundra` and version `0.2.1`. Read
 `product_version` in `/props` for the release and `engine_build` for engine
 compatibility. New keys start with `sk-tundra-`. Existing configured keys
 still work. Send `"tundra_mcp": true` to opt in to server tools on chat
