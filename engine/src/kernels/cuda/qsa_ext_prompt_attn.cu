@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-#include "strata/core/kv_ext_runtime.hpp"
+#include "qsa_ext_attn_device.cuh"
 #include <algorithm>
 
 namespace strata::core {
@@ -16,8 +16,8 @@ bool qsa_ext_prompt(const float* q, const float* k, const float* v, kernels::Qsa
             kv_ext_std_attn_boundary(s.end-1,tail)+s.ring_cap;
         const int count=int(std::min<int64_t>(std::min(batch,n-i),limit-s.end));
         if (!kv_ext_append(s,k+i*512,v+i*512,count,stream) ||
-            !qsa_ext_decode(q+i*width,p,ids+size_t(i)*cap,steps+i*kernels::kStepCount,
-                            cap,page,scratch,out+i*width,count,stream) ||
+            !grouped<2>(q+i*width,p,ids+size_t(i)*cap,steps+i*kernels::kStepCount,
+                            cap,page,scratch,out+i*width,count,stream,nullptr) ||
             !kv_ext_commit(s,s.end,stream)) return false;
         i+=count;
     }

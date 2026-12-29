@@ -10,7 +10,6 @@ QsaExtState::~QsaExtState() {
         cudaFree(keys);
         cudaFree(values);
     }
-    cudaFree(staging);
 }
 
 std::shared_ptr<QsaExtState> kv_ext_create(KvExtConfig c, int64_t capacity, int draft, bool external_tiles) {
@@ -26,7 +25,6 @@ std::shared_ptr<QsaExtState> kv_ext_create(KvExtConfig c, int64_t capacity, int 
         s->owns_tiles=!external_tiles;
         const size_t slices = capacity / 128 * 4;
         if (!kv_ext_kvarn_pair_compiled(c.k_bits, c.v_bits) ||
-            cudaMalloc(&s->staging, 128*256*sizeof(float)) != cudaSuccess ||
             (s->owns_tiles && slices && (cudaMalloc(&s->keys, slices*kvarn_slice_bytes(c.k_bits)) != cudaSuccess ||
                         cudaMalloc(&s->values, slices*kvarn_slice_bytes(c.v_bits)) != cudaSuccess))) return {};
     }

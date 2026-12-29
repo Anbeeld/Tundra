@@ -13,10 +13,9 @@ __global__ void append_rows(half* ring, long long cap, long long start, const in
     ring[(row+cap)*512+d] = __float2half(v[size_t(blockIdx.x)*512+d]);
 }
 
-__global__ void expand_head(float* out, const half* ring) {
-    out[blockIdx.x*256 + threadIdx.x] = __half2float(ring[blockIdx.x*512 + threadIdx.x]);
 }
-}
+
+cudaError_t kv_kvarn_encode_ring_cuda(const uint16_t*, size_t, uint8_t*, uint8_t*, int, int, int, cudaStream_t);
 
 bool kv_ext_append_steps(QsaExtState& s, const float* k, const float* v, const int* steps, int n, void* stream) {
     append_rows<<<n,512,0,(cudaStream_t)stream>>>((half*)s.ring, s.ring_cap, 0, steps, k, v);
@@ -40,15 +39,11 @@ bool kv_ext_commit(QsaExtState& s, int64_t end, void* stream) {
     if (c.is_kvarn_codec()) {
         const auto groups = kv_ext_kvarn_commit_boundary(end, c.pt_tokens)/128;
         for (auto g = s.committed_groups; g < groups; ++g) {
-            for (int v = 0; v < 2; ++v) for (int head = 0; head < 2; ++head) {
-                const int bits = v ? c.v_bits : c.k_bits;
-                auto* dst = (v ? s.values : s.keys) + (g*2+head)*kvarn_tile_bytes(256,bits);
-                auto* src = s.ring + (g*128 % s.ring_cap + v*s.ring_cap)*512 + head*256;
-                expand_head<<<128,256,0,(cudaStream_t)stream>>>(s.staging, (half*)src);
-                if (cudaGetLastError() != cudaSuccess ||
-                    kv_kvarn_encode_slices_cuda(s.staging, dst, 256, bits, c.sinkhorn_iters,
-                                                (cudaStream_t)stream) != cudaSuccess) return false;
-            }
+            auto* src = s.ring + (g*128 % s.ring_cap)*512;
+            auto* keys = s.keys + g*2*kvarn_tile_bytes(256,c.k_bits);
+            auto* values = s.values + g*2*kvarn_tile_bytes(256,c.v_bits);
+            if (kv_kvarn_encode_ring_cuda(src,s.ring_cap,keys,values,c.k_bits,c.v_bits,
+                                           c.sinkhorn_iters,(cudaStream_t)stream) != cudaSuccess) return false;
         }
         s.committed_groups = groups;
     }

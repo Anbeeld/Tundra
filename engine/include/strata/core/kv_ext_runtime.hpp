@@ -12,7 +12,6 @@ struct QsaExtState {
     uint16_t* ring = nullptr; // [K,V][token][head][channel]
     uint8_t *keys = nullptr, *values = nullptr;
     bool owns_tiles = false;
-    float* staging = nullptr;
     QsaExtState() = default;
     QsaExtState(const QsaExtState&) = delete;
     ~QsaExtState();

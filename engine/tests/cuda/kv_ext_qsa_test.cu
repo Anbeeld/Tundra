@@ -26,7 +26,7 @@ template<class T> struct Buffer {
 
 float rounded(float x) { return f32_from_f16(f16_from_f32(x)); }
 
-void exercise(int kb, int vb, int tail, bool q4=false) {
+void exercise(int kb, int vb, int tail, bool q4=false, bool mixed=false, bool fp8=false, bool ascending=false) {
     KvExtConfig cfg{kb ? KvExtCodec::KVarN : KvExtCodec::Standard,kb,vb,tail};
     auto state=kv_ext_create(cfg,N,batch);
     CHECK(state);
@@ -40,13 +40,17 @@ void exercise(int kb, int vb, int tail, bool q4=false) {
     p.ext=&s;
     for (int i=0;i<5;++i) table.ptr[i]=i;
     p.page_table=table.ptr;
-    if (q4) p.k_q4=p.v_q4=blocks.ptr;
+    if (q4 && !mixed) p.k_q4=p.v_q4=blocks.ptr;
     else if (!kb) {
+        if (mixed) p.v_q4=blocks.ptr;
+#ifdef STRATA_KV_FP8
+        p.fp8=fp8;
+#endif
         p.k_q=p.v_q=codes.ptr;
         p.k_scale=p.v_scale=scales.ptr;
     }
     for (int i=0;i<320*8;++i) scales.ptr[i]=f16_from_f32(0.03125f);
-    for (int i=0;i<320*512;++i) codes.ptr[i]=int(i%61)-30;
+    for (int i=0;i<320*512;++i) codes.ptr[i]=fp8 ? 32+i%40 : int(i%61)-30;
     for (int i=0;i<320*16;++i) {
         auto* b=blocks.ptr+i*18;
         const auto scale=f16_from_f32(0.125f);
@@ -63,7 +67,7 @@ void exercise(int kb, int vb, int tail, bool q4=false) {
         }
         steps.ptr[t*kStepCount+kStepPos]=t;
         steps.ptr[t*kStepCount+kStepWidth]=t+1;
-        for (int j=0;j<=t;++j) ids.ptr[t*cap+j]=t-j;
+        for (int j=0;j<=t;++j) ids.ptr[t*cap+j]=mixed || fp8 || ascending ? j : t-j;
     }
     auto prompt=[&](int first,int n) {
         CHECK(qsa_ext_prompt(q.ptr+first*W,k.ptr+first*512,v.ptr+first*512,p,ids.ptr+first*cap,
@@ -118,7 +122,10 @@ void exercise(int kb, int vb, int tail, bool q4=false) {
                         const int b=(r*8+d/32)*18;
                         const int packed=blocks.ptr[b+2+d%16];
                         const int nibble=d%32<16 ? packed%16 : packed/16;
-                        keys[j*256+d]=values[j*256+d]=q4 ? (nibble-8)*0.125f : codes.ptr[r*256+d]*0.03125f;
+                        const auto code=codes.ptr[r*256+d];
+                        const float scaled=(fp8 ? kv_fp8_to_f32<true>(uint8_t(code)) : float(code))*0.03125f;
+                        keys[j*256+d]=q4 && !mixed ? (nibble-8)*0.125f : scaled;
+                        values[j*256+d]=q4 ? (nibble-8)*0.125f : scaled;
                     }
                 }
             }
@@ -137,7 +144,7 @@ void exercise(int kb, int vb, int tail, bool q4=false) {
                 }
                 for (int d=0;d<256;++d) {
                     float diff=fabsf(single.ptr[head*256+d]-ref[d]/sum);
-                    CHECK(diff<0.00002f);
+                    CHECK(diff<=0.00001f);
                     worst=std::max(worst,diff);
                 }
             }
@@ -177,7 +184,7 @@ void exercise(int kb, int vb, int tail, bool q4=false) {
             CHECK(kv_ext_rollback(s,1));
         }
     }
-    std::printf("heads=%d K=%d V=%d q4=%d tail=%d max_abs=%g\n",H,kb,vb,int(q4),tail,worst);
+    std::printf("heads=%d K=%d V=%d q4=%d mixed=%d fp8=%d tail=%d max_abs=%g\n",H,kb,vb,int(q4),int(mixed),int(fp8),tail,worst);
 }
 }
 void session_roundtrip(bool elastic) {
@@ -239,6 +246,15 @@ int main() {
         exercise(6,6,tail);
         exercise(6,4,tail);
     }
+    // Ascending selections exercise shared prompt rows, including codes spanning words.
+    for (int kb=2;kb<=8;++kb)
+        for (int vb=2;vb<=8;++vb)
+            if (kv_ext_kvarn_pair_compiled(kb,vb))
+                for (int tail : {0,128}) exercise(kb,vb,tail,false,false,false,true);
     exercise(0,0,128);
     exercise(0,0,128,true);
+    exercise(0,0,128,true,true);
+#ifdef STRATA_KV_FP8
+    exercise(0,0,128,false,false,true);
+#endif
 }
