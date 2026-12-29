@@ -6,6 +6,7 @@
 
 namespace strata::core {
 struct QsaExtState {
+    int device = 0;
     KvExtConfig config;
     int64_t capacity = 0, committed_tokens = 0, committed_groups = 0;
     int64_t end = 0, ring_head = 0, ring_cap = 0;
@@ -19,6 +20,7 @@ struct QsaExtState {
 
 inline KvExtConfig qsa_ext_config;
 std::shared_ptr<QsaExtState> kv_ext_create(KvExtConfig, int64_t capacity, int draft, bool external_tiles=false);
+void kv_ext_reset(QsaExtState&);
 bool kv_ext_append_steps(QsaExtState&, const float*, const float*, const int*, int, void*);
 bool kv_ext_append(QsaExtState&, const float*, const float*, int n, void*);
 bool kv_ext_commit(QsaExtState&, int64_t end, void*);

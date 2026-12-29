@@ -602,7 +602,19 @@ bool one_row_per_slot(const int* rows, int S) {
             if (rows[i] == rows[j]) return false;
     return S >= 1;
 }
-bool batch_self_commits(const int* rows, int S) { return g_batch_self_commit && one_row_per_slot(rows, S); }
+bool batch_self_commits(const int* rows, int S) {
+#ifdef STRATA_QSA_EXT
+    if (qsa_ext_config.is_extended_kv()) return false; // even a single proposal may be rejected
+#endif
+    return g_batch_self_commit && one_row_per_slot(rows, S);
+}
+
+static int batch_min_keep() {
+#ifdef STRATA_QSA_EXT
+    if (qsa_ext_config.is_extended_kv()) return 0;
+#endif
+    return 1;
+}
 
 // The shared expert runs on its own stream, forked off and joined back per layer (`sh_fork` in record_window).  The
 // overlap pays off on CUDA, where it was added (cfd3b72).  On HIP a cross-stream event dependency costs more than the
@@ -4355,6 +4367,37 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                                       attn_ + t * NH * HD, 1, cs);
                     }
                 } else
+#ifdef STRATA_QSA_EXT
+                if (batch_rec_ && slot_ss(tb).qsa_states[qi].ext) {
+                    if (!sidem) idx_select(cs);
+                    else if (cudaStreamWaitEvent(cs, mjoin_, 0) != cudaSuccess) {
+                        err = "verify: the indexer's branch could not join";
+                        return false;
+                    }
+                    if (side_proj && cudaStreamWaitEvent(cs, pjoin_, 0) != cudaSuccess) {
+                        err = "verify: the queries' branch could not join";
+                        return false;
+                    }
+                    for (int t = tb; t < te;) {
+                        const int first = t;
+                        while (t < te && brow_[t] == brow_[first]) ++t;
+                        // The projection may split a slot across chunks. Only the
+                        // first step of its full window names the sealed frontier.
+                        int base = first;
+                        while (base && brow_[base-1] == brow_[first]) --base;
+                        const auto px = qsa_attn_pools(slot_ss(first).qsa_states[qi]);
+                        const auto* steps = step_ + first * kStepCount;
+                        if (!kv_ext_append_steps(*px.ext, kcur_ + first*NKV*HD, vcur_ + first*NKV*HD,
+                                                 steps, t-first, cs) ||
+                            !qsa_ext_decode(qcur_ + first*NH*HD, px, sel_ + size_t(first)*cap_, steps,
+                                            cap_, s.page_size, attn_scratch_ + size_t(first)*attn_scratch_floats_,
+                                            attn_ + first*NH*HD, t-first, cs, step_ + base*kStepCount)) {
+                            err = "verify: extended slot QSA launch failed";
+                            return false;
+                        }
+                    }
+                } else
+#endif
                 if (rows_ok) {
                     if (!sidem) idx_select(cs);
                     else if (cudaStreamWaitEvent(cs, mjoin_, 0) != cudaSuccess) {
@@ -9200,7 +9243,7 @@ bool Verifier::batch_commit_rows(const int* rows, int S, int hbase, const int* k
         const int first = t;
         while (t < S && rows[t] == rows[first]) ++t;
         const int n = keep[rows[first]];
-        if (n < 1 || n > t - first) { err = "verify: accepted prefix is outside its slot group"; return false; }
+        if (n < batch_min_keep() || n > t - first) { err = "verify: accepted prefix is outside its slot group"; return false; }
         int32_t* c = h_commitd_ + (size_t) rows[first] * CB;
         c[0] = n;
         c[1] = n - 1;
@@ -9209,6 +9252,9 @@ bool Verifier::batch_commit_rows(const int* rows, int S, int hbase, const int* k
     std::atomic_thread_fence(std::memory_order_seq_cst);
     const cudaError_t le = cudaGraphLaunch(it->second, cs_);
     if (le != cudaSuccess) { err = std::string("verify: deferred commit launch: ") + cudaGetErrorString(le); return false; }
+#ifdef STRATA_QSA_EXT
+    if (!kv_ext_accept_slots(slots_, rows, pos, S, keep, cs_, err)) return false;
+#endif
     (void) cudaStreamQuery(cs_);
     if (ple_stage())   // the host's side of the commit (the hash's last two tokens), the accepted rows only
         for (int t = 0; t < S;) {
@@ -10108,7 +10154,7 @@ bool Verifier::commit_slot_prefixes_async(const int* keep, std::string& err) {
         const int first = t;
         while (t < S && last_rows_[t] == last_rows_[first]) ++t;
         const int n = keep[last_rows_[first]];
-        if (n < 1 || n > t - first) {
+        if (n < batch_min_keep() || n > t - first) {
             err = "verify: accepted prefix is outside its slot group";
             return false;
         }
@@ -10137,6 +10183,9 @@ bool Verifier::commit_slot_prefixes_async(const int* keep, std::string& err) {
         if (le != cudaSuccess) { err = std::string("verify: batch commit launch: ") + cudaGetErrorString(le); return false; }
         (void) cudaStreamQuery(cs_);   // kick the command buffer so commit overlaps immediately with drafting
     }
+#ifdef STRATA_QSA_EXT
+    if (!kv_ext_accept_slots(slots_, last_rows_, last_pos_b_, S, keep, cs_, err)) return false;
+#endif
     if (ple_stage())
         for (int t = 0; t < S;) {
             const int first = t;
@@ -10460,6 +10509,9 @@ bool Verifier::batch_launch_selected(const int* rows, int S, int hbase, const in
     if (le == cudaSuccess && commit_exec != nullptr)   // (else the window has kept its rows itself)
         le = cudaGraphLaunch(commit_exec, cs_);   // right behind it: every row is kept
     if (le != cudaSuccess) { err = std::string("verify: batch launch: ") + cudaGetErrorString(le); return false; }
+#ifdef STRATA_QSA_EXT
+    if (!kv_ext_accept_slots(slots_, rows, pos, S, nullptr, cs_, err)) return false;
+#endif
     (void) cudaStreamQuery(cs_);
     if (ple_stage())   // the host's side of the commit (the hash's last two tokens)
         for (int t = 0; t < S; ++t) {

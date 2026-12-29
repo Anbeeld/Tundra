@@ -21,6 +21,7 @@ if(STRATA_ENABLE_CUDA AND NOT STRATA_HIP_GFX906)
   endforeach()
   target_include_directories(strata_kv_ext PRIVATE include)
   set_source_files_properties(src/kernels/cuda/kv_kvarn.cu PROPERTIES COMPILE_OPTIONS "--fmad=false")
+  set_property(SOURCE src/kernels/cuda/qsa_decode_attn.cu APPEND PROPERTY COMPILE_DEFINITIONS STRATA_QSA_EXT=1)
   target_sources(strata_kernels PRIVATE $<TARGET_OBJECTS:strata_kv_ext>)
 
   if(STRATA_BUILD_TESTS)

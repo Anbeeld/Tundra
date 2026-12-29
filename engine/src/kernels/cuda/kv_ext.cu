@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "strata/core/kv_ext_runtime.hpp"
 #include "strata/core/kv_kvarn.hpp"
+#include "strata/core/on_device.hpp"
 #include <cuda_fp16.h>
 
 namespace strata::core {
@@ -18,11 +19,13 @@ __global__ void append_rows(half* ring, long long cap, long long start, const in
 cudaError_t kv_kvarn_encode_ring_cuda(const uint16_t*, size_t, uint8_t*, uint8_t*, int, int, int, cudaStream_t);
 
 bool kv_ext_append_steps(QsaExtState& s, const float* k, const float* v, const int* steps, int n, void* stream) {
+    const OnDevice on(s.device);
     append_rows<<<n,512,0,(cudaStream_t)stream>>>((half*)s.ring, s.ring_cap, 0, steps, k, v);
     return cudaGetLastError()==cudaSuccess;
 }
 
 bool kv_ext_append(QsaExtState& s, const float* k, const float* v, int n, void* stream) {
+    const OnDevice on(s.device);
     const int64_t first = s.config.is_kvarn_codec() ? s.committed_groups*128 :
         kv_ext_std_attn_boundary(s.committed_tokens-1, s.config.pt_tokens);
     if (n <= 0 || s.end+n > s.capacity || s.end+n-first > s.ring_cap) return false;
@@ -34,6 +37,7 @@ bool kv_ext_append(QsaExtState& s, const float* k, const float* v, int n, void* 
 }
 
 bool kv_ext_commit(QsaExtState& s, int64_t end, void* stream) {
+    const OnDevice on(s.device);
     if (end < s.committed_tokens || end > s.end) return false;
     const auto& c = s.config;
     if (c.is_kvarn_codec()) {

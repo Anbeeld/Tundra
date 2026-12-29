@@ -3,6 +3,8 @@
 #include "strata/core/conversation_snapshot.hpp"
 #include "strata/core/kv_ext_rollback.hpp"
 #include "strata/core/kv_kvarn.hpp"
+#include "strata/core/on_device.hpp"
+#include "strata/core/layout.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -227,7 +229,82 @@ void session_roundtrip(bool elastic) {
     qsa_ext_config={};
 }
 
+void slot_windows(int device) {
+    const OnDevice on(device);
+    qsa_ext_config={KvExtCodec::KVarN,4,4,128};
+    struct Slot { int qsa_ord0=0, qsa_alloc=1; QsaState qsa_states[1]{}; };
+    Slot a,b;
+    Slot* slots[]={&a,&b};
+    auto& x=a.qsa_states[0].ext;
+    auto& y=b.qsa_states[0].ext;
+    x=kv_ext_create(qsa_ext_config,N,batch);
+    y=kv_ext_create(qsa_ext_config,N,batch);
+    CHECK(x && y && x->device==device && y->device==device);
+    CHECK(x->keys!=y->keys && x->values!=y->values && x->ring!=y->ring);
+    const int rows[]={0,0,1};
+    const int64_t pos[]={255,256,129};
+    Buffer<float> q(3*W), data(N*512), out(3*W), ref(3*W), scratch(3*32*H*258);
+    Buffer<int> steps(3*kStepCount), ids(3*cap);
+    std::fill_n(q.ptr,3*W,0.f);
+    QsaAttnSlotPools pools{};
+    QsaAttnPoolsRows pr{};
+    pr.n=3;
+    for (int r=0;r<3;++r) {
+        steps.ptr[r*kStepCount+kStepPos]=int(pos[r]);
+        steps.ptr[r*kStepCount+kStepWidth]=int(pos[r])+1;
+        for (int i=0;i<=pos[r];++i) ids.ptr[r*cap+i]=i;
+        pr.p[r].ext=pools.p[r].ext=rows[r] ? y.get() : x.get();
+    }
+    for (int r : {0,2}) {
+        auto& s=*pr.p[r].ext;
+        std::fill_n(data.ptr,N*512,r ? -2.f : 1.f);
+        CHECK(kv_ext_append(s,data.ptr,data.ptr,int(pos[r]),nullptr));
+        CHECK(kv_ext_commit(s,pos[r],nullptr));
+        CHECK(cudaMemset(s.values,0xff,2*kvarn_tile_bytes(256,4))==cudaSuccess);
+        CHECK(kv_ext_append_steps(s,data.ptr,data.ptr,steps.ptr+r*kStepCount,r ? 1 : 2,nullptr));
+        CHECK(cudaDeviceSynchronize()==cudaSuccess);
+    }
+    const auto shape=qsa_shapes(kCompiledGeometry);
+    CHECK(qsa_decode_attn_slots(q.ptr,pools,ids.ptr,steps.ptr,cap,shape,scratch.ptr,out.ptr,3,nullptr));
+    qsa_decode_attn_batch_rows(q.ptr,pr,ids.ptr,steps.ptr,cap,shape,scratch.ptr,ref.ptr,3,nullptr);
+    CHECK(cudaDeviceSynchronize()==cudaSuccess);
+    CHECK(!std::memcmp(out.ptr,ref.ptr,3*W*sizeof(float)));
+    for (int i=0;i<3*W;++i) CHECK(fabsf(out.ptr[i]-(i<2*W ? 1.f : -2.f))<1e-5f);
+    std::string err;
+    const int keep[]={1,1};
+    // Enter from GPU 0 even when GPU 1 owns the window. Sealing and
+    // snapshot transfers must restore the caller's current device.
+    const OnDevice caller(0);
+    CHECK(kv_ext_accept_slots(slots,rows,pos,3,keep,nullptr,err));
+    int current=-1;
+    CHECK(cudaGetDevice(&current)==cudaSuccess && current==0);
+    CHECK(x->committed_groups==1 && x->end==256 && y->end==130 && !y->committed_groups);
+    std::vector<uint8_t> before,after;
+    CHECK(kv_ext_save(*y,130,before,err));
+    CHECK(kv_ext_save(*x,256,after,err));
+    CHECK(cudaGetDevice(&current)==cudaSuccess && current==0);
+    const int reject[]={0,0};
+    CHECK(kv_ext_accept_slots(slots,rows+1,pos+1,1,reject,nullptr,err));
+    CHECK(x->committed_tokens==256 && x->end==256);
+    kv_ext_reset(*x);
+    CHECK(!x->committed_groups && !x->committed_tokens && !x->end && !x->ring_head);
+    CHECK(kv_ext_restore(*x,256,after,err));
+    CHECK(cudaGetDevice(&current)==cudaSuccess && current==0);
+    CHECK(kv_ext_save(*y,130,after,err) && before==after);
+    qsa_ext_config={};
+    std::printf("device=%d slot partial/zero acceptance and isolation passed\n",device);
+}
+
 int main() {
+    int devices=0;
+    CHECK(cudaGetDeviceCount(&devices)==cudaSuccess);
+    for (int device=0;device<std::min(2,devices);++device) {
+        slot_windows(device);
+        if (device) {
+            const OnDevice on(device);
+            exercise(4,4,128);
+        }
+    }
     // Simulate a spill request arriving after the CLI capability check.
     qsa_ext_config={KvExtCodec::KVarN,4,4};
     qsa_set_kv_resident(qsa_kv_resident_min());

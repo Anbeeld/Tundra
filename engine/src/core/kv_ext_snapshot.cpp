@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "strata/core/kv_ext_snapshot.hpp"
 #include "strata/core/kv_kvarn.hpp"
+#include "strata/core/on_device.hpp"
 #include <cstring>
 #include <algorithm>
 
@@ -24,6 +25,7 @@ size_t bytes(const KvExtHeader& h) {
 }
 
 bool transfer(const QsaExtState& s, const KvExtHeader& h, uint8_t* data, bool save, std::string& err) {
+    const OnDevice on(s.device);
     auto part=[&](void* ptr, size_t n) {
         if (!n) return true;
         auto rc=save ? cudaMemcpy(data,ptr,n,cudaMemcpyDeviceToHost) :

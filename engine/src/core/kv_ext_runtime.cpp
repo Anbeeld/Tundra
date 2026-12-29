@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include "strata/core/kv_ext_runtime.hpp"
-#include <cuda_runtime.h>
+#include "strata/core/on_device.hpp"
 #include "strata/core/kv_kvarn.hpp"
 
 namespace strata::core {
+void kv_ext_reset(QsaExtState& s) {
+    const OnDevice on(s.device);
+    s.committed_groups = s.committed_tokens = s.end = s.ring_head = 0;
+}
+
 QsaExtState::~QsaExtState() {
+    const OnDevice on(device);
     cudaFree(ring);
     if (owns_tiles) {
         cudaFree(keys);
@@ -16,6 +22,7 @@ std::shared_ptr<QsaExtState> kv_ext_create(KvExtConfig c, int64_t capacity, int 
     if (!c.is_extended_kv() || c.pt_tokens < 0 || c.pt_tokens > INT32_MAX ||
         draft < 0 || capacity <= 0 || capacity > INT32_MAX) return {};
     auto s = std::make_shared<QsaExtState>();
+    if (cudaGetDevice(&s->device) != cudaSuccess) return {};
     s->config = c;
     s->capacity = capacity;
     s->ring_cap = (c.pt_tokens + draft + (c.is_kvarn_codec() ? 127 : 0) + 127) / 128 * 128;

@@ -53,6 +53,9 @@
 #include "strata/core/rdna23_opt.hpp"
 #include "strata/kernels/qsa.hpp"
 #include "strata/kernels/qsa_decode_attn.hpp"
+#ifdef STRATA_QSA_EXT
+#include "strata/core/kv_ext_runtime.hpp"
+#endif
 #include "strata/kernels/quantize_act.hpp"
 #include "strata/kernels/rope.hpp"
 #include "strata/kernels/router_top10.hpp"
@@ -773,7 +776,10 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     int64_t ring = strata::core::mtp_slim_ring_arg(slim, window, max_cells, max_t);
     // The dense drafter owns its original window. Only the main sparse
     // verifier publishes accepted rows into the extended cache.
-    if (ss.qsa_states[ss.qsa_primary()].ext && ring==0) ring=-1;
+#ifdef STRATA_QSA_EXT
+    // The weight owner can have metadata only when slots own the live sessions.
+    if (qsa_ext_config.is_extended_kv() && ring==0) ring=-1;
+#endif
     // K8V4 never applies to the drafter: its own attention paths (below, and verify.cpp) handle whole formats
     // only, whatever ring shape it takes (0, a window, or the -1 fully-resident fallback).
     const bool kv_hybrid_was = qsa_kv_hybrid();

@@ -29,7 +29,18 @@ bool kv_ext_accept(Session& session, int64_t start, int proposed, int keep, void
     }
     return true;
 }
-inline void kv_ext_reset(QsaExtState& s) {
-    s.committed_groups = s.committed_tokens = s.end = s.ring_head = 0;
+template<class Slots>
+bool kv_ext_accept_slots(const Slots& slots, const int* rows, const int64_t* pos, int count,
+                         const int* keep, void* stream, std::string& err) {
+    if (!qsa_ext_config.is_extended_kv()) return true;
+    // stage_batch validates contiguous, consecutive runs. Commit once per run,
+    // including a zero verdict. A null verdict keeps the entire pipeline window.
+    for (int t=0;t<count;) {
+        const int first=t, slot=rows[t];
+        while (t<count && rows[t]==slot) ++t;
+        if (!kv_ext_accept(*slots[slot],pos[first],t-first,keep ? keep[slot] : t-first,stream,err))
+            return false;
+    }
+    return true;
 }
 }

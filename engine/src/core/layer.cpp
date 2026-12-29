@@ -1395,7 +1395,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     st.kv_rot = st.kv_q4 || (st.kv_int8 && g_kv_int8_rot);   // K8V4 rotates only V (below)
     st.kv_mode = p.mode;
 #ifdef STRATA_QSA_EXT
-    if (qsa_ext_config.is_extended_kv() && p.mode != 0) {
+    if (qsa_ext_config.is_extended_kv() && with_indexer && !ring_cells && p.mode != 0) {
         std::fprintf(stderr, "qsa_state_init: extended KV cannot use storage mode %d\n", int(p.mode));
         return 0;
     }

@@ -52,8 +52,8 @@ struct KvExtCapability {
     int exit_code = 2;
 };
 
-// Linear verifier windows publish only the accepted prefix. Tree and
-// slot windows use different commit paths and are not eligible.
+// Each linear window publishes an accepted prefix per slot. Tree verification
+// requires a separate mapping from branches to committed positions.
 inline constexpr int kKvExtLinear = 2;
 inline constexpr int kKvExtMtp = 3;
 inline constexpr int kKvExtDFlash2 = 4;
