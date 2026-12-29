@@ -14,7 +14,7 @@
 
 ## Why run it on Tundra
 
-- **Very fast code with DFlash-2.** A small draft model proposes tokens and the 30B model checks them in one pass. On a predictable code prompt one RTX 3090 reached 421 tok/s at 300 W and 450 to 455 tok/s at 350 W.
+- **Faster answers with DFlash-2.** By default, `tundra-glimmer-sm86` checks a [16-node tree of guesses](../RESEARCH.md#training-free-tree-speculation-pastree-16) in the same pass that used to check one chain. PASTree-16 needs no extra weights and adds under 1 MiB of GPU memory. On one RTX 3090, `IQ3_XXS` decode improved by 27.5% on code at T=0, 27.3% on chat and 23.9% on code at T=1.0. With `IQ2_XS`, code improved by 20.8%. The output tokens matched in every comparison.
 - **256K of context in a 12 GiB budget.** With a 4-bit KV cache and a narrow prefill step (`--ubatch 128`), a 262,144-token window ran inside 11,672 MiB without the drafter, and still answered at 52 tok/s after a 250,000-token prompt. This was an RTX 3090 held to a 12 GiB budget. A physical 12 GB card has not been tested yet.
 - **Long prompts need far less memory.** A 256,000-token prompt with the drafter peaked at 14,172 MiB on a 24 GB card.
 - **Packed token embeddings.** When a GGUF stores its embedding table in `Q4_K`, Tundra keeps it packed and reads it with its own kernel. The table is 1.80 GiB smaller than the usual BF16 one. Without the drafter, reading it cost no measurable speed (within 0.3%). [Details](../RESEARCH.md#packed-token-embeddings).
@@ -64,6 +64,17 @@ How to read it:
 - The 12 GiB rows ran with `--vram-budget 12G` on a 24 GB card in a 262,144-token window. The embedding table stayed in system RAM, as it does with the default download.
 - `--ubatch 128` reads the prompt 14 to 15% slower than the default 512. Generation speed does not change.
 
+**Chain vs. PASTree-16.** One RTX 3090 at 300 W, DFlash-2 `Q4_K`, `q8` KV cache and 256 output tokens. We ran chain, tree, tree, chain and averaged each pair. These short prompts differ from the predictable code example above.
+
+| Weights | Prompt | Temperature | Chain tok/s | Tree tok/s | Decode gain |
+| --- | --- | ---: | ---: | ---: | ---: |
+| IQ3_XXS | Code | 0 | 100.1 | 128.1 | +27.93% |
+| IQ3_XXS | Code | 1.0 | 85.9 | 106.8 | +24.25% |
+| IQ3_XXS | Chat | 0 | 107.0 | 136.2 | +27.3% |
+| IQ2_XS | Code | 0 | 133.5 | 161.3 | +20.8% |
+
+After a sampling update, we repeated the two `IQ3_XXS` code tests. Decode rose from 104.2 to 132.7 tok/s at T=0 (+27.5%) and from 89.8 to 111.2 tok/s at T=1.0 (+23.9%). Percentages use the unrounded means.
+
 ## Recommended weights and key flags
 
 | Your card | Setup | Notes |
@@ -78,6 +89,7 @@ How to read it:
 | `--ubatch 16`, `64`, `128`, `256` or `512` | Prefill step width. Smaller saves memory. 128 is chosen for you at budgets of 12 GiB or less |
 | `--max-context N` | Fix the window. Without it the runner fits the largest one |
 | `--specdec dflash2` or `off` | Drafter on or off. Off saves about 2.2 GiB |
+| `--draft-tree pastree` or `chain` | The fast Linux runner defaults to `pastree`. Use `chain` to restore linear verification |
 | `--cvec FILE:SCALE` | One control vector, for example the refusal direction from the README |
 | `--cvec-start N`, `--cvec-gate think`, `--cvec-deadline N` | When a reasoning vector switches on, and where it stops |
 | `"--vram-budget", "12G"` in `args` | Fit the KV format and prefill width to a memory budget |
@@ -92,7 +104,7 @@ How to read it:
 | Tool calling | Yes |
 | Thinking | Yes |
 | Prefix cache | Yes |
-| Speculative decoding | DFlash-2 |
+| Speculative decoding | DFlash-2 with PASTree-16 tree verification by default on the fast Linux runner |
 | Control vectors | Refusal direction (public file) and gated reasoning vectors |
 | Continuous batching | Single-slot today |
 

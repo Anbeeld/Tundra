@@ -2,7 +2,7 @@
 <p align="center"><b>Ideas from papers and labs that already run on your RTX 30 card, with what we measured and what we did not.</b></p>
 <p align="center"><a href="../README.md">← Back to Tundra</a> · <a href="../downstream/docs/BENCHMARKS.md">Benchmarks</a> · <a href="MODELS.md">All Models</a></p>
 
-Everything on this page is in the released code. Each entry says what it gives you, how to turn it on, and how far the evidence goes. Numbers come from RTX 3090 cards on Linux with CUDA 12.8. Where a test used a memory limit on a 24 GB card and not a physical 12 GB card, we say so.
+Everything on this page is in the source tree. Each entry says what it gives you, how to turn it on, and how far the evidence goes. Numbers come from RTX 3090 cards on Linux with CUDA 12.8. Where a test used a memory limit on a 24 GB card and not a physical 12 GB card, we say so.
 
 ## At a glance
 
@@ -10,6 +10,7 @@ Everything on this page is in the released code. Each entry says what it gives y
 | --- | --- | --- | --- | --- |
 | [Unsloth Dynamic v3.5 and DFlash-2](#unsloth-dynamic-v35-and-dflash-2) | Qwen4-35B-A3B | A 248,000-token prompt inside a 12 GiB budget: 11,846 MiB peak, 164.8 tok/s decode | `python configs/prepare.py ud`, loads as is | [Unsloth weights](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
 | [Batch-invariant RMSNorm](#batch-invariant-rmsnorm) | Qwen4-35B-A3B, Qwen3.8-Flash-Next, Mistral 5 Nano | 350 of 350 kernel checks bit-identical, up to 16 tokens per pass on Qwen4 and 8 on Flash-Next | Always on | [Thinking Machines article](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/) |
+| [Training-free tree speculation (PASTree-16)](#training-free-tree-speculation-pastree-16) | Muse-Glimmer 1.5 30B | RTX 3090, IQ3_XXS, +23.9% to +27.5% decode on code (T=0 and T=1.0) and chat (T=0), no extra weights | `--draft-tree pastree` by default on the SM86 runner | [Muse-Glimmer guide](models/muse-glimmer-1.5-30b.md#verified-performance) |
 | [Packed token embeddings](#packed-token-embeddings) | Muse-Glimmer 1.5 30B | 1.80 GiB less VRAM for the token table, speed within 0.3% | Automatic for a `Q4_K` table, `--ubatch N` | [Runner notes](../engine/src/glimmer/sm86/README.md) |
 | [Reasoning control vectors](#reasoning-control-vectors) | Muse-Glimmer, Qwen4, Flash-Next, Inkling 2 Mini, Mistral 5 Nano | 19.9% fewer thinking tokens on a test problem in Tundra | `--cvec FILE`, `--cvec-gate think` by default | [The Halt Vector](https://arxiv.org/abs/2608.28859v2) (related work) |
 | [Ampere kernel and quantization stack](#ampere-kernel-and-quantization-stack) | All seven families | 0 register spills across 353 profiled kernels | Built in | [How it works](HOW_IT_WORKS.md), [Quants](QUANTS.md) |
@@ -45,6 +46,20 @@ Everything on this page is in the released code. Each entry says what it gives y
 - It makes one step independent of batch width. It does not make whole answers identical across different settings or cards.
 
 **Try it.** Nothing to set. It is on for [Qwen4](models/qwen4-35b-a3b.md), [Flash-Next](models/qwen3.8-flash-next.md) and the output normalization of [Nano](models/mistral-5-nano-95b.md).
+
+## Training-free tree speculation (PASTree-16)
+
+**What you get.** Faster code and chat with the DFlash-2 weights you already have. The extra GPU buffer takes about 0.87 MiB.
+
+**How it works.** With a single chain, one wrong guess makes the rest of the draft useless. PASTree-16 lets the drafter offer alternatives where it is unsure. Muse-Glimmer checks all 16 nodes in one pass and keeps the path that matches its own choices. On our code prompt, that cut the number of passes from 103 to 79.
+
+**What we measured.** On one RTX 3090 with `IQ3_XXS` weights and a `q8` KV cache, code generation sped up by 27.5% at T=0 and 23.9% at T=1.0. An earlier run on chat gained 27.3% at T=0. Chain and tree produced identical tokens in each comparison. See the [paired results](models/muse-glimmer-1.5-30b.md#verified-performance).
+
+On Linux `sm_86`, we checked token agreement on one card (TP=1) and two cards (TP=2). The two-card check used the earlier build. The Glimmer SM86 kernels had zero register spills. Compute Sanitizer found no memory errors or races with either `q8` or `fp16` KV caches in `memcheck` and `racecheck`.
+
+**Limits.** At T=1.0 without sampling filters, the GPU uses a deterministic Philox Gumbel-max sampler. With the same seed and settings, the tree matched serial sampling on this runner. The older CPU sampler used a different random stream (`mt19937_64`). Windows uses the portable runner without PASTree-16.
+
+**Try it.** Follow the [Muse-Glimmer quick start](models/muse-glimmer-1.5-30b.md#quick-start). The fast Linux runner uses `--draft-tree pastree` by default. Add `--draft-tree chain` to compare on your own prompts.
 
 ## Packed token embeddings
 
