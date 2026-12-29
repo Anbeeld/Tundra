@@ -622,6 +622,7 @@ class CliTests(unittest.TestCase):
                 "--gguf", "model.gguf",
                 "--kv-type", "auto",
                 "--vram-budget", "12G",
+                "--ubatch", "128",
                 "--no-draft",
                 "--gpu-embed",
                 "--gpus", "1",
@@ -638,7 +639,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(Path(cmd[0]).name, "glimmer_serve.py")
         self.assertIn("--no-draft", cmd)
         self.assertIn("--gpu-embed", cmd)
-        for flag, value in (("--kv-type", "auto"), ("--vram-budget", "12G"),
+        for flag, value in (("--kv-type", "auto"), ("--vram-budget", "12G"), ("--ubatch", "128"),
                             ("--gpus", "1"), ("--max-context", "16384"), ("--cvec-scale", "-0.5")):
             self.assertEqual(cmd[cmd.index(flag) + 1], value)
 
@@ -654,22 +655,65 @@ class CliTests(unittest.TestCase):
         self.assertEqual(native[0], str(runner.resolve()))
         for flag in ("--no-draft", "--gpu-embed", "--serve-stdio"):
             self.assertEqual(native.count(flag), 1)
-        for flag, value in (("--kv-type", "auto"), ("--vram-budget", "12G"), ("--gpus", "1"),
+        for flag, value in (("--kv-type", "auto"), ("--vram-budget", "12G"), ("--ubatch", "128"), ("--gpus", "1"),
                             ("--capacity", "16384"), ("--cvec-layers", "1:51"), ("--cvec-scale", "-0.5")):
             self.assertEqual(native[native.index(flag) + 1], value)
         with mock.patch("subprocess.call", return_value=0) as start:
             self.assertEqual(self.run_cli("serve", "--config", str(self.config))[0], 0)
             self.assertEqual(start.call_args.args[0][1:], cmd)
 
-        # Single boolean switch (odd argv length) and CLI --max-context override must both work.
-        cfg["args"] = ["--model-dir", str(self.root), "--gguf", "model.gguf", "--kv-type", "q4", "--vram-budget", "11800M", "--no-draft"]
+        # Single boolean switch (odd argv length) and CLI --max-context / --ubatch overrides must work.
+        cfg["args"] = ["--model-dir", str(self.root), "--gguf", "model.gguf", "--kv-type", "q4",
+                       "--vram-budget", "11800M", "--ubatch", "512", "--no-draft"]
         self.config.write_text(json.dumps(cfg))
-        code, out, err = self.run_cli("serve", "--config", str(self.config), "--max-context", "8192", "--plan", "--output", "json")
+        code, out, err = self.run_cli("serve", "--config", str(self.config), "--max-context", "8192",
+                                      "--ubatch", "128", "--plan", "--output", "json")
         self.assertEqual(code, 0, err)
         cmd = json.loads(out)["plan"]["server_argv"]
         self.assertIn("--no-draft", cmd)
         self.assertEqual(cmd[cmd.index("--max-context") + 1], "8192")
         self.assertEqual(cmd[cmd.index("--vram-budget") + 1], "11800M")
+        self.assertEqual(cmd.count("--ubatch"), 1)
+        self.assertEqual(cmd[cmd.index("--ubatch") + 1], "128")
+
+        # Direct CLI --ubatch on portable tundra-glimmer must validate and forward to both engine_argv and server_argv.
+        portable_exe = self.root / "tundra-glimmer"
+        portable_exe.write_bytes(b"")
+        (self.root / "glimmer.gguf").write_bytes(b"x")
+        portable_cfg = {
+            **cfg,
+            "exe": str(portable_exe),
+            "args": ["--model", str(self.root / "glimmer.gguf"), "--ubatch", "512"],
+        }
+        portable_path = self.root / "portable-glimmer.json"
+        portable_path.write_text(json.dumps(portable_cfg))
+        code, out, err = self.run_cli("serve", "--config", str(portable_path), "--ubatch", "128",
+                                      "--plan", "--output", "json")
+        self.assertEqual(code, 0, out + err)
+        pplan = json.loads(out)["plan"]
+        self.assertEqual(pplan["engine_argv"].count("--ubatch"), 1)
+        self.assertEqual(pplan["engine_argv"][pplan["engine_argv"].index("--ubatch") + 1], "128")
+        self.assertEqual(pplan["server_argv"][pplan["server_argv"].index("--ubatch") + 1], "128")
+        for bad_u in ("0", "65", "127", "129", "4160", "abc"):
+            with self.subTest(portable_ubatch=bad_u):
+                code, _out, _err = self.run_cli("serve", "--config", str(portable_path), "--ubatch", bad_u,
+                                                "--plan", "--output", "json")
+                self.assertEqual(code, 2, bad_u)
+
+        # Direct CLI --ubatch must be rejected on non-Glimmer profiles and invalid values on SM86.
+        for bad_u in ("0", "65", "129", "1024", "abc"):
+            with self.subTest(sm86_cli_ubatch=bad_u):
+                code, _out, _err = self.run_cli("serve", "--config", str(self.config), "--ubatch", bad_u,
+                                                "--plan", "--output", "json")
+                self.assertEqual(code, 2, bad_u)
+        qwen_cfg = {**cfg, "exe": str(self.root / "tundra"), "arch": "qwen4", "args": ["--native", str(self.root / "q.gguf")]}
+        (self.root / "tundra").write_bytes(b"")
+        qwen_path = self.root / "qwen-direct-ubatch.json"
+        qwen_path.write_text(json.dumps(qwen_cfg))
+        code, out, _err = self.run_cli("serve", "--config", str(qwen_path), "--ubatch", "128",
+                                       "--plan", "--output", "json")
+        self.assertEqual(code, 2, out)
+        self.assertIn("--ubatch is only supported by Glimmer profiles", json.loads(out)["error"]["message"])
 
     @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
     def test_glimmer_sm86_rejects_invalid_frontend_args(self):
@@ -693,6 +737,9 @@ class CliTests(unittest.TestCase):
             ["--model-dir", str(self.root), "--vram-budget", "0G"],
             ["--model-dir", str(self.root), "--vram-budget", "12g"],
             ["--model-dir", str(self.root), "--vram-budget", "--host"],
+            *[["--model-dir", str(self.root), "--ubatch", x] for x in ("0", "32", "300", "1024", "abc")],
+            ["--model-dir", str(self.root), "--ubatch"],
+            ["--model-dir", str(self.root), "--ubatch", "128", "--ubatch", "256"],
             ["--model-dir", str(self.root), "--gpus", "3"],
             ["--model-dir", str(self.root), "--max-context", "16"],
             ["--model-dir", str(self.root), "--max-context", "abc"],

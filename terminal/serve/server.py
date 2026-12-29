@@ -12426,6 +12426,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                     help="request this many simultaneous engine slots without changing the saved config")
     ap.add_argument("--batch-groups", default=None,
                     help="pipeline groups: auto or a positive integer, without changing the saved config")
+    ap.add_argument("--ubatch", default=None,
+                    help="prefill micro-batch width for Muse-Glimmer (multiple of 64 in 64..4096), without changing the saved config")
     ap.add_argument("--max-queue", type=int, default=None,
                     help="maximum inference calls waiting beyond effective engine slots; 0 refuses overload")
     ap.add_argument("--queue-timeout", type=float, default=None,
@@ -12598,6 +12600,25 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         if "--batch-groups" in cfg["args"]:
             ap.error("--batch-groups conflicts with the saved engine args")
         cfg["args"] = [*cfg["args"], "--batch-groups", a.batch_groups]
+    if a.ubatch is not None:
+        if not a.ubatch.isdecimal() or not (64 <= int(a.ubatch) <= 4096 and int(a.ubatch) % 64 == 0):
+            ap.error("--ubatch must be a multiple of 64 in 64..4096")
+        if not cfg or "args" not in cfg:
+            ap.error("--ubatch needs an engine config")
+        cleaned = []
+        raw_args = list(cfg["args"])
+        idx = 0
+        while idx < len(raw_args):
+            item = raw_args[idx]
+            if item in ("--ubatch", "--prefill-chunk"):
+                idx += 2 if (idx + 1 < len(raw_args) and not raw_args[idx + 1].startswith("-")) else 1
+                continue
+            if item.startswith("--ubatch=") or item.startswith("--prefill-chunk="):
+                idx += 1
+                continue
+            cleaned.append(item)
+            idx += 1
+        cfg["args"] = [*cleaned, "--ubatch", a.ubatch]
     lift_reasoning_effort_arg(cfg)
     if a.replicas is not None:
         cfg["replicas"] = a.replicas

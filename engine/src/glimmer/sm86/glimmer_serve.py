@@ -73,7 +73,7 @@ class Runner:
             cmd.append("--no-draft")
         if getattr(args, "no_prompt_cache", False):
             cmd.append("--no-prompt-cache")
-        for flag in ("cvec", "cvec_scale", "cvec_layers", "gguf", "draft_gguf", "kv_type", "vram_budget"):
+        for flag in ("cvec", "cvec_scale", "cvec_layers", "gguf", "draft_gguf", "kv_type", "vram_budget", "ubatch"):
             value = getattr(args, flag, None)
             if value is not None:
                 cmd.extend(["--" + flag.replace("_", "-"), str(value)])
@@ -339,6 +339,8 @@ def main():
                                  "q4", "int4", "q4_0", "q4_1", "i4"),
                         help="Global KV cache format (default: auto -> q8 for GGUF, q4 for packed INT4)")
     parser.add_argument("--vram-budget", help="Fit the KV type and prefill width, for example 12G")
+    parser.add_argument("--ubatch", type=int, choices=(16, 64, 128, 256, 512),
+                        help="Prefill micro-batch width (use 128 for tight VRAM)")
     parser.add_argument("--gpu-embed", action="store_true", help="Keep GGUF token embeddings on each device")
     parser.add_argument("--runner", type=Path, default=default_runner())
     parser.add_argument("--gpus", type=int, choices=(1, 2, 4), default=1)

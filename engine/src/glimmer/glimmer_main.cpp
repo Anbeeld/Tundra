@@ -2,6 +2,7 @@
 
 #include "glimmer_engine.hpp"
 #include "glimmer_gguf.hpp"
+#include "glimmer_planner.hpp"
 #include "glimmer_protocol.hpp"
 #include "../../include/strata/platform/product.hpp"   // the product name and release number --version prints
 
@@ -1607,7 +1608,7 @@ void print_usage() {
               << "                 [--kv-type|--kv auto|fp16|q8|q4|q5_0|q4_1|nvfp4]\n"
               << "                 [--kv-swa auto|fp16|q8] [--elastic 0|1] [--kv-init N]\n"
 #endif
-              << "                 [--parallel|--batch N] [--prefill-chunk N]\n"
+              << "                 [--parallel|--batch N] [--prefill-chunk|--ubatch N] [--gpu-embed]\n"
               << "                 [--host-selector auto|0|1] [--cpu-ffn auto|N] [--suffix auto|0|1]\n"
               << "                 [--draft-k 4|7|8|15] [--prefill-fp8 auto|0|1]\n"
               << "                 [--vision-mode auto|cpu|gpu] [--mmproj-ram 0|1]\n"
@@ -1733,8 +1734,33 @@ int main(int argc, char** argv) {
                     std::cerr << a << " must be in 1..64\n";
                     return 2;
                 }
-            } else if (a == "--prefill-chunk" && i + 1 < argc) {
-                opts.prefill_chunk = std::max(0, std::stoi(argv[++i]));
+            } else if (a == "--prefill-chunk" || a == "--ubatch") {
+                if (i + 1 >= argc) {
+                    std::cerr << "Missing " << a << " value\n";
+                    return 2;
+                }
+                const std::string v = argv[++i];
+                int n = 0;
+                const bool ok = parse_strict_int(v, n) &&
+                                ((a == "--ubatch") ? strata::glimmer::is_valid_portable_ubatch(n) : (n >= 0));
+                if (!ok) {
+                    std::cerr << "Invalid " << a << " value: " << v
+                              << (a == "--ubatch" ? " (expected multiple of 64 in 64..4096)\n"
+                                                  : " (expected >= 0)\n");
+                    return 2;
+                }
+                opts.prefill_chunk = n;
+            } else if (a.rfind("--ubatch=", 0) == 0) {
+                const std::string v = a.substr(9);
+                int n = 0;
+                if (!parse_strict_int(v, n) || !strata::glimmer::is_valid_portable_ubatch(n)) {
+                    std::cerr << "Invalid --ubatch value: " << v
+                              << " (expected multiple of 64 in 64..4096)\n";
+                    return 2;
+                }
+                opts.prefill_chunk = n;
+            } else if (a == "--gpu-embed") {
+                opts.gpu_embed = true;
             } else if (a == "--host-selector" && i + 1 < argc) {
                 const std::string v = argv[++i];
                 if (!parse_tri_mode(v, opts.host_selector)) {

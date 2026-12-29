@@ -519,7 +519,7 @@ inline int cli_option_arity(const std::string& a) noexcept {
         a == "--gpus" || a == "--gpu" || a == "--capacity" || a == "--ctx" ||
         a == "--max-context" || a == "--split-layer" || a == "--kv" || a == "--kv-swa" ||
         a == "--elastic" || a == "--kv-init" || a == "--parallel" || a == "--batch" ||
-        a == "--prefill-chunk" || a == "--host-selector" || a == "--cpu-ffn" ||
+        a == "--prefill-chunk" || a == "--ubatch" || a == "--host-selector" || a == "--cpu-ffn" ||
         a == "--suffix" || a == "--draft-k" || a == "--prefill-fp8" ||
         a == "--max-tokens" || a == "--temp" || a == "--top-k" || a == "--top-p" ||
         a == "--min-p" || a == "--seed" || a == "--ids" || a == "--jobs" ||

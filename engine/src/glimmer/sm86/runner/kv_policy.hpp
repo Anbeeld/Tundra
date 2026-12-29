@@ -199,6 +199,61 @@ inline bool is_valid_prefill_batch(int batch) noexcept {
     return batch == 16 || batch == 64 || batch == 128 || batch == 256 || batch == 512;
 }
 
+inline int clamp_prefill_batch_to_capacity(int batch, int capacity) noexcept {
+    if (capacity <= 0 || batch <= capacity) return batch;
+    constexpr int kValid[] = {512, 256, 128, 64, 16};
+    for (int v : kValid) {
+        if (v <= batch && v <= capacity) return v;
+    }
+    return 16;
+}
+
+inline bool parse_ubatch(const char* value, int& out) noexcept {
+    if (!value || !*value) return false;
+    int parsed = 0;
+    size_t digits = 0;
+    for (const char* p = value; *p; ++p) {
+        if (*p < '0' || *p > '9') return false;
+        if (++digits > 4) return false;
+        parsed = parsed * 10 + (*p - '0');
+    }
+    if (!is_valid_prefill_batch(parsed)) return false;
+    out = parsed;
+    return true;
+}
+
+inline uint64_t embed_table_bytes(int vocab, int hidden, int qtype) noexcept {
+    if (vocab <= 0 || hidden <= 0) return 0;
+    if (qtype == 30) {
+        return static_cast<uint64_t>(vocab) * static_cast<uint64_t>(hidden) * 2ull;
+    }
+    if (qtype == 12) {
+        if ((hidden % 256) != 0) return 0;
+        return static_cast<uint64_t>(vocab) * (static_cast<uint64_t>(hidden) / 256ull) * 144ull;
+    }
+    return 0;
+}
+
+inline const char* embed_qtype_name(int qtype) noexcept {
+    if (qtype == 30) return "BF16";
+    if (qtype == 12) return "Q4_K";
+    if (qtype == 0) return "INT4";
+    return "unknown";
+}
+
+inline double estimate_compute_scratch_bytes(int batch, int devices, bool has_draft) noexcept {
+    constexpr double kH = 6656.0;
+    constexpr double kI = 19968.0;
+    constexpr double kMiB = 1048576.0;
+    const int nr = (std::max)(1, devices);
+    const double rows = static_cast<double>(batch) *
+                        (2.0 * (2.0 * kH + 3.0 * kI + 2.0 * 4096.0 + 2.0 * 256.0 + 5.0 * kH) +
+                         (has_draft ? 10.0 * kH : 0.0) +
+                         (nr > 1 ? 8.0 * kH : 0.0));
+    const double fixed = (24.0 + 48.0 + 16.0 + 14.0) * kMiB + (has_draft ? 48.0 * kMiB : 0.0);
+    return rows + fixed;
+}
+
 struct FitMemoryInput {
     double budget_mib = 0.0;
     double weights_bytes = 0.0;      // Aggregate weights fallback when rank_weights_bytes == 0
@@ -206,7 +261,7 @@ struct FitMemoryInput {
     int devices = 1;                 // Total ranks nr (1, 2, or 4)
     int attention_tp = 0;            // Attention TP na (0 -> devices; hybrid uses nr=4, na=2)
     int requested_capacity = 262144;
-    int forced_batch = 0;            // Nonzero when GLIMMER_PREFILL forces a fixed prefill width
+    int forced_batch = 0;            // Nonzero when --ubatch or GLIMMER_PREFILL forces a fixed prefill width
     bool has_draft = false;
     bool allow_step_down = false;
     bool gguf_tiles = true;
@@ -219,6 +274,7 @@ struct FitMemoryPlan {
     int batch = 128;
     KvChoice choice = KvChoice::Q8;
     double estimated_mib = 0.0;
+    double compute_scratch_mib = 0.0;
     double kv_mib = 0.0;
     double global_kv_mib = 0.0;
     double local_kv_mib = 0.0;
@@ -230,8 +286,6 @@ struct FitMemoryPlan {
 
 inline std::array<double, 4> estimate_rank_memory_mib(
     const FitMemoryInput& in, int cap, KvChoice choice, int batch) noexcept {
-    constexpr double kH = 6656.0;
-    constexpr double kI = 19968.0;
     constexpr double kMiB = 1048576.0;
     const int devices = std::max(1, in.devices);
     const int attn_tp = (in.attention_tp > 0) ? in.attention_tp : devices;
@@ -241,12 +295,8 @@ inline std::array<double, 4> estimate_rank_memory_mib(
     const double rank_gkv = static_cast<double>(kv_global_rank_bytes(choice, cap, in.gguf_tiles, attn_tp));
     const double rank_lkv = static_cast<double>(kv_local_rank_bytes(choice, in.gguf_tiles, attn_tp));
     const double rank_kv = rank_gkv + rank_lkv;
-    const double rows = static_cast<double>(batch) *
-                        (2.0 * (2.0 * kH + 3.0 * kI + 2.0 * 4096.0 + 2.0 * 256.0 + 5.0 * kH) +
-                         (in.has_draft ? 10.0 * kH : 0.0) +
-                         (devices > 1 ? 8.0 * kH : 0.0));
-    const double fixed = (24.0 + 48.0 + 16.0 + 14.0) * kMiB + (in.has_draft ? 48.0 * kMiB : 0.0);
-    const double total_mib = (rank_w + rank_kv + rows + fixed) / kMiB +
+    const double scratch = estimate_compute_scratch_bytes(batch, devices, in.has_draft);
+    const double total_mib = (rank_w + rank_kv + scratch) / kMiB +
                              (in.has_draft ? 755.0 : 685.0);
     return {total_mib, rank_kv / kMiB, rank_gkv / kMiB, rank_lkv / kMiB};
 }
@@ -280,6 +330,10 @@ inline FitMemoryPlan plan_gguf_memory_multi(const std::vector<FitMemoryInput>& t
     std::vector<int> batches;
     if (primary.forced_batch > 0) {
         batches = {primary.forced_batch};
+    } else if (primary.budget_mib > 0.0 && primary.budget_mib <= 12288.0) {
+        // Tight VRAM preset (<= 12 GiB): prefer ubatch=128 to trim row activation buffers 4x
+        // without slowing down 16-24 GiB default runs.
+        batches = {128};
     } else {
         batches = {512, 256, 128};
     }
@@ -303,7 +357,11 @@ inline FitMemoryPlan plan_gguf_memory_multi(const std::vector<FitMemoryInput>& t
     };
 
     for (int cap : caps) {
-        for (int batch : batches) {
+        int prev_batch = -1;
+        for (int raw_batch : batches) {
+            const int batch = clamp_prefill_batch_to_capacity(raw_batch, cap);
+            if (batch == prev_batch) continue;
+            prev_batch = batch;
             for (KvChoice choice : candidates) {
                 const auto m = worst_across_topos(cap, choice, batch);
                 if (m[0] > usable) continue;
@@ -313,6 +371,13 @@ inline FitMemoryPlan plan_gguf_memory_multi(const std::vector<FitMemoryInput>& t
                 plan.batch = batch;
                 plan.choice = choice;
                 plan.estimated_mib = m[0];
+                double worst_scratch = 0.0;
+                for (const auto& topo : topologies) {
+                    const double s_mib =
+                        estimate_compute_scratch_bytes(batch, topo.devices, topo.has_draft) / 1048576.0;
+                    if (s_mib > worst_scratch) worst_scratch = s_mib;
+                }
+                plan.compute_scratch_mib = worst_scratch;
                 plan.kv_mib = m[1];
                 plan.global_kv_mib = m[2];
                 plan.local_kv_mib = m[3];
@@ -327,7 +392,7 @@ inline FitMemoryPlan plan_gguf_memory_multi(const std::vector<FitMemoryInput>& t
     fail.usable_mib = usable;
     fail.smallest_capacity = caps.back();
     const KvChoice min_choice = candidates.back();
-    const int min_batch = batches.back();
+    const int min_batch = clamp_prefill_batch_to_capacity(batches.back(), fail.smallest_capacity);
     const auto m = worst_across_topos(fail.smallest_capacity, min_choice, min_batch);
     fail.smallest_needed_mib = m[0];
     fail.choice = min_choice;
@@ -335,7 +400,7 @@ inline FitMemoryPlan plan_gguf_memory_multi(const std::vector<FitMemoryInput>& t
     fail.kv_mib = m[1];
     fail.global_kv_mib = m[2];
     fail.local_kv_mib = m[3];
-    const int deficit = std::max(1, static_cast<int>(fail.smallest_needed_mib - usable + 0.999));
+    const int deficit = (std::max)(1, static_cast<int>(fail.smallest_needed_mib - usable + 0.999));
     fail.error = "needs about " + std::to_string(static_cast<int>(fail.smallest_needed_mib)) +
                  " MiB per GPU (short by ~" + std::to_string(deficit) + " MiB of " +
                  std::to_string(static_cast<int>(usable)) + " MiB usable) for context " +

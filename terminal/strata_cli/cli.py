@@ -101,6 +101,7 @@ def parser(shared=None) -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int)
     serve.add_argument("--parallel", type=int, help="requested concurrent engine slots")
     serve.add_argument("--batch-groups", help="requested pipeline groups (auto or positive integer)")
+    serve.add_argument("--ubatch", help="prefill micro-batch width for Muse-Glimmer (16, 64, 128, 256, or 512 on SM86; multiple of 64 in 64..4096 on portable)")
     serve.add_argument("--max-queue", type=int, help="maximum pending inference calls beyond effective slots")
     serve.add_argument("--queue-timeout", type=float, help="seconds to wait for the first engine turn (0.1..600)")
     serve.add_argument("--batch-telemetry", action=argparse.BooleanOptionalAction, default=None,
@@ -978,10 +979,37 @@ def _glimmer_runner(cfg: dict) -> dict:
 
 
 _GLIMMER_SM86_SWITCHES = frozenset({"--no-draft", "--gpu-embed", "--no-prompt-cache"})
+_GLIMMER_SM86_UBATCH = ("16", "64", "128", "256", "512")
+
+
+def _is_valid_glimmer_portable_ubatch(val: str) -> bool:
+    return bool(re.fullmatch(r"[0-9]{1,4}", val)) and 64 <= int(val) <= 4096 and int(val) % 64 == 0
+
+
+def _replace_cli_flag(args: list[str], names: tuple[str, ...], flag: str, value: str) -> list[str]:
+    out = []
+    i = 0
+    while i < len(args):
+        item = args[i]
+        if item in names:
+            if i + 1 < len(args) and not args[i + 1].startswith("-"):
+                i += 2
+            else:
+                i += 1
+            continue
+        if any(item.startswith(name + "=") for name in names):
+            i += 1
+            continue
+        out.append(item)
+        i += 1
+    out.extend([flag, value])
+    return out
+
+
 _GLIMMER_SM86_VALUE_FLAGS = frozenset({
     "--model-dir", "--gguf", "--draft-gguf", "--capacity", "--max-context",
     "--vision-device", "--cvec", "--cvec-scale", "--cvec-layers",
-    "--kv-type", "--kv", "--vram-budget", "--gpus",
+    "--kv-type", "--kv", "--vram-budget", "--ubatch", "--gpus",
 })
 #: The KV formats a profile's own arguments may name on the frontend and runner of before. A build whose two programs take
 #: more lists them itself (serve/modular_env.py kv_sm86_words), and a format --kv-type settles comes through that module.
@@ -999,8 +1027,8 @@ def _validate_glimmer_sm86_args(words: list[str], kv: str | None = None, kv_word
     i = 0
     while i < len(words):
         name, eq, inline = words[i].partition("=")
-        if eq and name in ("--kv", "--kv-type"):
-            words[i:i + 1] = [name, inline]                  # `--kv-type=FORMAT`, as the command line takes it: two words for the frontend
+        if eq and name in ("--kv", "--kv-type", "--ubatch"):
+            words[i:i + 1] = [name, inline]                  # `--kv-type=FORMAT` / `--ubatch=N`: two words for the frontend
         if words[i] == "--kv":
             words[i] = "--kv-type"
         flag = words[i]
@@ -1032,6 +1060,9 @@ def _validate_glimmer_sm86_args(words: list[str], kv: str | None = None, kv_word
         elif flag == "--vram-budget":
             if not _GLIMMER_VRAM_BUDGET_RE.fullmatch(val) or not 0 < float(val[:-1]) * (1024 if val[-1] == "G" else 1) < 2**31:
                 raise ProfileError("--vram-budget needs a positive size such as 12G or 12288M", 2)
+        elif flag == "--ubatch":
+            if val not in _GLIMMER_SM86_UBATCH:
+                raise ProfileError("--ubatch takes 16, 64, 128, 256, or 512", 2)
         elif flag == "--cvec-scale":
             try:
                 scale = float(val)
@@ -1098,6 +1129,21 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
         effective_cfg["parallel"] = values["parallel"]
     if values["batch_groups"] is not None:
         effective_cfg["args"] += ["--batch-groups", str(values["batch_groups"])]
+    cli_ubatch = getattr(cli, "ubatch", None) if cli is not None else None
+    if cli_ubatch is not None:
+        exe_name = _glimmer_exe_name(cfg["exe"])
+        if exe_name == "tundra-glimmer-sm86":
+            if cli_ubatch not in _GLIMMER_SM86_UBATCH:
+                raise ProfileError("--ubatch takes 16, 64, 128, 256, or 512", 2)
+            effective_cfg["args"] = _replace_cli_flag(effective_cfg["args"], ("--ubatch",), "--ubatch", cli_ubatch)
+        elif exe_name in ("tundra-glimmer", "strata-glimmer"):
+            if not _is_valid_glimmer_portable_ubatch(cli_ubatch):
+                raise ProfileError("--ubatch takes a multiple of 64 in 64..4096", 2)
+            effective_cfg["args"] = _replace_cli_flag(
+                effective_cfg["args"], ("--ubatch", "--prefill-chunk"), "--ubatch", cli_ubatch)
+            server_args += ["--ubatch", cli_ubatch]
+        else:
+            raise ProfileError("--ubatch is only supported by Glimmer profiles", 2)
     from serve import modular_env
     from serve.server import engine_args
     # --tp, --offload, --cvec, --specdec, --no-... (terminal/modular_flags.py): written into the engine's arguments as the server does at its

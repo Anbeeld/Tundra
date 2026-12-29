@@ -79,6 +79,7 @@ struct GlimmerEngineOptions {
     int prefill_fp8 = -1;                   // -1 = auto (ON on SM89/120/121), 0 = force BF16/FP16, 1 = force FP8
     bool fast_exp2 = false;
     bool disable_tc16 = false;
+    bool gpu_embed = false;                 // Pin packed token_embd.weight in VRAM instead of host-mapped RAM
     bool profile_ops = false;
     bool profile_rounds = false;
     std::string mmproj_path;
@@ -120,6 +121,10 @@ struct EngineRuntimeInfo {
     size_t kv_logical_bytes = 0;    // Logical KV payload across full capacity (global + SWA)
     size_t kv_host_bytes = 0;       // Host-mapped zero-copy RAM backing spilled global KV layers
     size_t host_ffn_bytes = 0;
+    size_t compute_scratch_bytes = 0;
+    size_t embed_vram_bytes = 0;
+    size_t embed_host_bytes = 0;
+    int embed_qtype = -1;
 };
 
 class GlimmerEngine {

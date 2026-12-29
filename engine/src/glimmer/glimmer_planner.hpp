@@ -195,6 +195,10 @@ inline bool glimmer_qtype_benefits_from_bitplane_head(int qtype) noexcept {
 }
 
 // Compute workspace / activation scratch budget scaled consistently with prefill chunk size.
+inline bool is_valid_portable_ubatch(int n) noexcept {
+    return n >= 64 && n <= 4096 && (n % 64) == 0;
+}
+
 inline uint64_t estimate_prefill_scratch_bytes(int prefill_chunk) noexcept {
     if (prefill_chunk <= 64)   return 224ull * kMiB;
     if (prefill_chunk <= 128)  return 320ull * kMiB;
@@ -348,6 +352,22 @@ inline uint64_t glimmer_vram_safety_reserve(uint64_t vram_bytes, bool is_uma) no
     return 1024ull * kMiB; // 16-32 GB+
 }
 
+inline uint64_t estimate_glimmer_embed_bytes(int vocab_size, int n_embd, int qtype) noexcept {
+    if (vocab_size <= 0 || n_embd <= 0) return 0ull;
+    const uint64_t v = static_cast<uint64_t>(vocab_size);
+    const uint64_t h = static_cast<uint64_t>(n_embd);
+    switch (qtype) {
+        case 0:  return v * h * 4ull;                                  // F32
+        case 1:  return v * h * 2ull;                                  // F16
+        case 30: return v * h * 2ull;                                  // BF16
+        case 8:  return (h % 32ull == 0) ? (v * (h / 32ull) * 34ull) : 0ull;   // Q8_0
+        case 12: return (h % 256ull == 0) ? (v * (h / 256ull) * 144ull) : 0ull; // Q4_K
+        case 13: return (h % 256ull == 0) ? (v * (h / 256ull) * 176ull) : 0ull; // Q5_K
+        case 14: return (h % 256ull == 0) ? (v * (h / 256ull) * 210ull) : 0ull; // Q6_K
+        default: return 0ull;
+    }
+}
+
 struct GlimmerPlacementRequest {
     uint64_t vram_bytes[2] = {0, 0};
     int n_gpus = 1;
@@ -370,6 +390,9 @@ struct GlimmerPlacementRequest {
     uint64_t draft_bytes = 2200ull * kMiB;
     uint64_t selector_bytes = 512ull * kMiB;
     uint64_t vision_gpu_bytes = 1100ull * kMiB;
+    uint64_t token_embd_bytes = 0;     // Packed byte size of token_embd.weight (0 = unknown)
+    int token_embd_qtype = -1;         // -1 = unknown, 12 = Q4_K, 30 = BF16
+    bool token_embd_in_vram = false;   // True when token_embd.weight is resident in VRAM (--gpu-embed)
     int output_weight_qtype = -1;      // -1 = unknown (legacy auto), else GGUF qtype of output.weight
 
     // User request parameters (NEVER silently shrunk!).
@@ -406,6 +429,9 @@ struct GlimmerPlacementPlan {
     int prefill_chunk = 256;
     int swa_ring_tokens = 2304;        // 2048 + chunk (2304 for single-seq, 2064 for batch)
     uint64_t swa_kv_bytes = 0;
+    uint64_t compute_scratch_bytes = 0;
+    uint64_t token_embd_vram_bytes = 0;
+    uint64_t token_embd_host_bytes = 0;
     uint64_t global_kv_total_bytes = 0;
     uint64_t global_kv_vram_bytes = 0;
     uint64_t global_kv_ram_tier1_bytes = 0;
@@ -541,8 +567,17 @@ inline GlimmerPlacementPlan plan_glimmer_placement(const GlimmerPlacementRequest
     }
 
     // 6. Compute base non-FFN, non-SWA, non-global-KV VRAM cost (before chunk scaling).
+    const uint64_t embd_bytes =
+        (req.token_embd_bytes > 0)
+            ? req.token_embd_bytes
+            : ((req.token_embd_qtype >= 0) ? estimate_glimmer_embed_bytes(202048, 6656, req.token_embd_qtype) : 0ull);
+    // Solo GPU embedding gather is single-GPU only (model.num_gpus == 1); keep embeddings on host on multi-GPU
+    // so GPU 0 never wastes VRAM or unbalances dual-GPU layer splitting.
+    const bool embed_in_vram = req.token_embd_in_vram && (n_gpus == 1);
+    plan.token_embd_vram_bytes = embed_in_vram ? embd_bytes : 0ull;
+    plan.token_embd_host_bytes = embed_in_vram ? 0ull : embd_bytes;
     const uint64_t fixed_no_swa_scratch =
-        req.head_and_norms_bytes + sum_non_ffn +
+        req.head_and_norms_bytes + sum_non_ffn + plan.token_embd_vram_bytes +
         (plan.draft_enabled ? (req.draft_bytes + (plan.selector_on_host ? 0ull : req.selector_bytes)) : 0ull);
 
     // 7. Compact SWA ring size & SWA KV format finalized BEFORE choosing resident layers / CPU FFN.
@@ -630,6 +665,7 @@ inline GlimmerPlacementPlan plan_glimmer_placement(const GlimmerPlacementRequest
                                                                     : 512;
         }
         int chosen_chunk = std::min(plan.prefill_chunk, 256);
+        bool matched_candidate = false;
         for (int cand : kCandidates) {
             if (cand > wddm_chunk_cap || cand > std::max(64, plan.ctx)) continue;
             const uint64_t min_headroom =
@@ -644,8 +680,12 @@ inline GlimmerPlacementPlan plan_glimmer_placement(const GlimmerPlacementRequest
                                        sum_ffn + plan.global_kv_total_bytes;
             if (total_usable_vram >= cand_need) {
                 chosen_chunk = cand;
+                matched_candidate = true;
                 break;
             }
+        }
+        if (!matched_candidate && tight_vram && chosen_chunk > 128) {
+            chosen_chunk = 128;
         }
         plan.prefill_chunk = chosen_chunk;
         plan.swa_ring_tokens = compute_swa_ring_tokens(plan.prefill_chunk);
@@ -653,6 +693,7 @@ inline GlimmerPlacementPlan plan_glimmer_placement(const GlimmerPlacementRequest
         fixed_vram = fixed_no_swa_scratch + plan.swa_kv_bytes +
                      estimate_prefill_scratch_bytes(plan.prefill_chunk);
     }
+    plan.compute_scratch_bytes = estimate_prefill_scratch_bytes(plan.prefill_chunk);
 
     // 9. Determine how much global KV stays in VRAM vs zero-copy host-mapped RAM (kv_resident_layers 0..13)
     //    vs Tier-2 SSD, and compute minimum CPU FFN groups needed so everything fits without shrinking ctx/parallel.
@@ -900,6 +941,8 @@ inline GlimmerPlacementPlan plan_glimmer_placement(const GlimmerPlacementRequest
                 " global_kv=" + glimmer_kv_format_name(plan.global_kv_format) +
                 " kv_res=" + std::to_string(plan.kv_resident_layers) + "/" + std::to_string(kGlimmerGlobalLayers) +
                 " prefill_chunk=" + std::to_string(plan.prefill_chunk) +
+                " scratch_mib=" + std::to_string(plan.compute_scratch_bytes / kMiB) +
+                " emb_vram_mib=" + std::to_string(plan.token_embd_vram_bytes / kMiB) +
                 " swa_ring=" + std::to_string(plan.swa_ring_tokens) +
                 " ctx=" + std::to_string(plan.ctx) +
                 " parallel=" + std::to_string(plan.parallel) +

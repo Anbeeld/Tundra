@@ -81,10 +81,14 @@ void Weights::load_gguf(const filesystem::path& path,bool draft){
         expect(t&&t->shape==shape,"missing or wrong shape: "+name);
         return *t;
     };
-    auto mat=[&](string key,string name,int n,int k,bool permute=false){
+    auto mat=[&](string key,string name,int n,int k,bool permute=false,bool embed=false){
         const auto& t=find(name+".weight",{uint64_t(k),uint64_t(n)});
         static const set<uint32_t> allowed={8,10,11,12,13,14,16,17,18,19,21,22,23,29,42};
-        expect(name=="token_embd"?t.type==30:allowed.count(t.type)!=0,"matrix type: "+name);
+        if(embed){
+            expect(t.type==30||t.type==12,"matrix type (expected BF16=30 or Q4_K=12): "+name);
+        }else{
+            expect(allowed.count(t.type)!=0,"matrix type: "+name);
+        }
         int block,bytes;
         expect(strata::block_geometry(t.type,block,bytes)&&k%256==0,"block: "+name);
         linear[key]={n,k,file->tensor_data(t),nullptr,nullptr,int(t.type),bytes*(256/block),permute};
@@ -119,8 +123,15 @@ void Weights::load_gguf(const filesystem::path& path,bool draft){
         aux("candidate_selector.predecessor_codebook","selector_predecessor",V,256);
         aux("candidate_selector.successor_codebook","selector_successor",V,256);
     }else{
-        mat(base+"embed_tokens","token_embd",V,H);
-        mat("lm_head","output",V,H);
+        mat(base+"embed_tokens","token_embd",V,H,false,true);
+        if(file->find("output.weight")){
+            mat("lm_head","output",V,H);
+        }else{
+            const auto& emb_t=find("token_embd.weight",{uint64_t(H),uint64_t(V)});
+            expect(emb_t.type!=30,
+                   "tied BF16 output.weight is unsupported; provide quantized output.weight or Q4_K token_embd");
+            mat("lm_head","token_embd",V,H);
+        }
     }
     for(int i=0;i<(draft?5:52);i++){
         string a=base+"layers."+to_string(i)+".",b="blk."+to_string(i)+".";

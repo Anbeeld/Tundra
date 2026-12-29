@@ -1360,6 +1360,9 @@ void prescan_gguf_for_planner(const std::string& target_gguf, const std::string&
         req.layer_non_ffn_bytes[static_cast<size_t>(l)] = non_ffn;
         total_active += ffn + non_ffn;
     }
+    const auto* emb_ti = gm.find_tensor("token_embd.weight");
+    req.token_embd_qtype = emb_ti ? emb_ti->qtype : -1;
+    req.token_embd_bytes = tbytes(gm, "token_embd.weight");
     const std::string out_name = gm.find_tensor("output.weight") ? "output.weight" : "token_embd.weight";
     const auto* out_ti = gm.find_tensor(out_name);
     req.output_weight_qtype = out_ti ? out_ti->qtype : -1;
@@ -1518,6 +1521,7 @@ struct GlimmerEngine::Impl {
     // Zero-copy host-mapped token_embd table for GPU batched embedding gather
     void* d_emb_table = nullptr;
     bool emb_table_registered = false;
+    bool emb_table_in_vram = false;
     PinnedBuf<int32_t> h_tok_ids;
     bool h_tok_busy = false;
 
@@ -1941,6 +1945,13 @@ struct GlimmerEngine::Impl {
 
         bool selector_bf16_ok = false;
         prescan_gguf_for_planner(opts.target_gguf, opts.draft_gguf, preq, selector_bf16_ok);
+        const bool gpu_embed_active = opts.gpu_embed && (opts.gpus == 1);
+        if (opts.gpu_embed && opts.gpus > 1) {
+            std::fprintf(stderr,
+                         "[glimmer] warning: --gpu-embed is single-GPU only; keeping token_embd on host for --gpus %d\n",
+                         opts.gpus);
+        }
+        preq.token_embd_in_vram = gpu_embed_active;
         const GlimmerPlacementPlan plan = plan_glimmer_placement(preq);
         kv_resident_layers = std::clamp(plan.kv_resident_layers, 0, kGlimmerGlobalLayers);
 
@@ -2454,6 +2465,7 @@ struct GlimmerEngine::Impl {
                 w.d_tok_ids = w.alloc<int32_t>(static_cast<size_t>(std::max(kMaxChunk, kMaxSoloVerify)));
             }
 
+            const size_t scratch_b0 = w.alloc_bytes;
             w.d_pos  = w.alloc<int>(1);
             w.res    = w.alloc<float>(static_cast<size_t>(kMaxChunk) * static_cast<size_t>(H));
             w.x_norm = w.alloc<float>(static_cast<size_t>(kMaxChunk) * static_cast<size_t>(H));
@@ -2572,6 +2584,7 @@ struct GlimmerEngine::Impl {
                     w.df_cache_v[static_cast<size_t>(l)] = w.alloc<__half>(elems);
                 }
             }
+            rt_info.compute_scratch_bytes += (w.alloc_bytes - scratch_b0);
 
             // Allocate KV caches: either Paged Multi-Request pools (parallel_slots > 1) or Solo pools (C1).
             const size_t global_row_bytes = kv_row_bytes_for_mode(global_kv_mode, cfg.n_kv, cfg.head_dim);
@@ -2788,30 +2801,43 @@ struct GlimmerEngine::Impl {
         h_out_ids.alloc(static_cast<size_t>(std::max(kMaxSoloVerify, 64)));
         h_out_acc.alloc(static_cast<size_t>(kMaxSoloVerify));
         {
-            if (embed_qtype_gpu_supported(model.tok_embd.qtype, cfg.n_embd) && !model.tok_embd.data.empty()) {
-                int can_map = 0;
-                if (cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, 0) == cudaSuccess && can_map) {
-                    void* host_ptr = const_cast<uint8_t*>(model.tok_embd.data.data());
-                    const size_t host_bytes = model.tok_embd.data.size();
-                    cudaError_t reg_err = cudaHostRegister(
-                        host_ptr, host_bytes, cudaHostRegisterMapped | cudaHostRegisterReadOnly);
-                    if (reg_err != cudaSuccess) {
-                        (void)cudaGetLastError();
-                        reg_err = cudaHostRegister(host_ptr, host_bytes, cudaHostRegisterMapped);
-                    }
-                    if (reg_err == cudaSuccess) {
-                        void* dev_ptr = nullptr;
-                        if (cudaHostGetDevicePointer(&dev_ptr, host_ptr, 0) == cudaSuccess && dev_ptr != nullptr) {
-                            d_emb_table = dev_ptr;
-                            emb_table_registered = true;
+            rt_info.embed_qtype = model.tok_embd.qtype;
+            if (model.num_gpus == 1 && embed_qtype_gpu_supported(model.tok_embd.qtype, cfg.n_embd) &&
+                !model.tok_embd.data.empty()) {
+                const size_t emb_bytes = model.tok_embd.data.size();
+                if (opts.gpu_embed) {
+                    uint8_t* d_emb = ws[0].alloc<uint8_t>(emb_bytes);
+                    GLIMMER_CUDA_CHECK(cudaMemcpy(d_emb, model.tok_embd.data.data(), emb_bytes, cudaMemcpyHostToDevice));
+                    d_emb_table = d_emb;
+                    emb_table_in_vram = true;
+                    rt_info.embed_vram_bytes = emb_bytes;
+                } else {
+                    int can_map = 0;
+                    if (cudaDeviceGetAttribute(&can_map, cudaDevAttrCanMapHostMemory, 0) == cudaSuccess && can_map) {
+                        void* host_ptr = const_cast<uint8_t*>(model.tok_embd.data.data());
+                        cudaError_t reg_err = cudaHostRegister(
+                            host_ptr, emb_bytes, cudaHostRegisterMapped | cudaHostRegisterReadOnly);
+                        if (reg_err != cudaSuccess) {
+                            (void)cudaGetLastError();
+                            reg_err = cudaHostRegister(host_ptr, emb_bytes, cudaHostRegisterMapped);
+                        }
+                        if (reg_err == cudaSuccess) {
+                            void* dev_ptr = nullptr;
+                            if (cudaHostGetDevicePointer(&dev_ptr, host_ptr, 0) == cudaSuccess && dev_ptr != nullptr) {
+                                d_emb_table = dev_ptr;
+                                emb_table_registered = true;
+                            } else {
+                                (void)cudaGetLastError();
+                                (void)cudaHostUnregister(host_ptr);
+                            }
                         } else {
                             (void)cudaGetLastError();
-                            (void)cudaHostUnregister(host_ptr);
                         }
-                    } else {
-                        (void)cudaGetLastError();
                     }
+                    rt_info.embed_host_bytes = emb_bytes;
                 }
+            } else {
+                rt_info.embed_host_bytes = model.tok_embd.data.size();
             }
         }
         if (paged_batch_active) {
@@ -2935,20 +2961,25 @@ struct GlimmerEngine::Impl {
             rt_info.vram_bytes[d] = model.vram_bytes[d] + ws[d].alloc_bytes;
         }
         std::fprintf(stderr,
-                     "[glimmer] ready: arch=%s kv_global=%s(res=%d/%d,host_mib=%.1f) kv_swa=%s kv_vram_mib=%.1f(logical_mib=%.1f) ctx=%d parallel=%d chunk=%d swa_ring=%d "
-                     "draft=%d(host_sel=%d,ring=%d) suffix=%d fp8_pf=%d nvfp4_pf=%d tile_mib=%zu bp_head=%d gpu_emb=%d cpu_ffn=%d/%d paged_pages=%lld\n",
+                     "[glimmer] ready: arch=%s kv_global=%s(res=%d/%d,host_mib=%.1f) kv_swa=%s kv_vram_mib=%.1f(logical_mib=%.1f) ctx=%d parallel=%d chunk=%d compute_scratch_mib=%.1f swa_ring=%d "
+                     "draft=%d(host_sel=%d,ring=%d) suffix=%d fp8_pf=%d nvfp4_pf=%d tile_mib=%zu bp_head=%d gpu_emb=%d emb_qtype=%d(vram_mib=%.1f,host_mib=%.1f) cpu_ffn=%d/%d paged_pages=%lld\n",
                      rt_info.arch_class.c_str(), rt_info.global_kv_name.c_str(),
                      kv_resident_layers, n_global_layers,
                      static_cast<double>(rt_info.kv_host_bytes) / (1024.0 * 1024.0),
                      rt_info.swa_kv_name.c_str(),
                      static_cast<double>(rt_info.kv_vram_bytes) / (1024.0 * 1024.0),
                      static_cast<double>(rt_info.kv_logical_bytes) / (1024.0 * 1024.0),
-                     rt_info.max_context, rt_info.batch_slots, kMaxChunk, rt_info.swa_ring_cap,
+                     rt_info.max_context, rt_info.batch_slots, kMaxChunk,
+                     static_cast<double>(rt_info.compute_scratch_bytes) / (1024.0 * 1024.0),
+                     rt_info.swa_ring_cap,
                      rt_info.dflash_loaded ? 1 : 0, rt_info.host_selector_active ? 1 : 0,
                      rt_info.draft_ring_cap, rt_info.suffix_enabled ? 1 : 0,
                      rt_info.fp8_prefill_active ? 1 : 0, use_nvfp4_prefill ? 1 : 0,
                      ws[0].tile_deq_pool_bytes / (1024u * 1024u), use_bitplane_head ? 1 : 0,
-                     can_gpu_embed() ? 1 : 0, rt_info.cpu_ffn_layers_split,
+                     can_gpu_embed() ? 1 : 0, rt_info.embed_qtype,
+                     static_cast<double>(rt_info.embed_vram_bytes) / (1024.0 * 1024.0),
+                     static_cast<double>(rt_info.embed_host_bytes) / (1024.0 * 1024.0),
+                     rt_info.cpu_ffn_layers_split,
                      rt_info.total_cpu_ffn_groups, static_cast<long long>(total_phys_pages));
         // 12. Pre-build CUDA Conditional Graph Speculative Loop once at load() so the first request
         //     gets zero capture/instantiation overhead inside decode_s.
@@ -3097,6 +3128,10 @@ struct GlimmerEngine::Impl {
         if (emb_table_registered && !model.tok_embd.data.empty()) {
             cudaHostUnregister(const_cast<uint8_t*>(model.tok_embd.data.data()));
             emb_table_registered = false;
+            d_emb_table = nullptr;
+        }
+        if (emb_table_in_vram) {
+            emb_table_in_vram = false;
             d_emb_table = nullptr;
         }
         h_tok_ids.reset();
