@@ -72,12 +72,24 @@ def is_muse_model_path(path) -> bool:
     return bool(_MUSE_MODEL_RE.fullmatch(name))
 
 
+def _normalize_inline_flags(tokens: list[str], names: tuple[str, ...]) -> list[str]:
+    out: list[str] = []
+    for tok in tokens:
+        name, eq, val = tok.partition("=")
+        if eq and name in names:
+            out.extend((name, val))
+        else:
+            out.append(tok)
+    return out
+
+
 def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> list[str]:
     """The arguments of a Muse Glimmer start: the config's and the options the person set by hand over them, and nothing else."""
     from strata_control import user_args
-    args = list(cfg["args"])
+    args = _normalize_inline_flags(list(cfg["args"]), ("--draft-tree",))
     mine = user_args.capture(cfg)
     if mine:
+        mine = _normalize_inline_flags(mine, ("--draft-tree",))
         args = user_args.merge(args, mine)
     if cfg.get("ui_vision_enabled") is False:
         from serve.server_parts.http_api import strip_vision_flags

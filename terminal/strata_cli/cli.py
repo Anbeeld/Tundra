@@ -102,6 +102,7 @@ def parser(shared=None) -> argparse.ArgumentParser:
     serve.add_argument("--parallel", type=int, help="requested concurrent engine slots")
     serve.add_argument("--batch-groups", help="requested pipeline groups (auto or positive integer)")
     serve.add_argument("--ubatch", help="prefill micro-batch width for Muse-Glimmer (16, 64, 128, 256, or 512 on SM86; multiple of 64 in 64..4096 on portable)")
+    serve.add_argument("--draft-tree", dest="draft_tree", help="DFlash-2 speculative draft policy for Muse-Glimmer SM86: pastree (default) or chain")
     serve.add_argument("--max-queue", type=int, help="maximum pending inference calls beyond effective slots")
     serve.add_argument("--queue-timeout", type=float, help="seconds to wait for the first engine turn (0.1..600)")
     serve.add_argument("--batch-telemetry", action=argparse.BooleanOptionalAction, default=None,
@@ -1007,11 +1008,12 @@ def _replace_cli_flag(args: list[str], names: tuple[str, ...], flag: str, value:
 
 
 _GLIMMER_SM86_VALUE_FLAGS = frozenset({
-    "--model-dir", "--gguf", "--draft-gguf", "--capacity", "--max-context",
+    "--model-dir", "--gguf", "--draft-gguf", "--draft-tree", "--capacity", "--max-context",
     "--vision-device", "--cvec", "--cvec-scale", "--cvec-layers",
     "--cvec-start", "--cvec-gate", "--cvec-deadline",
     "--kv-type", "--kv", "--vram-budget", "--ubatch", "--gpus",
 })
+_GLIMMER_SM86_DRAFT_TREE = ("pastree", "chain")
 #: The KV formats a profile's own arguments may name on the frontend and runner of before. A build whose two programs take
 #: more lists them itself (serve/modular_env.py kv_sm86_words), and a format --kv-type settles comes through that module.
 _GLIMMER_SM86_KV = ("q4", "int8", "auto")
@@ -1028,8 +1030,8 @@ def _validate_glimmer_sm86_args(words: list[str], kv: str | None = None, kv_word
     i = 0
     while i < len(words):
         name, eq, inline = words[i].partition("=")
-        if eq and name in ("--kv", "--kv-type", "--ubatch"):
-            words[i:i + 1] = [name, inline]                  # `--kv-type=FORMAT` / `--ubatch=N`: two words for the frontend
+        if eq and name in ("--kv", "--kv-type", "--ubatch", "--draft-tree"):
+            words[i:i + 1] = [name, inline]                  # `--kv-type=FORMAT` / `--ubatch=N` / `--draft-tree=MODE`: two words for the frontend
         if words[i] == "--kv":
             words[i] = "--kv-type"
         flag = words[i]
@@ -1064,6 +1066,10 @@ def _validate_glimmer_sm86_args(words: list[str], kv: str | None = None, kv_word
         elif flag == "--ubatch":
             if val not in _GLIMMER_SM86_UBATCH:
                 raise ProfileError("--ubatch takes 16, 64, 128, 256, or 512", 2)
+        elif flag == "--draft-tree":
+            if val.lower() not in _GLIMMER_SM86_DRAFT_TREE:
+                raise ProfileError("--draft-tree takes pastree or chain", 2)
+            words[i + 1] = val.lower()
         elif flag == "--cvec-scale":
             try:
                 scale = float(val)
@@ -1152,6 +1158,18 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
             server_args += ["--ubatch", cli_ubatch]
         else:
             raise ProfileError("--ubatch is only supported by Glimmer profiles", 2)
+    cli_draft_tree = getattr(cli, "draft_tree", None) if cli is not None else None
+    cli_draft_tree_norm: str | None = None
+    if cli_draft_tree is not None:
+        exe_name = _glimmer_exe_name(cfg["exe"])
+        if exe_name == "tundra-glimmer-sm86":
+            dt_val = cli_draft_tree.strip().lower()
+            if dt_val not in _GLIMMER_SM86_DRAFT_TREE:
+                raise ProfileError("--draft-tree takes pastree or chain", 2)
+            cli_draft_tree_norm = dt_val
+            effective_cfg["args"] = _replace_cli_flag(effective_cfg["args"], ("--draft-tree",), "--draft-tree", dt_val)
+        else:
+            raise ProfileError("--draft-tree is only supported by Glimmer SM86 profiles", 2)
     from serve import modular_env
     from serve.server import engine_args
     # --tp, --offload, --cvec, --specdec, --no-... (terminal/modular_flags.py): written into the engine's arguments as the server does at its
@@ -1160,6 +1178,8 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
     notes = io.StringIO()
     with contextlib.redirect_stdout(notes):
         engine_argv = engine_args(effective_cfg)
+    if cli_draft_tree_norm is not None:
+        engine_argv = _replace_cli_flag(engine_argv, ("--draft-tree",), "--draft-tree", cli_draft_tree_norm)
     for line in modular_env.lines(effective_cfg):
         print(line, file=notes)
     kv = modular_env.kv_report(effective_cfg, engine_argv)       # --kv-type, the run config's "kv_type" or TUNDRA_KV_TYPE; auto when none names a format

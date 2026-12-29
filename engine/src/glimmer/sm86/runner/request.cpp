@@ -26,7 +26,7 @@ bool parse_request(const std::string& line,int capacity,int vocab,
             else if(key=="top_p" && v.is_number() && v>0 && v<=1)o.top_p=v;
             else if(key=="min_p" && v.is_number() && v>=0 && v<=1)o.min_p=v;
             else if(key=="top_k" && v.is_number_unsigned() && v.get<uint64_t>()<=uint64_t(vocab))o.top_k=v;
-            else if(key=="seed" && v.is_number_integer())o.rng.seed(v.get<uint64_t>());
+            else if(key=="seed" && v.is_number_integer()){o.seed=v.get<uint64_t>();o.rng.seed(o.seed);}
             else if(key=="cvec" && v.is_boolean()){o.has_cvec_enabled=true;o.cvec_enabled=v;}
             else if(key=="cvec_scale" && v.is_number() && std::isfinite(v.get<double>()) &&
                     std::fabs(v.get<double>())<=3.4028234663852886e38){
@@ -47,7 +47,7 @@ bool parse_request(const std::string& line,int capacity,int vocab,
             else return false;
         }
         if(o.feedback && !o.stream)return false;
-        if(o.temperature>0 && !j.contains("seed"))o.rng.seed(std::random_device{}());
+        if(o.temperature>0 && !j.contains("seed")){o.seed=std::random_device{}();o.rng.seed(o.seed);}
     }
     auto& input=j.at("ids");
     auto& limit=j.at("max_tokens");

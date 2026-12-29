@@ -74,7 +74,7 @@ class Runner:
         if getattr(args, "no_prompt_cache", False):
             cmd.append("--no-prompt-cache")
         for flag in ("cvec", "cvec_scale", "cvec_layers", "cvec_start", "cvec_gate", "cvec_deadline",
-                     "gguf", "draft_gguf", "kv_type", "vram_budget", "ubatch"):
+                     "gguf", "draft_gguf", "draft_tree", "kv_type", "vram_budget", "ubatch"):
             value = getattr(args, flag, None)
             if value is not None:
                 cmd.extend(["--" + flag.replace("_", "-"), str(value)])
@@ -332,6 +332,10 @@ def main():
     parser.add_argument("--model-dir", required=True, type=Path)
     parser.add_argument("--gguf", type=Path, help="Target GGUF; the tokenizer still comes from --model-dir")
     parser.add_argument("--draft-gguf", type=Path, help="DFlash-2 Q4_K instead of packed-int4-assistant")
+    parser.add_argument("--draft-tree", dest="draft_tree",
+                        type=lambda s: s.strip().lower(),
+                        choices=("pastree", "chain"),
+                        help="DFlash-2 speculative draft policy: pastree (pair-scored tree, default) or chain (linear)")
     parser.add_argument("--no-draft", action="store_true", help="GGUF target alone, saves about 2.2 GiB")
     parser.add_argument("--kv-type", "--kv", dest="kv_type",
                         type=lambda s: s.strip().lower(),

@@ -18,6 +18,7 @@ struct Options {
     std::string cvec_gate="think";
     bool has_cvec_deadline=false;
     int cvec_deadline=0;
+    uint64_t seed=0;
     std::vector<uint16_t> image;
     std::mt19937_64 rng;
     int sample(const std::vector<float>& logits);

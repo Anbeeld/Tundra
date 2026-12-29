@@ -715,6 +715,69 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertIn("--ubatch is only supported by Glimmer profiles", json.loads(out)["error"]["message"])
 
+        # Direct CLI --draft-tree on SM86 forwards cleanly to both frontend and runner, and rejects invalid/non-SM86.
+        for mode_in, mode_norm in (("pastree", "pastree"), ("CHAIN", "chain")):
+            code, out, _err = self.run_cli("serve", "--config", str(self.config), "--draft-tree", mode_in,
+                                           "--plan", "--output", "json")
+            self.assertEqual(code, 0, out)
+            cmd = json.loads(out)["plan"]["server_argv"]
+            self.assertEqual(cmd.count("--draft-tree"), 1)
+            self.assertEqual(cmd[cmd.index("--draft-tree") + 1], mode_norm)
+            with mock.patch.object(sys, "argv", cmd), mock.patch.object(gs, "ChatFormat"), \
+                    mock.patch.object(gs.signal, "signal"), mock.patch.object(gs.subprocess, "Popen", side_effect=InterruptedError) as start:
+                with self.assertRaises(InterruptedError):
+                    gs.main()
+            native = start.call_args.args[0]
+            self.assertEqual(native.count("--draft-tree"), 1)
+            self.assertEqual(native[native.index("--draft-tree") + 1], mode_norm)
+        code, _out, _err = self.run_cli("serve", "--config", str(self.config), "--draft-tree", "invalid",
+                                        "--plan", "--output", "json")
+        self.assertEqual(code, 2)
+        code, out, _err = self.run_cli("serve", "--config", str(qwen_path), "--draft-tree", "pastree",
+                                       "--plan", "--output", "json")
+        self.assertEqual(code, 2, out)
+        self.assertIn("--draft-tree is only supported by Glimmer SM86 profiles", json.loads(out)["error"]["message"])
+
+        # Explicit CLI --draft-tree must override user_args (both split and inline '=' forms, with or without args_written).
+        base_sm86 = {
+            **cfg,
+            "args": ["--model-dir", str(self.root), "--gguf", "model.gguf", "--draft-gguf", "dflash.gguf"],
+        }
+        base_sm86.pop("user_args", None)
+        base_sm86.pop("args_written", None)
+        for extra in (
+            {},
+            {"user_args": ["--draft-tree", "pastree"]},
+            {"user_args": ["--draft-tree=chain"]},
+            {"user_args": ["--draft-tree=pastree"]},
+            {"user_args": ["--draft-tree", "pastree"], "args_written": list(base_sm86["args"])},
+        ):
+            with self.subTest(cli_draft_tree_override=extra):
+                self.config.write_text(json.dumps({**base_sm86, **extra}))
+                code, out, err = self.run_cli("serve", "--config", str(self.config), "--draft-tree", "chain",
+                                              "--plan", "--output", "json")
+                self.assertEqual(code, 0, out + err)
+                plan = json.loads(out)["plan"]
+                for key in ("engine_argv", "server_argv"):
+                    argv = plan[key]
+                    self.assertEqual(argv.count("--draft-tree"), 1, (key, argv))
+                    self.assertEqual(argv[argv.index("--draft-tree") + 1], "chain", (key, argv))
+                    self.assertFalse(any(a.startswith("--draft-tree=") for a in argv), (key, argv))
+
+        # Inline user_args --draft-tree=pastree without CLI flag merges cleanly over args --draft-tree chain.
+        self.config.write_text(json.dumps({
+            **base_sm86,
+            "args": [*base_sm86["args"], "--draft-tree", "chain"],
+            "user_args": ["--draft-tree=pastree"],
+        }))
+        code, out, err = self.run_cli("serve", "--config", str(self.config), "--plan", "--output", "json")
+        self.assertEqual(code, 0, out + err)
+        plan = json.loads(out)["plan"]
+        for key in ("engine_argv", "server_argv"):
+            argv = plan[key]
+            self.assertEqual(argv.count("--draft-tree"), 1, (key, argv))
+            self.assertEqual(argv[argv.index("--draft-tree") + 1], "pastree", (key, argv))
+
     @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
     def test_glimmer_sm86_rejects_invalid_frontend_args(self):
         cfg = json.loads(self.config.read_text())
@@ -740,6 +803,9 @@ class CliTests(unittest.TestCase):
             *[["--model-dir", str(self.root), "--ubatch", x] for x in ("0", "32", "300", "1024", "abc")],
             ["--model-dir", str(self.root), "--ubatch"],
             ["--model-dir", str(self.root), "--ubatch", "128", "--ubatch", "256"],
+            *[["--model-dir", str(self.root), "--draft-tree", x] for x in ("arbora", "beam", "tree", "1")],
+            ["--model-dir", str(self.root), "--draft-tree"],
+            ["--model-dir", str(self.root), "--draft-tree", "pastree", "--draft-tree", "chain"],
             ["--model-dir", str(self.root), "--gpus", "3"],
             ["--model-dir", str(self.root), "--max-context", "16"],
             ["--model-dir", str(self.root), "--max-context", "abc"],

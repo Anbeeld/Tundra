@@ -96,7 +96,7 @@ __global__ void add_row(B* res,const float* direction,const float* scales,bool b
     }
     emit(x,hidden,out,z);
 }
-void Engine::shadow(int m,cudaStream_t s,bool output,bool is_prefill) {
+void Engine::shadow(int m,cudaStream_t s,bool output,bool is_prefill,const draft::TreePlan *tree) {
     begin(w.state,m,c.bucket,s);
     w.z.phase=0;
     Quant none{};
@@ -112,6 +112,9 @@ void Engine::shadow(int m,cudaStream_t s,bool output,bool is_prefill) {
         Cache kv{w.keys[i],w.values[i],&w.state->pos,c.bucket,c.heads,i%4==3,&w.state->error,w.wide_kv,w.cells};
         kv.fine=w.fine;
         kv.fmt=w.kv_fmt;
+        kv.shadow_k=tree?w.shadow_keys[i]:nullptr;
+        kv.shadow_v=tree?w.shadow_values[i]:nullptr;
+        kv.tree=tree;
         linear.project(Op::qkvg,i,m,hidden,w,s);
         linear.mark("attn");
         bool tp=c.heads<32;
@@ -120,7 +123,7 @@ void Engine::shadow(int m,cudaStream_t s,bool output,bool is_prefill) {
         Quant z=no_row?none:(tp?local:w.z);
         bool stop=w.split8&&!output&&i==51;
         if(w.split8)
-            attention8({w.keys[i],kv.pos,kv.error,c.heads,c.bucket,kv.global?w.split8:256,kv.global,w.packed&&kv.global},
+            attention8({w.keys[i],kv.pos,kv.error,c.heads,c.bucket,kv.global?w.split8:256,kv.global,w.packed&&kv.global,0,tree?w.shadow_keys[i]:nullptr,tree},
                        m,w.q,w.k,w.v,w.gate,stop?nullptr:w.x,reinterpret_cast<Mean*>(w.partial),w.cells,s,
                        [&](const Means& p){return linear.gather(m,w,p,s);});
         else if(m>128)prefill_attention(kv,m,c.chunk,w,z,s);
@@ -174,6 +177,20 @@ void Engine::shadow(int m,cudaStream_t s,bool output,bool is_prefill) {
         }
     }
     linear.project(Op::head,52,m,hidden,w,s);
+}
+void Engine::commit_tree(const int *committed_count,const int8_t *path_indices,
+                         const int *commit_k,cudaStream_t s) {
+    const int groups=c.heads==32?2:1;
+    if(w.split8) {
+        commit_tree_kv_split8(w.d_keys,w.d_shadow_keys,&w.state->pos,&w.state->error,
+                              committed_count,path_indices,groups,w.packed,s);
+    } else {
+        const KvFormat fmt=w.kv_fmt!=KvFormat::Q4?w.kv_fmt:(w.wide_kv?KvFormat::Int8:KvFormat::Q4);
+        commit_tree_kv_regular(w.d_keys,w.d_values,w.d_shadow_keys,w.d_shadow_values,
+                               &w.state->pos,&w.state->error,committed_count,path_indices,
+                               groups,fmt,s);
+    }
+    finish(w.state,0,commit_k,false,s);
 }
 void Engine::commit(const int *k,cudaStream_t s) {finish(w.state,0,k,false,s);}
 void Engine::commit(int k,cudaStream_t s) {finish(w.state,k,nullptr,false,s);}

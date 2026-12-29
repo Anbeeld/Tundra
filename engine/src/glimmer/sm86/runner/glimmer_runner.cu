@@ -191,15 +191,130 @@ __global__ void trim_prefix(d::State* s,d::Cache* cache,const t::State* target,i
         cache[layer].key[idx]=B(0.f);cache[layer].value[idx]=B(0.f);
     }
 }
+enum class DraftTreeMode : int {
+    Chain = 0,
+    Pastree = 1,
+};
+constexpr DraftTreeMode kDefaultDraftTreeMode = DraftTreeMode::Pastree;
+static const char* draft_tree_name(DraftTreeMode mode) noexcept {
+    return mode == DraftTreeMode::Pastree ? "pastree" : "chain";
+}
+static bool parse_draft_tree(const char* raw, DraftTreeMode& out) {
+    if(!raw || !*raw) return false;
+    string s(raw);
+    for(char& ch:s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if(s == "pastree") { out = DraftTreeMode::Pastree; return true; }
+    if(s == "chain") { out = DraftTreeMode::Chain; return true; }
+    return false;
+}
+struct GumbelParams {
+    uint64_t seed;
+    double temp;
+};
+struct alignas(16) GumbelHit {
+    double score;
+    int id;
+    int pad;
+};
+__device__ __forceinline__ GumbelHit gumbel_win(GumbelHit a, GumbelHit b) {
+    return (a.score > b.score || (a.score == b.score && a.id < b.id)) ? a : b;
+}
+__device__ __forceinline__ double shfl_xor_f64(double x, int mask) {
+    int lo = __double2loint(x);
+    int hi = __double2hiint(x);
+    lo = __shfl_xor_sync(0xffffffffu, lo, mask);
+    hi = __shfl_xor_sync(0xffffffffu, hi, mask);
+    return __hiloint2double(hi, lo);
+}
+__device__ __forceinline__ double philox_gumbel_f64(uint64_t seed, uint64_t abs_pos, uint32_t vocab_id) {
+    uint32_t c0 = vocab_id;
+    uint32_t c1 = static_cast<uint32_t>(abs_pos);
+    uint32_t c2 = static_cast<uint32_t>(abs_pos >> 32);
+    uint32_t c3 = 0u;
+    uint32_t k0 = static_cast<uint32_t>(seed);
+    uint32_t k1 = static_cast<uint32_t>(seed >> 32);
+    #pragma unroll
+    for(int round = 0; round < 10; ++round) {
+        uint64_t p0 = uint64_t(0xD2511F53u) * uint64_t(c0);
+        uint64_t p1 = uint64_t(0xCD9E8D57u) * uint64_t(c2);
+        uint32_t hi0 = static_cast<uint32_t>(p0 >> 32);
+        uint32_t lo0 = static_cast<uint32_t>(p0);
+        uint32_t hi1 = static_cast<uint32_t>(p1 >> 32);
+        uint32_t lo1 = static_cast<uint32_t>(p1);
+        c0 = hi1 ^ c1 ^ k0;
+        c1 = lo1;
+        c2 = hi0 ^ c3 ^ k1;
+        c3 = lo0;
+        k0 += 0x9E3779B9u;
+        k1 += 0xBB67AE85u;
+    }
+    uint64_t bits53 = (uint64_t(c0) << 21) | (uint64_t(c1) >> 11);
+    double u = (double(bits53) + 0.5) * 0x1.0p-53;
+    if(u >= 1.0) u = 0x1.fffffffffffffp-1;
+    return -log(-log(u));
+}
+__global__ void gumbel_sample_stage1(const float* x, GumbelHit* partials, int n, int offset,
+                                     const t::State* target_state, int head_base_offset,
+                                     const d::TreePlan* tree, const GumbelParams* params) {
+    const int row = blockIdx.x;
+    const int part = blockIdx.y;
+    const int tid = threadIdx.x;
+    const int warp = tid >> 5;
+    const int lane = tid & 31;
+    const uint64_t abs_pos = static_cast<uint64_t>(
+        target_state->pos + (tree ? int(tree->depth[row]) : (head_base_offset + row)));
+    const uint64_t seed = params->seed;
+    const double temp = params->temp;
+    const int begin = static_cast<int>((int64_t(n) * part) / 16);
+    const int end = static_cast<int>((int64_t(n) * (part + 1)) / 16);
+    GumbelHit best{-INFINITY, INT_MAX, 0};
+    for(int i = begin + tid; i < end; i += 256) {
+        float v = float(B(x[size_t(row) * n + i])) * 0.19611613513818404f;
+        double z = double(20.f * tanhf(v / 20.f));
+        double g = philox_gumbel_f64(seed, abs_pos, static_cast<uint32_t>(offset + i));
+        double sc = __dadd_rn(z, __dmul_rn(temp, g));
+        best = gumbel_win(best, {sc, offset + i, 0});
+    }
+    #pragma unroll
+    for(int j = 16; j > 0; j >>= 1) {
+        GumbelHit other{shfl_xor_f64(best.score, j), __shfl_xor_sync(0xffffffffu, best.id, j), 0};
+        best = gumbel_win(best, other);
+    }
+    __shared__ GumbelHit smem[8];
+    if(lane == 0) smem[warp] = best;
+    __syncthreads();
+    if(tid < 8) {
+        best = smem[tid];
+        #pragma unroll
+        for(int j = 4; j > 0; j >>= 1) {
+            GumbelHit other{shfl_xor_f64(best.score, j), __shfl_xor_sync(0xffffffffu, best.id, j), 0};
+            best = gumbel_win(best, other);
+        }
+        if(tid == 0) partials[row * 16 + part] = best;
+    }
+}
+__global__ void gumbel_sample_merge(const GumbelHit* partials, d::Candidate* hits) {
+    const int row = blockIdx.x;
+    const int lane = threadIdx.x;
+    GumbelHit best = (lane < 16) ? partials[row * 16 + lane] : GumbelHit{-INFINITY, INT_MAX, 0};
+    #pragma unroll
+    for(int j = 8; j > 0; j >>= 1) {
+        GumbelHit other{shfl_xor_f64(best.score, j), __shfl_xor_sync(0xffffffffu, best.id, j), 0};
+        best = gumbel_win(best, other);
+    }
+    if(lane == 0) hits[row] = {static_cast<float>(best.score), best.id};
+}
 __global__ void advance_prompt(d::State *state,int rows,const int *target){
     state->committed_count=rows;
     state->pos+=rows;
+    for(int k=0;k<d::M;++k)state->path_indices[k]=static_cast<int8_t>(k);
     if(target)state->anchor=target[min(16,rows)-1];
 }
 __global__ void advance_serial(d::State *s,const int *target,d::RoundOutput *out){
     int v=target[0];s->anchor=v;s->pos++;
     s->stopped=(--s->remaining<=0||v==200008||v==200001);
     s->committed_count=1;
+    s->path_indices[0]=0;
     out->count=1;out->emitted_ids[0]=v;out->pos=s->pos;out->stop_flag=s->stopped;
 }
 __global__ void fill_glimmer_row_scales(const tundra::core::ReasoningGateSnapshot* g,
@@ -240,6 +355,54 @@ __global__ void fill_glimmer_row_scales(const tundra::core::ReasoningGateSnapsho
         }else if(s.in_reasoning){
             ++s.t_think;
         }
+        out_scales[r]=eval_scale(s);
+    }
+}
+__global__ void fill_glimmer_tree_row_scales(const tundra::core::ReasoningGateSnapshot* g,
+                                             const d::TreePlan* plan,
+                                             float* out_scales){
+    __shared__ tundra::core::ReasoningGateSnapshot states[d::MAX_TREE_N];
+    const int n=min(plan->count,d::MAX_TREE_N);
+    if(n<=0)return;
+    states[0]=*g;
+    if(!states[0].enabled||states[0].active_alpha==0.f){
+        for(int r=0;r<n;++r)out_scales[r]=0.f;
+        return;
+    }
+    if(states[0].gate_mode==static_cast<int>(tundra::core::CvecGateMode::Always)){
+        for(int r=0;r<n;++r)out_scales[r]=states[0].active_alpha;
+        return;
+    }
+    auto eval_scale = [](const tundra::core::ReasoningGateSnapshot& st) -> float {
+        if (!st.in_reasoning) return 0.f;
+        if (st.t_ramp <= 0) return (st.t_think >= st.t_start) ? st.active_alpha : 0.f;
+        if (st.t_think <= st.t_start) return 0.f;
+        const int dt = st.t_think - st.t_start;
+        const float rf = (dt >= st.t_ramp) ? 1.f : (static_cast<float>(dt) / static_cast<float>(st.t_ramp));
+        return st.active_alpha * rf;
+    };
+    out_scales[0]=eval_scale(states[0]);
+    for(int r=1;r<n;++r){
+        const int p=int(plan->parent[r]);
+        tundra::core::ReasoningGateSnapshot s=states[(p>=0&&p<r)?p:0];
+        const int tok=plan->ids[r];
+        if(tok==tundra::core::kMuseStartId){
+            s.in_header=1;s.hdr_prev=-1;s.hdr_cur=-1;s.in_reasoning=0;
+        }else if(tok==tundra::core::kMuseMessageId){
+            if(s.in_header){
+                s.in_reasoning=((s.hdr_prev==tundra::core::kMuseSpaceToId||
+                                 s.hdr_prev==tundra::core::kMuseToId)&&
+                                s.hdr_cur==tundra::core::kMuseEqSelfId)?1:0;
+                s.in_header=0;
+            }
+        }else if(tok==s.close_id||tok==tundra::core::kMuseEomId||tok==tundra::core::kMuseEotId){
+            s.in_reasoning=0;s.in_header=0;
+        }else if(s.in_header){
+            s.hdr_prev=s.hdr_cur;s.hdr_cur=tok;
+        }else if(s.in_reasoning){
+            ++s.t_think;
+        }
+        states[r]=s;
         out_scales[r]=eval_scale(s);
     }
 }
@@ -418,6 +581,11 @@ struct Rank: t::Linear {
     int id,n,na,split=1,subgroup=8,tile=64,blocks=8;
     int head_rows=0;
     bool collect_logits=false;
+    bool gpu_gumbel=false;
+    DraftTreeMode draft_tree_mode=kDefaultDraftTreeMode;
+    const d::TreePlan *active_head_tree=nullptr;
+    GumbelParams *d_gumbel=nullptr;
+    GumbelHit *gumbel_partials=nullptr;
     // Absolute prompt rows, layer-major inside each host page. Global
     // attention already has linear storage on the device. The two local
     // rings wrap independently and decode can overwrite both completely.
@@ -537,8 +705,8 @@ struct Rank: t::Linear {
     }
     ~Rank(){cudaSetDevice(device);clear_trace();cudaStreamDestroy(stream);cudaFreeHost(host);}
     Rank(Mesh& mesh,int i,const Weights& wt,const Weights& dr,int capacity,const Control& control,
-         KvChoice requested_kv=KvChoice::Auto)
-        :device(mesh.devices[i]),id(i),n(mesh.nr),na(mesh.na){
+         KvChoice requested_kv=KvChoice::Auto,DraftTreeMode tree_mode=kDefaultDraftTreeMode)
+        :device(mesh.devices[i]),id(i),n(mesh.nr),na(mesh.na),draft_tree_mode(tree_mode){
         use();CU(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
         CU(cudaHostAlloc(&host,sizeof(*host),cudaHostAllocDefault));
         subgroup=env("GLIMMER_SG",8);split=env("GLIMMER_SPLIT",1);tile=env("GLIMMER_TILE",0);
@@ -639,6 +807,11 @@ struct Rank: t::Linear {
                 size_t blocks=size_t(positions/32)*(kv/128);
                 const size_t blk_bytes=(j%4==3&&w.packed)?sizeof(t::KVPacked):sizeof(t::KVBlock);
                 w.keys[j]=j%4==3&&w.packed?(void*)mem.alloc<t::KVPacked>(blocks):mem.alloc<t::KVBlock>(blocks);
+                if(!dr.matrices().empty()){
+                    const size_t sblocks=size_t(kv/128);
+                    w.shadow_keys[j]=(j%4==3&&w.packed)?(void*)mem.alloc<t::KVPacked>(sblocks):mem.alloc<t::KVBlock>(sblocks);
+                    CU(cudaMemset(w.shadow_keys[j],0,sblocks*blk_bytes));
+                }
                 const size_t layer_bytes=blocks*blk_bytes;
                 (j%4==3?kv_global_bytes:kv_local_bytes)+=layer_bytes;
                 kv_bytes+=layer_bytes;
@@ -648,9 +821,21 @@ struct Rank: t::Linear {
             const size_t slots=(j%4==3)?size_t(capacity):size_t(t::ring);
             size_t bytes=slots*head_bytes*(kv/128);
             w.keys[j]=mem.alloc<char>(bytes);w.values[j]=mem.alloc<char>(bytes);
+            if(!dr.matrices().empty()){
+                const size_t sbytes=size_t(d::M)*head_bytes*size_t(kv/128);
+                w.shadow_keys[j]=mem.alloc<char>(sbytes);w.shadow_values[j]=mem.alloc<char>(sbytes);
+                CU(cudaMemset(w.shadow_keys[j],0,sbytes));
+                CU(cudaMemset(w.shadow_values[j],0,sbytes));
+            }
             const size_t layer_bytes=bytes*2;
             (j%4==3?kv_global_bytes:kv_local_bytes)+=layer_bytes;
             kv_bytes+=layer_bytes;
+        }
+        if(!dr.matrices().empty()){
+            w.d_keys=mem.alloc<void*>(52,w.keys);
+            w.d_values=mem.alloc<void*>(52,w.values);
+            w.d_shadow_keys=mem.alloc<void*>(52,w.shadow_keys);
+            w.d_shadow_values=mem.alloc<void*>(52,w.shadow_values);
         }
         const size_t scratch_start=mem.bytes;
         auto b=[&](int k){return mem.alloc<B>(batch*k);};
@@ -663,6 +848,9 @@ struct Rank: t::Linear {
         const int sums=tiles&&n==1?1:batch*H;
         sum=mem.alloc<float>(sums);tmp=mem.alloc<float>(sums);
         logits=mem.alloc<float>(16*V/n);hits=mem.alloc<d::Candidate>(16);
+        d_gumbel=mem.alloc<GumbelParams>(1);gumbel_partials=mem.alloc<GumbelHit>(16*16);
+        CU(cudaMemset(d_gumbel,0,sizeof(GumbelParams)));
+        CU(cudaMemset(gumbel_partials,0,sizeof(GumbelHit)*16*16));
         prompt=mem.alloc<int>(capacity);halves=mem.alloc<int>(batch*4);
         buf=mem.alloc<d::Scratch>(1);state=mem.alloc<d::State>(1);
         cache=dr.matrices().empty()?nullptr:mem.alloc<d::Cache>(5);out=mem.alloc<d::RoundOutput>(1);
@@ -831,7 +1019,9 @@ struct Rank: t::Linear {
             j.x=z.x;
         }
         if(op==t::Op::head){
+            int head_base_offset=0;
             if(m>16){
+                head_base_offset=m-16;
                 if(j.a.a){
                     j.a.a+=(m-16)*H;
                     j.a.scale+=m-16;
@@ -840,7 +1030,15 @@ struct Rank: t::Linear {
                 j.m=m=16;
             }
             mark("head");j.w[0]=head;j.base_id=id*head.l.n;
-            if(m>=3){
+            if(gpu_gumbel){
+                j.out=logits;j.head=l::Head::none;
+                run(j,st);
+                gumbel_sample_stage1<<<dim3(m,16),256,0,st>>>(
+                    logits,gumbel_partials,head.l.n,j.base_id,
+                    w.state,head_base_offset,active_head_tree,d_gumbel);
+                gumbel_sample_merge<<<m,32,0,st>>>(gumbel_partials,hits);
+                if(collect_logits)softcap<<<(m*head.l.n+255)/256,256,0,st>>>(logits,m*head.l.n);
+            }else if(m>=3){
                 if(teacher||save||(collect_logits&&head_rows))j.out=logits;
                 j.head=l::Head::greedy;j.top=reinterpret_cast<l::Hit*>(hits);
                 run(j,st);
@@ -1014,21 +1212,23 @@ struct Rank: t::Linear {
         if(pad)trim_prefix<<<dim3(pad,5),256,0,stream>>>(state,cache,w.state,pad,with_draft);
         CU(cudaGetLastError());
     }
-    void round(bool serial){
+    void round(bool serial,bool sync_draft=false){
         mark(serial?"verify":"draft");
         if(serial){
+            if(sync_draft&&cache)CU(d::append(model,ops,state,w.taps,cache,buf,stream));
             launch_embed_lookup(embedding,mem.host_embed,&state->anchor,w.res,nullptr,1,stream);
             if(cfg.add_directions&&d_cvec_gate&&d_cvec_decode_scales)
                 fill_glimmer_row_scales<<<1,1,0,stream>>>(d_cvec_gate,&state->anchor,1,d_cvec_decode_scales);
             engine->shadow(1,stream);engine->commit(0,stream);
             advance_serial<<<1,1,0,stream>>>(state,buf->target,out);
         }else{
+            const bool use_tree=(draft_tree_mode==DraftTreeMode::Pastree)&&!directed;
             if(proposal<0){
                 CU(d::append(model,ops,state,w.taps,cache,buf,stream));
-                CU(d::draft16(model,ops,state,cache,buf,stream));
+                CU(d::draft16(model,ops,state,cache,buf,stream,use_tree));
             }else{
                 d::Proposal plan{static_cast<float*>(scratch),dp==2?&draft_group:nullptr,
-                                 bool(proposal&1),bool(proposal&2),bool(proposal&4),bool(proposal&8)};
+                                 bool(proposal&1),bool(proposal&2),bool(proposal&4),bool(proposal&8),use_tree};
                 CU(d::propose(model,ops,state,w.taps,cache,buf,plan,stream));
             }
             mark("verify");
@@ -1038,9 +1238,22 @@ struct Rank: t::Linear {
                 launch_embed_lookup(embedding,mem.host_embed,prompt,w.res,w.state,16,stream);
                 skip_head=true;engine->shadow(16,stream);skip_head=false;
                 teacher_ids<<<1,16,0,stream>>>(state,prompt,buf->target);
-            }else CU(verify(this,state,buf->ids,buf->target,w.taps,stream));
-            d::commit(state,buf->ids,buf->target,out,stream);
-            CU(publish(this,state,stream));
+                d::commit(state,buf->ids,buf->target,out,stream);
+                CU(publish(this,state,stream));
+            }else if(use_tree){
+                launch_embed_lookup(embedding,mem.host_embed,buf->plan.ids,w.res,nullptr,16,stream);
+                if(cfg.add_directions&&d_cvec_gate&&d_cvec_decode_scales)
+                    fill_glimmer_tree_row_scales<<<1,1,0,stream>>>(d_cvec_gate,&buf->plan,d_cvec_decode_scales);
+                active_head_tree=&buf->plan;
+                engine->shadow(16,stream,true,false,&buf->plan);
+                active_head_tree=nullptr;
+                d::commit_tree(state,&buf->plan,buf->target,out,stream);
+                engine->commit_tree(&state->committed_count,state->path_indices,&state->commit_k,stream);
+            }else{
+                CU(verify(this,state,buf->ids,buf->target,w.taps,stream));
+                d::commit(state,buf->ids,buf->target,out,stream);
+                CU(publish(this,state,stream));
+            }
         }
         CU(cudaGetLastError());
         CU(cudaMemcpyAsync(host,out,sizeof(*out),cudaMemcpyDeviceToHost,stream));
@@ -1096,6 +1309,8 @@ struct Case {
     vector<int> ids;
     int width=0,pp_tile=0;
     string pp_method;
+    double temperature=0.0;
+    uint64_t seed=0;
     void load(){
         require(tokens>=2&&tokens<=16384,"invalid output limit");
         require(topology=="1"||topology=="2"||topology=="4"||topology=="hybrid","invalid topology");
@@ -1113,9 +1328,10 @@ struct Session final : TokenStream {
     Control control_cfg;
     vector<std::unique_ptr<Rank>> ranks;
     Session(int n,int attention,const Weights& wt,const Weights& dr,int cap,const Control& control,
-            const vector<int>& devices={},KvChoice requested_kv=KvChoice::Auto)
+            const vector<int>& devices={},KvChoice requested_kv=KvChoice::Auto,
+            DraftTreeMode tree_mode=kDefaultDraftTreeMode)
         :mesh(n,attention,devices),control_cfg(control){
-        for(int r=0;r<n;r++)ranks.emplace_back(std::make_unique<Rank>(mesh,r,wt,dr,cap,control,requested_kv));
+        for(int r=0;r<n;r++)ranks.emplace_back(std::make_unique<Rank>(mesh,r,wt,dr,cap,control,requested_kv,tree_mode));
     }
     template<class F> void each(F fn){
         if(mesh.nr==1){ranks[0]->use();fn(*ranks[0]);return;}
@@ -1218,8 +1434,25 @@ struct Session final : TokenStream {
     vector<uint16_t> previous_image;
     uint64_t previous_cvec_key=0;
     tundra::core::ReasoningGate stream_gate;
+    int stream_max_tokens=0;
     int position=0;
     bool stopped=true;
+    // Returns true whenever a speculative round of up to spec_window tokens could land on or cross
+    // the deadline trigger, even if reasoning is currently closed and opens mid-round.
+    static bool cvec_deadline_window_active(const tundra::core::ReasoningGate& gate,
+                                            int max_new_tokens,int spec_window) noexcept {
+        if(gate.deadline_in_progress())return true;
+        if(!gate.enabled()||gate.active_alpha()==0.0f||gate.deadline_remaining()<=0||
+           gate.telemetry().deadline_forced!=0)
+            return false;
+        const int64_t exit_len=static_cast<int64_t>(gate.exit_sequence_len());
+        if(max_new_tokens<=0||exit_len<=0)return false;
+        const int64_t trigger=(std::max)(static_cast<int64_t>(gate.deadline_remaining()),exit_len);
+        const int64_t remaining=static_cast<int64_t>(max_new_tokens)-static_cast<int64_t>(gate.t_total());
+        if(remaining<exit_len)return false;
+        const int64_t before_trigger=(std::max<int64_t>)(0,remaining-trigger);
+        return before_trigger<=static_cast<int64_t>((std::max)(spec_window,1));
+    }
     void sync_gate_device(const tundra::core::ReasoningGate& gate){
         if(!control_cfg.additive)return;
         const auto snap=gate.snapshot();
@@ -1274,6 +1507,7 @@ struct Session final : TokenStream {
         Options options;
         options.reuse=reuse;
         int first=-1;
+        stream_max_tokens=room;
         run(test,&options,&first);
         position=int(ids.size());
         stopped=room==1||first==200001||first==200008;
@@ -1300,8 +1534,10 @@ struct Session final : TokenStream {
         if(stopped)return false;
         auto& root=*ranks.front();
         const bool serial=!root.cache;
+        const bool near_deadline=control_cfg.additive&&cvec_deadline_window_active(stream_gate,stream_max_tokens,16);
+        const bool step_serial=serial||near_deadline;
         const bool cpu_embed=cpu_embed_mode();
-        const int need=position+(serial?1:16);
+        const int need=position+(step_serial?1:16);
         if(need>root.cfg.bucket){
             require(need<=root.allocation,"decode capacity");
             const int next_bucket=(std::min)(root.allocation,((need+511)/512)*512);
@@ -1310,8 +1546,8 @@ struct Session final : TokenStream {
                 else capture_round(r,next_bucket,serial);
             });
         }
-        if(cpu_embed){
-            each([&](Rank& r){r.round(serial);});
+        if(cpu_embed||near_deadline){
+            each([&](Rank& r){r.round(step_serial,!serial&&near_deadline);});
         }else{
             each([](Rank& r){
                 require(r.decode!=nullptr,"missing decode graph");
@@ -1321,6 +1557,20 @@ struct Session final : TokenStream {
         sync();
         auto& a=result();
         if(control_cfg.additive){
+            if(step_serial){
+                int forced_tok=-1;
+                bool just_trig=false;
+                if(stream_gate.poll_deadline_token(forced_tok,just_trig)){
+                    if(just_trig)stream_gate.log_deadline("muse-glimmer-sm86");
+                    a.emitted_ids[0]=forced_tok;
+                    a.count=1;
+                    a.stop_flag=(stream_gate.t_total()+1>=stream_max_tokens||forced_tok==200001||forced_tok==200008);
+                    each([&](Rank& r){
+                        CU(cudaMemcpyAsync(&r.state->anchor,&forced_tok,sizeof(int),cudaMemcpyHostToDevice,r.stream));
+                        r.sync();
+                    });
+                }
+            }
             for(int k=0;k<a.count;++k){
                 stream_gate.note_decode_step(false);
                 const auto tr=stream_gate.on_generated_token(a.emitted_ids[k]);
@@ -1340,7 +1590,12 @@ struct Session final : TokenStream {
     void run(const Case& test,Options* options=nullptr,int* first_out=nullptr){
         bool resident=options!=nullptr;
         const bool drafts=ranks[0]->cache!=nullptr;
-        bool sampling=resident&&options->temperature>0;
+        const bool filtered_sampling=resident&&options->temperature>0&&
+                                     (options->top_k>0||options->top_p<1.0||options->min_p>0.0);
+        const bool gpu_gumbel=!filtered_sampling&&((resident&&options->temperature>0)||test.temperature>0.0);
+        const double gumbel_temp=resident?options->temperature:test.temperature;
+        const uint64_t gumbel_seed=resident?options->seed:test.seed;
+        bool sampling=filtered_sampling;
         const char* audit=resident?getenv("GLIMMER_STDIO_LOGITS"):nullptr;
         bool directed=ranks.front()->directed;
         int p=int(test.ids.size())-(directed?test.tokens:0);
@@ -1391,6 +1646,11 @@ struct Session final : TokenStream {
         double origin=now();
         each([&](Rank& r){
             r.collect_logits=sampling||audit;
+            r.gpu_gumbel=gpu_gumbel;
+            if(gpu_gumbel){
+                GumbelParams gp{gumbel_seed,gumbel_temp};
+                CU(cudaMemcpy(r.d_gumbel,&gp,sizeof(gp),cudaMemcpyHostToDevice));
+            }
             r.reset(input,test.tokens,test.precision,test.wire,cached);
             r.image_mem.reset();
             r.image=nullptr;
@@ -1517,6 +1777,16 @@ struct Session final : TokenStream {
         mesh.verify();
         if(first_out){
             if(control_cfg.additive){
+                int forced_tok=-1;
+                bool just_trig=false;
+                if(gate.poll_deadline_token(forced_tok,just_trig)){
+                    if(just_trig)gate.log_deadline("muse-glimmer-sm86");
+                    first=forced_tok;
+                    each([&](Rank& r){
+                        CU(cudaMemcpyAsync(&r.state->anchor,&first,sizeof(int),cudaMemcpyHostToDevice,r.stream));
+                        r.sync();
+                    });
+                }
                 const auto tr=gate.on_generated_token(first);
                 gate.log_transition("muse-glimmer-sm86",tr,first);
                 sync_gate_device(gate);
@@ -1592,7 +1862,7 @@ struct Session final : TokenStream {
         vector<int> ids{first};int rounds=0;
         bool proceed=emit(&first,1);
         while(proceed&&int(ids.size())<test.tokens&&ids.back()!=200001&&ids.back()!=200008){
-            const bool near_deadline=control_cfg.additive&&gate.near_deadline(16);
+            const bool near_deadline=control_cfg.additive&&cvec_deadline_window_active(gate,test.tokens,16);
             const bool step_serial=serial||near_deadline;
             int need=p+int(ids.size())-1+(step_serial?1:16);
             if(need>live){
@@ -1603,7 +1873,7 @@ struct Session final : TokenStream {
             }
             each([&](Rank& r){
                 if(graph&&!near_deadline)CU(r.decode->replay(r.stream));
-                else r.round(step_serial);
+                else r.round(step_serial,!serial&&near_deadline);
             });
             sync();
             if(!rounds&&!path.empty()&&!serial&&!env("GLIMMER_PP_NO_KV",0)){
@@ -1657,7 +1927,8 @@ struct Session final : TokenStream {
             return;
         }
         double sec=end-started;
-        cout<<"{\"tp\":\""<<test.topology<<"\",\"mode\":\""<<test.mode<<"\",\"precision\":\""<<test.precision
+        cout<<"{\"tp\":\""<<test.topology<<"\",\"mode\":\""<<test.mode<<"\",\"draft_tree\":\""<<draft_tree_name(ranks[0]->draft_tree_mode)
+            <<"\",\"precision\":\""<<test.precision
             <<"\",\"wire\":\""<<test.wire<<"\",\"prompt\":\""<<std::filesystem::path(test.path).filename().string()
             <<"\",\"n\":"<<p<<",\"cached_tokens\":"<<cached<<",\"draft_tp\":"<<ranks[0]->dp<<",\"prefill\":"<<batch<<",\"pp_s\":"<<(started-begin)<<",\"setup_s\":"<<(begin-origin)<<",\"wall_s\":"<<(end-origin)<<",\"seconds\":"<<sec
             <<",\"tok_s\":"<<(sec>0?(ids.size()-1)/sec:0)<<",\"rounds\":"<<rounds<<",\"tau\":"<<double(ids.size()-1)/std::max(rounds,1)
@@ -1814,10 +2085,13 @@ std::unique_ptr<glimmer::TokenStream> glimmer::open_stream(const string& model,c
             &&!env("GLIMMER_REPLAY_ACCEPTANCE",0),"disable diagnostics for modular sessions");
     auto kv_res=resolve_kv_choice(nullptr,getenv("TUNDRA_KV_TYPE"),getenv("STRATA_KV_TYPE"),getenv("GLIMMER_KV"));
     require(kv_res.ok,"invalid "+kv_res.source+" value '"+kv_res.bad_value+"'; supported: "+string(kKvSupportedList));
+    DraftTreeMode tree_mode=kDefaultDraftTreeMode;
+    if(const char* dt=getenv("GLIMMER_DRAFT_TREE");dt&&*dt)
+        require(parse_draft_tree(dt,tree_mode),"invalid GLIMMER_DRAFT_TREE value '"+string(dt)+"' (expected pastree or chain)");
     Weights wt(model,false);
     Weights dr=draft.empty()?Weights{}:Weights(draft,true);
     int cap=capacity>0?std::min(capacity,262144):262144;
-    auto session=std::make_unique<Session>(n,attention,wt,dr,cap,control,devices,kv_res.choice);
+    auto session=std::make_unique<Session>(n,attention,wt,dr,cap,control,devices,kv_res.choice,tree_mode);
     for(auto& rank:session->ranks){rank->cfg.user=user;rank->cfg.residual=residual;}
     return session;
 }
@@ -1839,6 +2113,10 @@ int glimmer::runner_main(int argc,char** argv){
         bool deadline_explicit=(getenv("GLIMMER_CVEC_DEADLINE")!=nullptr);
         string gguf_path,draft_path,cli_kv,cli_kv_flag="--kv-type";
         bool has_cli_kv=false;
+        DraftTreeMode draft_tree_mode=kDefaultDraftTreeMode;
+        bool has_cli_draft_tree=false;
+        double cli_temperature=0.0;
+        uint64_t cli_seed=0;
         bool serve=false,no_draft=false,vision=true,reuse=true,explicit_devices=false,explicit_capacity=false;
         double budget=0; // MiB for the whole process on each GPU
         int devices=1,capacity=262144;
@@ -1878,7 +2156,40 @@ int glimmer::runner_main(int argc,char** argv){
                 if(unit=="G")budget*=1024;
             }else if(key=="--gpu-embed")glimmer_setenv("GLIMMER_GPU_EMBED","1",1);
 #endif
-            else if(key=="--ubatch"){
+            else if(key=="--draft-tree"){
+                if(++i>=argc||!*argv[i])throw InvalidArgExit2("missing --draft-tree value (expected pastree or chain)");
+                if(!parse_draft_tree(argv[i],draft_tree_mode))
+                    throw InvalidArgExit2("invalid --draft-tree value '"+string(argv[i])+"' (expected pastree or chain)");
+                has_cli_draft_tree=true;
+            }else if(key.rfind("--draft-tree=",0)==0){
+                const string val=key.substr(13);
+                if(!parse_draft_tree(val.c_str(),draft_tree_mode))
+                    throw InvalidArgExit2("invalid --draft-tree value '"+val+"' (expected pastree or chain)");
+                has_cli_draft_tree=true;
+            }else if(key=="--temperature"||key.rfind("--temperature=",0)==0){
+                const string val=(key=="--temperature")?((++i<argc)?string(argv[i]):string{}):key.substr(14);
+                if(val.empty())throw InvalidArgExit2("missing --temperature value");
+                size_t used=0;
+                double tv=0.0;
+                try{tv=std::stod(val,&used);}
+                catch(const std::exception&){
+                    throw InvalidArgExit2("invalid --temperature value '"+val+"' (expected [0, 2])");
+                }
+                if(used!=val.size()||!std::isfinite(tv)||tv<0.0||tv>2.0)
+                    throw InvalidArgExit2("invalid --temperature value '"+val+"' (expected [0, 2])");
+                cli_temperature=tv;
+            }else if(key=="--seed"||key.rfind("--seed=",0)==0){
+                const string val=(key=="--seed")?((++i<argc)?string(argv[i]):string{}):key.substr(7);
+                if(val.empty())throw InvalidArgExit2("missing --seed value");
+                if(!std::isdigit(static_cast<unsigned char>(val[0])))
+                    throw InvalidArgExit2("invalid --seed value '"+val+"'");
+                size_t used=0;
+                try{cli_seed=std::stoull(val,&used);}
+                catch(const std::exception&){
+                    throw InvalidArgExit2("invalid --seed value '"+val+"'");
+                }
+                if(used!=val.size())throw InvalidArgExit2("invalid --seed value '"+val+"'");
+            }else if(key=="--ubatch"){
                 if(++i>=argc)throw InvalidArgExit2("missing --ubatch value (expected 16, 64, 128, 256, or 512)");
                 int ub=0;
                 if(!parse_ubatch(argv[i],ub))
@@ -1917,6 +2228,12 @@ int glimmer::runner_main(int argc,char** argv){
             }else argv[pos++]=argv[i];
         }
         argc=pos;
+        if(!has_cli_draft_tree){
+            if(const char* dt=getenv("GLIMMER_DRAFT_TREE");dt&&*dt){
+                if(!parse_draft_tree(dt,draft_tree_mode))
+                    throw InvalidArgExit2("invalid GLIMMER_DRAFT_TREE value '"+string(dt)+"' (expected pastree or chain)");
+            }
+        }
         const auto kv_res=resolve_kv_choice(has_cli_kv?cli_kv.c_str():nullptr,
                                             getenv("TUNDRA_KV_TYPE"),
                                             getenv("STRATA_KV_TYPE"),
@@ -1936,8 +2253,8 @@ int glimmer::runner_main(int argc,char** argv){
         if(serve?argc!=2:(argc!=3&&argc!=8)){
             cerr<<"strata-glimmer-sm86 MODEL_ROOT PLAN.txt | MODEL_ROOT 1|2|4|hybrid serial|graph|eager a8|mix|qad|a16 fp32|bf16 TOKENS IDS.json\n"
                 <<"strata-glimmer-sm86 MODEL_ROOT --serve-stdio [--gpus 1|2|4] [--capacity N]\n"
-                <<"GGUF: --gguf FILE [--draft-gguf FILE | --no-draft] [--max-ctx N] [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4] [--vram-budget 12G] [--ubatch 16|64|128|256|512]\n"
-                <<"Options: [--cvec FILE.gguf] [--cvec-scale S] [--cvec-layers FIRST:LAST] [--cvec-start N] [--cvec-gate think|always] [--cvec-deadline N]\n";
+                <<"GGUF: --gguf FILE [--draft-gguf FILE | --no-draft] [--draft-tree pastree|chain] [--max-ctx N] [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4] [--vram-budget 12G] [--ubatch 16|64|128|256|512]\n"
+                <<"Options: [--temperature T] [--seed S] [--cvec FILE.gguf] [--cvec-scale S] [--cvec-layers FIRST:LAST] [--cvec-start N] [--cvec-gate think|always] [--cvec-deadline N]\n";
             return 2;
         }
         vector<Case> tests;int cap=32;
@@ -1963,6 +2280,8 @@ int glimmer::runner_main(int argc,char** argv){
         for(auto& t:tests){
             if(no_draft)t.mode="serial";
             if(explicit_devices)t.topology=std::to_string(devices);
+            t.temperature=cli_temperature;
+            t.seed=cli_seed;
             t.load();cap=std::max(cap,int(t.ids.size())+t.tokens+16);
         }
         double started=now();
@@ -1985,13 +2304,14 @@ int glimmer::runner_main(int argc,char** argv){
         }
 #endif
         if(serve){
-            Session session(devices,devices,wt,dr,capacity,control,{},active_kv);
+            Session session(devices,devices,wt,dr,capacity,control,{},active_kv,draft_tree_mode);
             const auto& r0=*session.ranks[0];
             const int kv_mib=int(double(r0.kv_bytes)/1048576.0+0.5);
             const int scratch_mib=int(double(r0.compute_scratch_bytes)/1048576.0+0.5);
             const int emb_vram_mib=int(double(r0.mem.embed_vram_bytes)/1048576.0+0.5);
             cout<<"{\"ready\":true,\"capacity\":"<<capacity
-                <<",\"kv_type\":\""<<kv_choice_name(r0.kv_choice)
+                <<",\"draft_tree\":\""<<draft_tree_name(r0.draft_tree_mode)
+                <<"\",\"kv_type\":\""<<kv_choice_name(r0.kv_choice)
                 <<"\",\"kv_vram_mib\":"<<kv_mib
                 <<",\"ubatch\":"<<r0.batch
                 <<",\"compute_scratch_mib\":"<<scratch_mib
@@ -2020,7 +2340,9 @@ int glimmer::runner_main(int argc,char** argv){
                     cout<<"{\"image_bytes\":"<<bytes<<"}"<<std::endl;
                     if(!std::cin.read(reinterpret_cast<char*>(options.image.data()),bytes))break;
                 }
-                if(options.temperature>0||no_draft)request.mode="serial";
+                const bool filtered_sampling=options.temperature>0&&
+                                             (options.top_k>0||options.top_p<1.0||options.min_p>0.0);
+                if(filtered_sampling||no_draft)request.mode="serial";
                 session.run(request,&options);
             }
             return 0;
@@ -2031,7 +2353,7 @@ int glimmer::runner_main(int argc,char** argv){
                 active.reset();double load=now();
                 bool hybrid=t.topology=="hybrid";
                 const int n=hybrid?4:std::stoi(t.topology);
-                active=std::make_unique<Session>(n,hybrid?2:n,wt,dr,cap,control,vector<int>{},active_kv);
+                active=std::make_unique<Session>(n,hybrid?2:n,wt,dr,cap,control,vector<int>{},active_kv,draft_tree_mode);
                 cerr<<"load "<<now()-load<<" s\n";prev=t.topology;
             }
             if(env("GLIMMER_PP_BENCH",0)){bench_wide(*active->ranks[0]);return 0;}
