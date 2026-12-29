@@ -12235,15 +12235,23 @@ def _ensure_shape_tokenizer(cfg: dict, tpath: Path) -> bool:
         return True
     if not isinstance(cfg, dict):
         return False
-    is_hy4 = hy4_kind.is_hy4(cfg)
-    is_ink = inkling_kind.is_inkling(cfg)
-    is_ling = ling32_kind.is_ling32(cfg)                # Ling-3.2-Air (tools/ling32_tokenizer.py)
     args = cfg.get("args") if isinstance(cfg.get("args"), list) else []
     model_raw = next((str(args[i + 1]) for i, tok in enumerate(args) if tok in ("--native", "--model") and i + 1 < len(args)), None)
+    is_hy4 = hy4_kind.is_hy4(cfg)
+    str_args = [str(a) for a in args]
+    arch_val = str(cfg.get("arch") or "").lower()
+    exe_val = str(cfg.get("exe") or "")
+    is_hy4_direct = (
+        hy4_kind.DIRECT_FLAG in str_args
+        or (arch_val in ("hy4-flash", hy4_kind.ARCH) and hy4_kind.is_direct_gguf(args))
+        or (not arch_val and hy4_kind.is_hy4_exe(exe_val) and hy4_kind.is_direct_gguf(args))
+    )
+    is_ink = inkling_kind.is_inkling(cfg)
+    is_ling = ling32_kind.is_ling32(cfg)                # Ling-3.2-Air (tools/ling32_tokenizer.py)
     is_nemo = nemochonk_kind.is_nemochonk(cfg)           # NemoChonk-Nano-95B-A7B (tools/nemochonk_tokenizer.py): the pack's tokenizer/ folder next to the model
     is_muse = muse_kind.is_muse(cfg)                     # Muse Glimmer 30B: the GGUF's own metadata, written by `strata-muse --export-tokenizer`
     is_dsv41 = dsv41_kind.is_dsv41(cfg)                  # DeepSeek-V4.1-Flash-1214: GGUF metadata (strata_tokenizer.extract_dir) or sibling HF tokenizer.json
-    if not is_hy4 and not is_ink and not is_ling and not is_nemo and not is_muse and not is_dsv41:
+    if not is_hy4 and not is_hy4_direct and not is_ink and not is_ling and not is_nemo and not is_muse and not is_dsv41:
         if model_raw and hy4_kind.is_hy4_model_path(model_raw):
             is_hy4 = True
         elif model_raw and ling32_kind.is_ling32_model_path(model_raw):
@@ -12266,6 +12274,16 @@ def _ensure_shape_tokenizer(cfg: dict, tpath: Path) -> bool:
     tools_dir = str(Path(__file__).resolve().parents[1] / "tools")
     if tools_dir not in sys.path:
         sys.path.insert(0, tools_dir)
+    # 0b. Hy4.1 direct GGUF: extract embedded tokenizer from GGUF metadata when no tokenizer/ folder was shipped.
+    if is_hy4_direct and model_path is not None and model_path.is_file() and model_path.suffix.lower() == ".gguf":
+        try:
+            import strata_tokenizer as ST
+            ST.extract_dir(model_path, tpath)
+            if (tpath / "vocab.json").is_file():
+                print(f"[strata] extracted missing tokenizer from {model_path.name} -> {tpath}", flush=True)
+                return True
+        except Exception:                               # noqa: BLE001
+            pass
     # 0a. DeepSeek-V4.1-Flash-1214 direct GGUF: extract directly from GGUF metadata or sibling HF tokenizer.json
     if is_dsv41:
         try:

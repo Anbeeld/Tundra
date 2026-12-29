@@ -916,7 +916,7 @@ struct ExpertSlices {
     Buf smart_tier;
     std::size_t smart_budget = 0, smart_capacity = 0;
     std::vector<smart::Weights> smart_host;
-    static constexpr int kMaxPools = 4;
+    static constexpr int kMaxPools = 48;
     struct TierPool {
         std::size_t stride_r[3] = {0, 0, 0};   ///< bytes between one expert and the next, per role
         std::size_t plane[3] = {0, 0, 0};      ///< absolute byte offset of each role's plane in `tier`
@@ -2252,11 +2252,12 @@ struct ExpertSlices {
         if (n_block <= 0 || experts <= 0 || k <= 0 || sizes.empty()) return;
         // Store gate, up and down separately so plane strides are whole quantization blocks.
         const auto round_up = [](std::size_t n, std::size_t m) { return m == 0 ? n : (n + m - 1) / m * m; };
-        // 144 covers Q4_K and 210 Q6_K; a size that is a whole number of neither rounds to the 5040 both
-        // divide, which is the old behaviour and still correct, only wasteful.
+        // 144 covers Q4_K, 210 Q6_K, and 256 covers 256-superblock low-bit experts with zero padding;
+        // anything else rounds to 5040.
         const auto align_for = [&](std::size_t bytes) -> std::size_t {
             if (bytes % 144 == 0) return 144;
             if (bytes % 210 == 0) return 210;
+            if (bytes % 256 == 0) return 256;
             return 5040;
         };
         // ---- group the routing blocks into pools by their three sizes
@@ -3995,6 +3996,10 @@ int prefill_prompt_chunk(const Geometry& g, ForwardOptions& opt, std::size_t tok
         return cap ? std::clamp(std::atoi(cap),tile,max_block) : std::min(max_block,32768);
     }
 #endif
+    if (opt.dense && !opt.dense->peer_ranks && opt.expert_vram_bytes > 0 &&
+        opt.expert_vram_bytes < (std::size_t(4) << 30)) {
+        return std::min(prefill_compute_chunk(), 512);
+    }
     if (!automatic || !std::atoi(automatic) || smart::enabled() || hy41_split_enabled() ||
         !opt.hy41_direct || tokens < 2048 || !opt.cache || !opt.dense ||
         !opt.dense->work || !opt.dense->file || opt.resident_experts || opt.host_reference ||
@@ -5183,7 +5188,10 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
         opt.cache->len=original;
         return false;
     }
+    const bool low_vram_budget = opt.dense && !opt.dense->peer_ranks && opt.expert_vram_bytes > 0 &&
+                                 opt.expert_vram_bytes < (std::size_t(4) << 30);
     if (!opt.exact_columns && layer_major_on() && (!auto_chunk_on() || g_auto_dispatch) && !g_layer_major &&
+        !(low_vram_budget && !opt.prompt_loan) &&
         (tokens.size() > (std::size_t)prefill_compute_chunk() ||
          (allow_borrow && tokens.size() > ((smart::enabled() || ep_pair())?255u:(std::size_t)kGemmT)) ||
          (expert_major_on() && tokens.size() == (std::size_t)prefill_compute_chunk()))) {
@@ -5471,8 +5479,9 @@ static bool forward_prefill_impl(const std::string& gguf_path, const Geometry& g
     if (res && !collecting_experts() && (smart::enabled() || wk.team) &&
         (wk.borrow_phase==1 || wk.release_short_prompt) &&
         !grouped_phase_transition(*res,g,opt,false,1,stream,err)) return false;
+    const std::size_t smart_short_cap = (low_vram_budget && !opt.prompt_loan) ? 512u : 255u;
     if (res && !g_layer_major && smart::enabled() && wk.slices.smart_cache && !wk.team &&
-        tokens.size()>kGemmT && tokens.size()<256 && opt.hy41_direct && opt.cache &&
+        tokens.size()>kGemmT && tokens.size()<=smart_short_cap && opt.hy41_direct && opt.cache &&
         opt.logits_last_only && !opt.hidden_all_rows && !opt.exact_columns && !opt.speculative &&
         !opt.decode_equivalent && !opt.host_reference && !opt.picture && !opt.poison_scratch &&
         !opt.teacher_state && !opt.on_attn && !opt.on_block && !opt.on_routing && !auto_chunk_on()) {

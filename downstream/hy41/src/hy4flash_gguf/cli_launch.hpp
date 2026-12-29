@@ -54,6 +54,8 @@ struct CliLaunch {
             else if (key == "--vision-shard") {
                 const auto file = value();
                 if (c.defaults.vision) c.vision_path = file;
+            } else if (key == "--engram-shard") {
+                args.insert(args.end(), {"--engram-shard", value()});
             } else if (key == "--expert-profile") c.expert_profile_path = value();
             else if (key == "--draft-model") c.drafter_path = value();
             else if (key == "--hy41-direct" || key == "--serve") continue;

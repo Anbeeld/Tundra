@@ -666,7 +666,31 @@ int run_impl(int argc, char** argv, SessionPort* port) {
         std::fprintf(stderr, "hy4_flash: no --model / --native; this path is only reached with one\n");
         return 2;
     }
-    for (const auto& [key, value] : engram_files(path)) settings.set(key, value);
+    if (has_flag(argc, argv, "--engram-shard")) {
+        const char* engram_shard = flag_value(argc, argv, "--engram-shard");
+        if (!engram_shard || !*engram_shard || engram_shard[0] == '-') {
+            std::fprintf(stderr, "hy4_flash: --engram-shard needs a path\n");
+            return 2;
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(engram_shard, ec)) {
+            std::fprintf(stderr, "hy4_flash: --engram-shard is not a regular file: %s\n", engram_shard);
+            return 2;
+        }
+        settings.set("STRATA_HY41_ENGRAM_SHARD", engram_shard);
+        settings.set("TUNDRA_HY41_ENGRAM_SHARD", engram_shard);
+    }
+    for (const auto& [key, value] : engram_files(path)) {
+        if (key == "STRATA_HY41_ENGRAM_SHARD" && has_flag(argc, argv, "--engram-shard")) continue;
+        if (key == "STRATA_HY41_ENGRAM_SHARD") {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(value, ec)) {
+                std::fprintf(stderr, "hy4_flash: HY41_ENGRAM_SHARD is not a regular file: %s\n", value.c_str());
+                return 2;
+            }
+        }
+        settings.set(key, value);
+    }
 
     // --hy4-device N / STRATA_HY4_FLASH_DEVICE: run on that CUDA device (the guard makes it current for the whole call and puts the old one back).
     // Not given: no cudaSetDevice at all, the engine runs on the process default exactly as before. --hy4-peer-device N /

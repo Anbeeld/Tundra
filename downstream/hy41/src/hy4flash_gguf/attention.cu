@@ -513,6 +513,124 @@ bool verify_heads_multi() {
     static const bool on=[] {const char* v=std::getenv("STRATA_HY4_FLASH_VERIFY_HEADS_MULTI");return !v||std::atoi(v)!=0;}();
     return on;
 }
+bool head_proj_supported(int type) {
+    return own::mmvq_grouped_supported(type, 1) || type == 30;
+}
+
+inline bool bf16_aligned16(const void* p) {
+    return (reinterpret_cast<std::uintptr_t>(p) & 15u) == 0;
+}
+
+template <int NC, bool VEC, bool XV>
+__global__ __launch_bounds__(128) void bf16_gemv_heads_k(
+        const float* x, const void* w, std::size_t w_head_bytes, float* y,
+        long long n_in, long long n_out, long long x_head_stride, long long y_head_stride) {
+    const int lane = threadIdx.x & 31;
+    const long long row = (long long) blockIdx.x * 4 + (threadIdx.x >> 5);
+    if (row >= n_out) return;
+    const int h = (int) blockIdx.y;
+    const unsigned short* wr = reinterpret_cast<const unsigned short*>(
+        static_cast<const char*>(w) + (std::size_t) h * w_head_bytes) + row * n_in;
+    const float* xh = x + (long long) h * x_head_stride;
+    float* yh = y + (long long) h * y_head_stride;
+    float acc[NC];
+#pragma unroll
+    for (int j = 0; j < NC; ++j) acc[j] = 0.0f;
+    for (long long c = lane; c * 8 < n_in; c += 32) {
+        if (VEC) {
+            const uint4 wt = __ldg(reinterpret_cast<const uint4*>(wr) + c);
+            const float w0 = __uint_as_float((wt.x & 0xffffu) << 16);
+            const float w1 = __uint_as_float(wt.x & 0xffff0000u);
+            const float w2 = __uint_as_float((wt.y & 0xffffu) << 16);
+            const float w3 = __uint_as_float(wt.y & 0xffff0000u);
+            const float w4 = __uint_as_float((wt.z & 0xffffu) << 16);
+            const float w5 = __uint_as_float(wt.z & 0xffff0000u);
+            const float w6 = __uint_as_float((wt.w & 0xffffu) << 16);
+            const float w7 = __uint_as_float(wt.w & 0xffff0000u);
+#pragma unroll
+            for (int j = 0; j < NC; ++j) {
+                const float* xp = xh + (long long) j * n_in + c * 8;
+                if (XV) {
+                    const float4 a = __ldg(reinterpret_cast<const float4*>(xp));
+                    acc[j] = __fmaf_rn(a.x, w0, acc[j]);
+                    acc[j] = __fmaf_rn(a.y, w1, acc[j]);
+                    acc[j] = __fmaf_rn(a.z, w2, acc[j]);
+                    acc[j] = __fmaf_rn(a.w, w3, acc[j]);
+                    const float4 b = __ldg(reinterpret_cast<const float4*>(xp) + 1);
+                    acc[j] = __fmaf_rn(b.x, w4, acc[j]);
+                    acc[j] = __fmaf_rn(b.y, w5, acc[j]);
+                    acc[j] = __fmaf_rn(b.z, w6, acc[j]);
+                    acc[j] = __fmaf_rn(b.w, w7, acc[j]);
+                } else {
+                    acc[j] = __fmaf_rn(__ldg(xp + 0), w0, acc[j]);
+                    acc[j] = __fmaf_rn(__ldg(xp + 1), w1, acc[j]);
+                    acc[j] = __fmaf_rn(__ldg(xp + 2), w2, acc[j]);
+                    acc[j] = __fmaf_rn(__ldg(xp + 3), w3, acc[j]);
+                    acc[j] = __fmaf_rn(__ldg(xp + 4), w4, acc[j]);
+                    acc[j] = __fmaf_rn(__ldg(xp + 5), w5, acc[j]);
+                    acc[j] = __fmaf_rn(__ldg(xp + 6), w6, acc[j]);
+                    acc[j] = __fmaf_rn(__ldg(xp + 7), w7, acc[j]);
+                }
+            }
+        } else {
+#pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                const long long idx = c * 8 + t;
+                if (idx < n_in) {
+                    const float wf = __uint_as_float(((unsigned) __ldg(wr + idx)) << 16);
+#pragma unroll
+                    for (int j = 0; j < NC; ++j)
+                        acc[j] = __fmaf_rn(__ldg(xh + (long long) j * n_in + idx), wf, acc[j]);
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < NC; ++j) {
+        float v = acc[j];
+        v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, 16));
+        v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, 8));
+        v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, 4));
+        v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, 2));
+        v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, 1));
+        if (lane == 0) yh[(long long) j * n_out + row] = v;
+    }
+}
+
+template <int NC>
+void bf16_gemv_heads_launch(const float* x, const void* w, std::size_t w_head_bytes, float* y,
+                            long long n_in, long long n_out, int n_head,
+                            long long x_head_stride, long long y_head_stride, cudaStream_t s) {
+    const dim3 grid((unsigned) ((n_out + 3) / 4), (unsigned) n_head);
+    if (n_in % 8 == 0 && bf16_aligned16(w) && (w_head_bytes & 15u) == 0) {
+        if (bf16_aligned16(x))
+            bf16_gemv_heads_k<NC, true, true><<<grid, 128, 0, s>>>(
+                x, w, w_head_bytes, y, n_in, n_out, x_head_stride, y_head_stride);
+        else
+            bf16_gemv_heads_k<NC, true, false><<<grid, 128, 0, s>>>(
+                x, w, w_head_bytes, y, n_in, n_out, x_head_stride, y_head_stride);
+    } else {
+        bf16_gemv_heads_k<NC, false, false><<<grid, 128, 0, s>>>(
+            x, w, w_head_bytes, y, n_in, n_out, x_head_stride, y_head_stride);
+    }
+}
+
+void bf16_gemv_heads(const float* x, const void* w, std::size_t w_head_bytes, float* y,
+                     int n_in, int n_out, int n_head, int n_tok, void* stream) {
+    const auto s = static_cast<cudaStream_t>(stream);
+    const long long x_hs = (long long) n_tok * n_in;
+    const long long y_hs = (long long) n_tok * n_out;
+    for (int c0 = 0; c0 < n_tok;) {
+        const int left = n_tok - c0;
+        const float* xc = x + (long long) c0 * n_in;
+        float* yc = y + (long long) c0 * n_out;
+        if (left >= 8) { bf16_gemv_heads_launch<8>(xc, w, w_head_bytes, yc, n_in, n_out, n_head, x_hs, y_hs, s); c0 += 8; }
+        else if (left >= 4) { bf16_gemv_heads_launch<4>(xc, w, w_head_bytes, yc, n_in, n_out, n_head, x_hs, y_hs, s); c0 += 4; }
+        else if (left >= 2) { bf16_gemv_heads_launch<2>(xc, w, w_head_bytes, yc, n_in, n_out, n_head, x_hs, y_hs, s); c0 += 2; }
+        else { bf16_gemv_heads_launch<1>(xc, w, w_head_bytes, yc, n_in, n_out, n_head, x_hs, y_hs, s); c0 += 1; }
+    }
+}
+
 // Group queries that share a projection matrix while retaining their individual masks.
 void per_query_heads_product(int type, const void* w, std::size_t head_stride, const void* q8,
                               std::size_t q8_col, float* out, int n_in, int n_out, int n_head,
@@ -585,7 +703,7 @@ void mla_absorb(const float* q, const void* wk_b, int wk_b_type, int qk_head, in
                                            n_head, n_tok, static_cast<cudaStream_t>(stream))) return;
         defer_q8 = !per_query && flash86::defer_matvec_q8(n_tok);
 #endif
-        if (!defer_q8) quantize_cols(gathered, work_q8, nope, n_head * n_tok, stream);
+        if (!defer_q8 && wk_b_type != 30) quantize_cols(gathered, work_q8, nope, n_head * n_tok, stream);
     }
 
     const std::size_t head_stride = wk_b_type == 30 ? (std::size_t) nope * kv_lora * 2 :
@@ -595,10 +713,13 @@ void mla_absorb(const float* q, const void* wk_b, int wk_b_type, int qk_head, in
     // are contiguous, so a supported multi-column product reuses that head's
     // weights while preserving the [kv_lora, n_tok, n_head] output layout.
     if (per_query != nullptr) {
-        if (per_query->head_of == nullptr || !own::mmvq_grouped_supported(wk_b_type, 1))
+        if (per_query->head_of == nullptr || !head_proj_supported(wk_b_type))
             throw std::invalid_argument("mla_absorb: per-query mode needs head_of and a grouped wk_b type");
-        per_query_heads_product(wk_b_type, wk_b, head_stride, q8, q8_col, out, nope, kv_lora,
-                                 n_head, n_tok, per_query->head_of, stream);
+        if (wk_b_type == 30)
+            bf16_gemv_heads(gathered, wk_b, head_stride, out, nope, kv_lora, n_head, n_tok, stream);
+        else
+            per_query_heads_product(wk_b_type, wk_b, head_stride, q8, q8_col, out, nope, kv_lora,
+                                     n_head, n_tok, per_query->head_of, stream);
         const auto e = cudaGetLastError();
         if (e != cudaSuccess) throw std::runtime_error(std::string("mla_absorb: ") + cudaGetErrorString(e));
         return;
@@ -609,7 +730,7 @@ void mla_absorb(const float* q, const void* wk_b, int wk_b_type, int qk_head, in
         !staged && gq != 0 && gq <= grouped_mmq_scratch_bytes(12, nope, n_head, n_tok) &&
         grouped_product_mmq(wk_b, wk_b_type, head_stride, gathered, nope, kv_lora, n_head, n_tok, out, gsc,
                             gq, stream);
-    if (defer_q8 && !grouped_batched) quantize_cols(gathered, work_q8, nope, n_head * n_tok, stream);
+    if (defer_q8 && !grouped_batched && wk_b_type != 30) quantize_cols(gathered, work_q8, nope, n_head * n_tok, stream);
     if (n_tok > 8) {
         static int said = 0;
         if (said++ == 0)
@@ -624,10 +745,7 @@ void mla_absorb(const float* q, const void* wk_b, int wk_b_type, int qk_head, in
         verify_heads_product(wk_b_type,wk_b,head_stride,q8,q8_col,out,nope,kv_lora,n_head,n_tok,ids,
                              stream,"k_b");
     } else if (wk_b_type == 30) {
-        for (int h = 0; h < n_head; ++h)
-            own::bf16_gemv_cols(gathered + (std::size_t) h * nope * n_tok,
-                reinterpret_cast<const uint16_t*>(static_cast<const char*>(wk_b) + h * head_stride),
-                out + (std::size_t) h * kv_lora * n_tok, nope, kv_lora, n_tok, stream);
+        bf16_gemv_heads(gathered, wk_b, head_stride, out, nope, kv_lora, n_head, n_tok, stream);
     } else if (own::mmvq_grouped_supported(wk_b_type, n_tok)) {
         own::mmvq_grouped(wk_b_type, wk_b, head_stride, q8, n_tok * q8_col, out, nope, kv_lora,
                                      n_head, stream);
@@ -1575,8 +1693,8 @@ std::size_t mla_attention_scratch_bytes(int kv_lora, int v_head, int n_head, int
 
 bool mla_per_query_supported(int kv_lora, int n_rot, int n_head, bool kv_fp16, int wk_b_type, int wv_b_type) {
     return attn_fused_on() && mla_mma_usable(kv_lora, n_rot, n_head, kv_fp16) &&
-           own::mmvq_grouped_supported(wk_b_type, 1) &&
-           own::mmvq_grouped_supported(wv_b_type, 1);
+           head_proj_supported(wk_b_type) &&
+           head_proj_supported(wv_b_type);
 }
 
 namespace {
@@ -1613,11 +1731,16 @@ void mla_project_values(const float* rows, float* workspace, const void* wv_b, i
     launch_pdl(gather_heads_k, grid_for((long long) kv_lora * columns), kBlock, 0,
                s, rows, workspace, kv_lora, 0, kv_lora, n_head, n_tok);
     float* heads = static_cast<float*>(scratch);
-    void* q8 = heads + size_t(v_head) * columns;
-    quantize_cols(workspace, q8, kv_lora, columns, stream);
-    per_query_heads_product(wv_b_type, wv_b, own::mmvq_weight_bytes(wv_b_type, kv_lora, v_head),
-                            q8, own::act_size(kv_lora, 1), heads, kv_lora, v_head, n_head, n_tok,
-                            head_of, stream);
+    if (wv_b_type == 30) {
+        bf16_gemv_heads(workspace, wv_b, (std::size_t) kv_lora * v_head * 2, heads, kv_lora, v_head,
+                        n_head, n_tok, stream);
+    } else {
+        void* q8 = heads + size_t(v_head) * columns;
+        quantize_cols(workspace, q8, kv_lora, columns, stream);
+        per_query_heads_product(wv_b_type, wv_b, own::mmvq_weight_bytes(wv_b_type, kv_lora, v_head),
+                                q8, own::act_size(kv_lora, 1), heads, kv_lora, v_head, n_head, n_tok,
+                                head_of, stream);
+    }
     launch_pdl(scatter_heads_k, grid_for((long long) v_head * columns), kBlock, 0,
                s, heads, out, v_head, n_head, n_tok);
 }
@@ -1666,7 +1789,7 @@ void mla_attention_t(const float* q_absorbed, const float* q_pe, const KvT* kv_c
     // Per-query: every query takes the chunk count and the precision of a ONE-token call, which is what
     // makes each of them that call's answer. Only the tensor-core kernel has the per-query form.
     if (pq != nullptr && (!mma || pq->n_kv == nullptr || pq->head_of == nullptr ||
-                          !own::mmvq_grouped_supported(wv_b_type, 1)))
+                          !head_proj_supported(wv_b_type)))
         throw std::invalid_argument("mla_attention: the per-query mode needs the tensor-core kernel, both "
                                     "device arrays and a grouped wv_b type (mla_per_query_supported)");
     if (pq && pq->tree_mask && !mma) throw std::invalid_argument("tree attention requires tensor cores");
@@ -1923,7 +2046,7 @@ void mla_attention_t(const float* q_absorbed, const float* q_pe, const KvT* kv_c
     }
     defer_q8 = !teacher_fp32 && !pq && flash86::defer_matvec_q8(n_tok);
 #endif
-    if (!defer_q8) quantize_cols(latent, q8, kv_lora, n_head * n_tok, stream);
+    if (!defer_q8 && wv_b_type != 30) quantize_cols(latent, q8, kv_lora, n_head * n_tok, stream);
     const std::size_t head_stride = wv_b_type == 30 ? (std::size_t) kv_lora * v_head * 2 :
         own::mmvq_weight_bytes(wv_b_type, kv_lora, v_head);
     const std::size_t q8_col = own::act_size(kv_lora, 1);
@@ -1933,7 +2056,7 @@ void mla_attention_t(const float* q_absorbed, const float* q_pe, const KvT* kv_c
         !teacher_fp32 && pq == nullptr && vq != 0 && vq <= grouped_mmq_scratch_bytes(12, kv_lora, n_head, n_tok) &&
         grouped_product_mmq(wv_b, wv_b_type, head_stride, latent, kv_lora, v_head, n_head, n_tok, head_out,
                             vsc, vq, stream);
-    if (defer_q8 && !wv_batched) quantize_cols(latent, q8, kv_lora, n_head * n_tok, stream);
+    if (defer_q8 && !wv_batched && wv_b_type != 30) quantize_cols(latent, q8, kv_lora, n_head * n_tok, stream);
     if (n_tok > 8) {
         static int said = 0;
         if (said++ == 0)
@@ -1946,17 +2069,17 @@ void mla_attention_t(const float* q_absorbed, const float* q_pe, const KvT* kv_c
     } else if (wv_batched) {
         // nothing more
     } else if (pq != nullptr) {
-        per_query_heads_product(wv_b_type, wv_b, head_stride, q8, q8_col, head_out, kv_lora, v_head,
-                                 n_head, n_tok, pq->head_of, stream);
+        if (wv_b_type == 30)
+            bf16_gemv_heads(latent, wv_b, head_stride, head_out, kv_lora, v_head, n_head, n_tok, stream);
+        else
+            per_query_heads_product(wv_b_type, wv_b, head_stride, q8, q8_col, head_out, kv_lora, v_head,
+                                     n_head, n_tok, pq->head_of, stream);
     } else if (verify_heads(wv_b_type,n_tok)) {
         auto* ids=static_cast<int32_t*>(vsc);
         verify_heads_product(wv_b_type,wv_b,head_stride,q8,q8_col,head_out,kv_lora,v_head,n_head,n_tok,ids,
                              stream,"v_b");
     } else if (wv_b_type == 30) {
-        for (int h = 0; h < n_head; ++h)
-            own::bf16_gemv_cols(latent + (std::size_t) h * kv_lora * n_tok,
-                reinterpret_cast<const uint16_t*>(static_cast<const char*>(wv_b) + h * head_stride),
-                head_out + (std::size_t) h * v_head * n_tok, kv_lora, v_head, n_tok, stream);
+        bf16_gemv_heads(latent, wv_b, head_stride, head_out, kv_lora, v_head, n_head, n_tok, stream);
     } else if (own::mmvq_grouped_supported(wv_b_type, n_tok)) {
         own::mmvq_grouped(wv_b_type, wv_b, head_stride, q8, n_tok * q8_col, head_out, kv_lora,
                                      v_head, n_head, stream);
@@ -2784,8 +2907,8 @@ std::size_t latent_moe_scratch_bytes(int n_embd, int expert_dim, int expert_ff, 
 #endif
         b += work;
     }
-    // Append window scratch only when this execution path is enabled.
-    if (!collect && resident_stripe_groups() > 0 && n_tok > 1) {
+    // Append window scratch only when this execution path is enabled (verify windows only: n_tok <= kWindowTokens).
+    if (!collect && resident_stripe_groups() > 0 && n_tok > 1 && n_tok <= kWindowTokens) {
         const std::size_t wn = (std::size_t) k * (std::size_t) n_tok;
         b += wn * (std::size_t) expert_dim * f;                            // the activation, one per entry
         b += own::act_size(expert_dim, (int) wn);        // and its Q8_1 image
@@ -2924,7 +3047,7 @@ void latent_moe(const float* cur, const LatentMoeWeights& w, int n_embd, int exp
     void* mmq_scratch = !external_parts && mmq_scratch_bytes != 0 ? take(mmq_scratch_bytes) : nullptr;
     // Append resident-window buffers in the order used by the scratch size calculation.
     const int w_entries = k * n_tok;
-    const bool size_resident_window = !external_parts && resident_stripe_groups() > 0 && n_tok > 1;
+    const bool size_resident_window = !external_parts && resident_stripe_groups() > 0 && n_tok > 1 && n_tok <= kWindowTokens;
     const bool want_resident_window = size_resident_window && w.verify_exact;
     float* w_x = nullptr; void* w_xq = nullptr;
     float* w_gate = nullptr; float* w_up = nullptr; void* w_hq = nullptr;
