@@ -7,6 +7,8 @@
 #include "nc_kernels.cuh"
 #include "nc_safetensors.hpp"
 
+#include <tundra/core/additive_cvec.hpp>
+
 #include <cublas_v2.h>
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
@@ -103,9 +105,16 @@ struct NcEngineOpts {
     bool load_mtp = false;              // load mtp_layers.0 + mtp_linear for speculative drafting
     int mtp_depth = 3;                  // split 1..3, TP4 1..5 draft steps
     std::string dump_taps_dir;          // optional directory to dump FP32 layer taps for parity checks
-    std::string cvec_file;              // NCV1 projection after each wide residual write
+    std::string cvec_file;              // NCV1 projection or tundra.controlvector.add GGUF
     float cvec_scale = 1.0f;
+    bool cvec_scale_explicit = false;
     int cvec_first = 0, cvec_last = 1000000; // inclusive block indices
+    int cvec_start = tundra::core::kDefaultCvecStart;
+    bool cvec_start_explicit = false;
+    tundra::core::CvecGateMode cvec_gate = tundra::core::CvecGateMode::Think;
+    bool cvec_gate_explicit = false;
+    int cvec_deadline = 0;
+    bool cvec_deadline_explicit = false;
     bool quiet = false;
 
     double effective_reserve_gib() const {
@@ -199,7 +208,8 @@ public:
     bool forward_embeddings_bf16(const uint16_t*,int,bool,std::vector<float>*,int*,std::string&);
     bool forward_and_sample(const int*,int,float,float,float,int,uint64_t,int*,std::string&);
     template<class Params, class RNG>
-    bool step_mtp_sample(int,int,const Params&,RNG&,std::vector<int>&,std::string& err,int = -1) {
+    bool step_mtp_sample(int,int,const Params&,RNG&,std::vector<int>&,std::string& err,int = -1,
+                         tundra::core::ReasoningGate* = nullptr) {
         err = "SM86 supports speculative decoding only for greedy generation";
         return false;
     }
@@ -217,8 +227,16 @@ public:
     // Given the last accepted token id and the trunk's final normalized hidden state (saved internally),
     // drafts up to `depth` tokens, verifies them in one trunk batch, rolls back state for rejected tokens,
     // and appends all accepted tokens (plus bonus token) to `out_tokens`.
-    bool step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err, int max_drafts = -1);
+    bool step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err, int max_drafts = -1,
+                         tundra::core::ReasoningGate* cvec_gate = nullptr);
     bool set_mtp_floor(float floor);
+
+    // Strictly-additive post-FFN control vector runtime controls (CUDA-graph safe).
+    bool additive_cvec_loaded() const;
+    const tundra::core::AdditiveCvecData* additive_cvec_data() const;
+    void set_additive_cvec_row_scales(const float* scales, int count);
+    void set_additive_cvec_uniform_scale(float alpha);
+    void set_cvec_cache_key(uint64_t key);
 
     // Teacher-forced quality check. Run the actual draft+verify graph,
     // expose its first target distribution, and commit exactly one row.
@@ -235,7 +253,8 @@ public:
 private:
     bool project_image(const float*,int,int,std::vector<uint16_t>&,int&,std::string&) const;
     bool step_split(int token,int depth,std::vector<int>& out,std::string& err,
-                    std::vector<float>* first_logits);
+                    std::vector<float>* first_logits,
+                    tundra::core::ReasoningGate* cvec_gate = nullptr);
     struct Tp;
     std::unique_ptr<Tp> tp_;
     struct Cvec;

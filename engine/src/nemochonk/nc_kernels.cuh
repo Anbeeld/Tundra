@@ -52,6 +52,9 @@ void nc_wide_write(float* streams, const __nv_bfloat16* update,
                    float max_forget, int T, int H, int R, cudaStream_t stream,
                    bool prebaked = false);
 
+void nc_cvec_add(float* streams, const float* dir, const float* row_scales,
+                 int scale_cap, int T, int H, int R, cudaStream_t stream);
+
 // ---- Norms, Activations, Elementwise & Fused Projection Splitters ----
 void nc_rmsnorm_bf16(const __nv_bfloat16* in, const __nv_bfloat16* w,
                      __nv_bfloat16* out, int T, int H, float eps, cudaStream_t stream);

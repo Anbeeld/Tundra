@@ -882,5 +882,76 @@ class CliTests(unittest.TestCase):
         self.assertEqual(r.stdout.strip().splitlines()[-1], "False")
 
 
+    def test_additive_cvec_gate_start_deadline_flags_and_env(self):
+        cfg, rest = parse(["--cvec", "add.gguf", "--cvec-scale", "2.5", "--cvec-start", "1024",
+                           "--cvec-gate", "think", "--cvec-deadline", "24", "--plan"])
+        self.assertEqual(rest, ["--plan"])
+        self.assertEqual(len(cfg.cvec), 1)
+        vec = cfg.cvec[0]
+        self.assertEqual((vec.scale, vec.start, vec.gate, vec.deadline), (2.5, 1024, "think", 24))
+        env = cfg.to_env()
+        self.assertEqual((env["TUNDRA_CVEC_START"], env["TUNDRA_CVEC_GATE"], env["TUNDRA_CVEC_DEADLINE"]),
+                         ("1024", "think", "24"))
+        round_trip = parse([], env)[0].cvec[0]
+        self.assertEqual((round_trip.scale, round_trip.start, round_trip.gate, round_trip.deadline),
+                         (2.5, 1024, "think", 24))
+        self.assertEqual(parse(["--cvec", "add.gguf", "--cvec-gate", "always"])[0].cvec[0].gate, "always")
+        self.assertEqual(parse(["--cvec", "add.gguf", "--cvec-gate", "to=self"])[0].cvec[0].gate, "think")
+        self.assertEqual(parse(["--cvec", "add.gguf", "--cvec-gate", "content_thinking"])[0].cvec[0].gate, "think")
+        for bad, part in ((["--cvec-start", "16"], "--cvec-start: it follows the --cvec it belongs to"),
+                          (["--cvec-gate", "think"], "--cvec-gate: it follows the --cvec it belongs to"),
+                          (["--cvec-deadline", "12"], "--cvec-deadline: it follows the --cvec it belongs to"),
+                          (["--cvec", "add.gguf", "--cvec-start", "-1"], "--cvec-start: a non-negative integer"),
+                          (["--cvec", "add.gguf", "--cvec-gate", "never"], "--cvec-gate: one of think or always"),
+                          (["--cvec", "add.gguf", "--cvec-deadline", "abc"], "--cvec-deadline: a non-negative integer")):
+            with self.assertRaises(mf.ModularFlagError) as ctx:
+                parse(bad)
+            self.assertIn(part, str(ctx.exception), bad)
+
+    def test_glimmer_sm86_validates_additive_cvec_flags(self):
+        from strata_cli import cli
+        words = ["--model-dir", str(self.root), "--cvec", "add.gguf", "--cvec-scale", "2.5",
+                 "--cvec-start", "1024", "--cvec-gate", "THINK", "--cvec-deadline", "24"]
+        cli._validate_glimmer_sm86_args(words)
+        self.assertEqual(words[words.index("--cvec-gate") + 1], "think")
+        for bad in (["--model-dir", str(self.root), "--cvec-start", "16"],
+                    ["--model-dir", str(self.root), "--cvec", "add.gguf", "--cvec-start", "-4"],
+                    ["--model-dir", str(self.root), "--cvec", "add.gguf", "--cvec-gate", "bogus"],
+                    ["--model-dir", str(self.root), "--cvec", "add.gguf", "--cvec-deadline", "xyz"]):
+            with self.assertRaises(cli.ProfileError) as ctx:
+                cli._validate_glimmer_sm86_args(list(bad))
+            self.assertEqual(ctx.exception.exit_code, 2, bad)
+
+    def test_cvec_scale_explicit_roundtrip_and_zero_and_unity(self):
+        omitted = parse(["--cvec", "a.gguf"])[0]
+        self.assertFalse(omitted.cvec[0].scale_explicit)
+        self.assertEqual(omitted.to_argv(), ["--cvec", at("a.gguf")])
+        env_omitted = omitted.to_env(legacy=False)
+        self.assertNotIn("TUNDRA_CVEC_SCALE_FLAG", env_omitted)
+        self.assertFalse(parse([], env_omitted)[0].cvec[0].scale_explicit)
+
+        unity = parse(["--cvec", "a.gguf", "--cvec-scale", "1.0"])[0]
+        self.assertTrue(unity.cvec[0].scale_explicit)
+        self.assertEqual(unity.cvec[0].scale, 1.0)
+        self.assertEqual(unity.to_argv(), ["--cvec", f"{at('a.gguf')}:1.0"])
+        env_unity = unity.to_env(legacy=False)
+        self.assertEqual(env_unity.get("TUNDRA_CVEC_SCALE_FLAG"), "1")
+        rt_unity = parse([], env_unity)[0]
+        self.assertTrue(rt_unity.cvec[0].scale_explicit)
+        self.assertEqual(rt_unity.cvec[0].scale, 1.0)
+
+        zero = parse(["--cvec", "a.gguf", "--cvec-scale", "0"])[0]
+        self.assertTrue(zero.cvec[0].scale_explicit)
+        self.assertEqual(zero.cvec[0].scale, 0.0)
+        self.assertEqual(zero.to_argv(), ["--cvec", f"{at('a.gguf')}:0.0"])
+        rt_zero = parse([], zero.to_env(legacy=False))[0]
+        self.assertTrue(rt_zero.cvec[0].scale_explicit)
+        self.assertEqual(rt_zero.cvec[0].scale, 0.0)
+
+        suf = parse(["--cvec", "a.gguf:1.0"])[0]
+        self.assertTrue(suf.cvec[0].scale_explicit)
+        self.assertTrue(parse([], suf.to_env(legacy=False))[0].cvec[0].scale_explicit)
+
+
 if __name__ == "__main__":
     unittest.main()

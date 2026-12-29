@@ -20,6 +20,16 @@ struct SampleOptions {
     float penalty_freq = 0.0f;
     float penalty_present = 0.0f;
     int penalty_last_n = 0;
+    bool has_cvec_enabled = false;
+    bool cvec_enabled = true;
+    bool has_cvec_scale = false;
+    float cvec_scale = 0.0f;
+    bool has_cvec_start = false;
+    int cvec_start = 1024;
+    bool has_cvec_gate = false;
+    std::string cvec_gate;
+    bool has_cvec_deadline = false;
+    int cvec_deadline = 0;
     bool penalties_active() const {
         return penalty_last_n != 0 &&
                (penalty_repeat != 1.0f || penalty_freq != 0.0f || penalty_present != 0.0f);
@@ -90,6 +100,17 @@ struct GlimmerEngineOptions {
     int image_cache_disk_mib = 2048;
     int image_cache_disk_days = 30;
     std::string kv_spill_dir;               // Optional NVMe directory for Tier-2 KV spill / persistent snapshots
+    std::string cvec_path;                  // Optional tundra.controlvector.add GGUF path
+    float cvec_scale = 2.5f;
+    bool cvec_scale_explicit = false;
+    int cvec_layer_first = -1;              // -1 = all layers present in GGUF
+    int cvec_layer_last = -1;
+    int cvec_start = 1024;
+    bool cvec_start_explicit = false;
+    std::string cvec_gate = "think";        // "think" | "always"
+    bool cvec_gate_explicit = false;
+    int cvec_deadline = 0;                  // 0 = disabled; >0 = 6-token hardened deadline exit
+    bool cvec_deadline_explicit = false;
 };
 
 struct BatchSlotStep {
@@ -166,6 +187,11 @@ public:
 
     // Invalidate cached prompt prefix.
     void invalidate_cache();
+
+    // Prepare additive cvec prefill scale for explicit prefill_tokens/ingest_embeddings calls,
+    // and check whether cached solo prefix matches the request's additive cvec cache key.
+    void set_cvec_prefill_scale(const SampleOptions& opts, int max_tokens);
+    bool cached_cvec_key_matches(const SampleOptions& opts, int max_tokens) const;
 
 #if !defined(STRATA_GLIMMER_SYCL)
     // Match longest cached prefix against expanded text/multimodal token IDs.

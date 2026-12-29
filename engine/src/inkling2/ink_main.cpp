@@ -1136,6 +1136,64 @@ int main(int argc, char** argv) {
             cfg.model_path = next();
         } else if (a == "--control-bank") {
             cfg.bopts.control_bank = next();
+        } else if (a == "--cvec") {
+            cfg.bopts.cvec_path = next();
+        } else if (a == "--cvec-scale") {
+            const std::string sv = next();
+            float fv = 0.0f;
+            if (!tundra::core::parse_cvec_finite_float(sv, fv)) {
+                fprintf(stderr, "--cvec-scale: expected finite float, got '%s'\n", sv.c_str());
+                return 2;
+            }
+            cfg.bopts.cvec_scale = fv;
+            cfg.bopts.cvec_scale_explicit = true;
+        } else if (a == "--cvec-layers") {
+            const std::string lv = next();
+            const size_t colon = lv.find(':');
+            int32_t first = 0, last = 0;
+            if (colon == std::string::npos) {
+                if (!tundra::core::parse_cvec_nonneg_int(lv, first)) {
+                    fprintf(stderr, "--cvec-layers: expected A:B or L, got '%s'\n", lv.c_str());
+                    return 2;
+                }
+                last = first;
+            } else {
+                if (!tundra::core::parse_cvec_nonneg_int(lv.substr(0, colon), first) ||
+                    !tundra::core::parse_cvec_nonneg_int(lv.substr(colon + 1), last) ||
+                    last < first) {
+                    fprintf(stderr, "--cvec-layers: expected A:B with A<=B, got '%s'\n", lv.c_str());
+                    return 2;
+                }
+            }
+            cfg.bopts.cvec_layer_first = first;
+            cfg.bopts.cvec_layer_last = last;
+        } else if (a == "--cvec-start") {
+            const std::string sv = next();
+            int32_t iv = 0;
+            if (!tundra::core::parse_cvec_nonneg_int(sv, iv)) {
+                fprintf(stderr, "--cvec-start: expected integer >= 0, got '%s'\n", sv.c_str());
+                return 2;
+            }
+            cfg.bopts.cvec_start = iv;
+            cfg.bopts.cvec_start_explicit = true;
+        } else if (a == "--cvec-gate") {
+            const std::string gv = next();
+            tundra::core::CvecGateMode gm = tundra::core::CvecGateMode::Think;
+            if (!tundra::core::parse_cvec_gate(gv, gm)) {
+                fprintf(stderr, "--cvec-gate: expected think or always, got '%s'\n", gv.c_str());
+                return 2;
+            }
+            cfg.bopts.cvec_gate = tundra::core::cvec_gate_name(gm);
+            cfg.bopts.cvec_gate_explicit = true;
+        } else if (a == "--cvec-deadline") {
+            const std::string dv = next();
+            int32_t iv = 0;
+            if (!tundra::core::parse_cvec_nonneg_int(dv, iv)) {
+                fprintf(stderr, "--cvec-deadline: expected integer >= 0, got '%s'\n", dv.c_str());
+                return 2;
+            }
+            cfg.bopts.cvec_deadline = iv;
+            cfg.bopts.cvec_deadline_explicit = true;
         } else if (a == "--vision") {
             cfg.vision_path = next();
             cfg.bopts.vision_path = cfg.vision_path;
@@ -1394,11 +1452,43 @@ int main(int argc, char** argv) {
         if (InklingAdapter::native_bank(modular)) {
             cfg.bopts.control_bank = modular.control_vectors.front().path;
         } else {
-            auto controls = modular;
-            controls.device_ids = {cfg.bopts.gpu_index};
-            steering = std::make_unique<tundra::adapters::detail::SessionHooks>(
-                tundra::core::RuntimeContext{}, controls, InklingAdapter{}.capabilities(), false);
-            cfg.bopts.layer_hooks = steering->layers();
+            std::string peek_arch, peek_err;
+            const auto kind = tundra::core::peek_cvec_gguf_kind(modular.control_vectors.front().path, peek_arch, peek_err);
+            if (kind == tundra::core::CvecGgufKind::Additive) {
+                if (modular.control_vectors.size() != 1) {
+                    throw std::invalid_argument("tundra.controlvector.add accepts a single GGUF file");
+                }
+                const auto& cv = modular.control_vectors.front();
+                cfg.bopts.cvec_path = cv.path;
+                if (cv.scale_explicit) {
+                    cfg.bopts.cvec_scale = cv.scale;
+                    cfg.bopts.cvec_scale_explicit = true;
+                }
+                if (modular.cvec_start_explicit) {
+                    cfg.bopts.cvec_start = modular.cvec_start;
+                    cfg.bopts.cvec_start_explicit = true;
+                }
+                if (modular.cvec_gate_explicit) {
+                    cfg.bopts.cvec_gate = modular.cvec_gate;
+                    cfg.bopts.cvec_gate_explicit = true;
+                }
+                if (modular.cvec_deadline_explicit) {
+                    cfg.bopts.cvec_deadline = modular.cvec_deadline;
+                    cfg.bopts.cvec_deadline_explicit = true;
+                }
+                if (cv.layer_begin > 0 || cv.layer_end >= 0) {
+                    cfg.bopts.cvec_layer_first = cv.layer_begin;
+                    cfg.bopts.cvec_layer_last = cv.layer_end;
+                }
+            } else if (kind == tundra::core::CvecGgufKind::Invalid) {
+                throw std::invalid_argument(peek_err);
+            } else {
+                auto controls = modular;
+                controls.device_ids = {cfg.bopts.gpu_index};
+                steering = std::make_unique<tundra::adapters::detail::SessionHooks>(
+                    tundra::core::RuntimeContext{}, controls, InklingAdapter{}.capabilities(), false);
+                cfg.bopts.layer_hooks = steering->layers();
+            }
         }
     }
     if (!modular.expert_profile_path.empty() && (mode_info || mode_export || mode_selfcheck || mode_bench ||
@@ -1449,12 +1539,12 @@ int main(int argc, char** argv) {
                 cfg.bopts.layer_split.c_str());
 #endif
 
-    if (!cfg.bopts.control_bank.empty()) {
+    if (!cfg.bopts.control_bank.empty() || !cfg.bopts.cvec_path.empty()) {
 #ifndef INKLING_ENABLE_CUDA
-        fprintf(stderr, "control banks require CUDA\n"); return 2;
+        fprintf(stderr, "control vectors require CUDA\n"); return 2;
 #else
         if (cfg.force_cpu || cfg.bopts.gpus!=1 || !cfg.bopts.layer_split.empty()) {
-            fprintf(stderr, "control banks require one CUDA device\n"); return 2;
+            fprintf(stderr, "control vectors require one CUDA device\n"); return 2;
         }
 #endif
     }
@@ -1540,11 +1630,52 @@ int main(int argc, char** argv) {
         mf.vram_load_order.assign(prior.ranked().begin(), prior.ranked().end());
     }
 #endif
+    if (!cfg.bopts.cvec_path.empty()) {
+        std::string verr;
+        tundra::core::AdditiveCvecData probe;
+        if (!tundra::core::load_additive_cvec_gguf(
+                cfg.bopts.cvec_path, mf.m.c.hidden, mf.m.c.n_visits,
+                cfg.bopts.cvec_layer_first, cfg.bopts.cvec_layer_last, probe, verr)) {
+            if (mode_serve) proto("ERR cvec: %s", verr.c_str());
+            else fprintf(stderr, "cvec: %s\n", verr.c_str());
+            return 2;
+        }
+        const int n_phys = mf.m.c.n_phys > 0 ? mf.m.c.n_phys : 24;
+        if (!tundra::core::validate_cvec_family_compat(
+                probe, tundra::core::ReasoningDialect::InklingChannel, n_phys, mf.m.c.vocab_unpadded, verr)) {
+            if (mode_serve) proto("ERR cvec: %s", verr.c_str());
+            else fprintf(stderr, "cvec: %s\n", verr.c_str());
+            return 2;
+        }
+        float probe_alpha = 0.0f;
+        if (!probe.compute_effective_alpha(cfg.bopts.cvec_scale, cfg.bopts.cvec_scale_explicit, probe_alpha, verr)) {
+            if (mode_serve) proto("ERR cvec: %s", verr.c_str());
+            else fprintf(stderr, "cvec: %s\n", verr.c_str());
+            return 2;
+        }
+    }
     auto backend = make_default_backend(cfg.force_cpu, &cfg.bopts);
     if (!backend->init(mf, cfg.bopts, err)) {
         if (mode_serve) proto("ERR init: %s", err.c_str());
         else fprintf(stderr, "init: %s\n", err.c_str());
         return 1;
+    }
+    if (backend->additive_cvec_loaded()) {
+        const auto* cv = backend->additive_cvec_data();
+        tundra::core::ReasoningGate lg;
+        const float sc = cv->resolve_scale(cfg.bopts.cvec_scale, cfg.bopts.cvec_scale_explicit);
+        float alpha = 1.0f;
+        std::string aerr;
+        (void)cv->compute_effective_alpha(sc, cfg.bopts.cvec_scale_explicit, alpha, aerr);
+        const int32_t st = cv->resolve_t_start(cfg.bopts.cvec_start, cfg.bopts.cvec_start_explicit);
+        tundra::core::CvecGateMode gm = tundra::core::CvecGateMode::Think;
+        if (cfg.bopts.cvec_gate_explicit) (void)tundra::core::parse_cvec_gate(cfg.bopts.cvec_gate, gm);
+        else if (!cv->gate_hint.empty()) (void)tundra::core::parse_cvec_gate(cv->gate_hint, gm);
+        const int32_t dl = cv->resolve_deadline(cfg.bopts.cvec_deadline, cfg.bopts.cvec_deadline_explicit);
+        lg.configure(tundra::core::ReasoningDialect::InklingChannel, gm, sc, alpha, st, dl, true,
+                     cv->default_t_ramp);
+        lg.apply_metadata_delimiters(*cv);
+        lg.log_loaded("inkling2", *cv);
     }
 
     if (const char* fk = std::getenv("STRATA_INK_FAST_KERNELS");
@@ -1579,6 +1710,26 @@ int main(int argc, char** argv) {
     }
     const int V = mf.m.c.vocab_unpadded;
     std::vector<float> logits(V);
+    tundra::core::ReasoningGate cli_cvec_gate;
+    if (backend->additive_cvec_loaded()) {
+        const auto* cv = backend->additive_cvec_data();
+        const float sc = cv->resolve_scale(cfg.bopts.cvec_scale, cfg.bopts.cvec_scale_explicit);
+        float alpha = 1.0f;
+        std::string aerr;
+        (void)cv->compute_effective_alpha(sc, cfg.bopts.cvec_scale_explicit, alpha, aerr);
+        const int32_t st = cv->resolve_t_start(cfg.bopts.cvec_start, cfg.bopts.cvec_start_explicit);
+        tundra::core::CvecGateMode gm = tundra::core::CvecGateMode::Think;
+        if (cfg.bopts.cvec_gate_explicit) (void)tundra::core::parse_cvec_gate(cfg.bopts.cvec_gate, gm);
+        else if (!cv->gate_hint.empty()) (void)tundra::core::parse_cvec_gate(cv->gate_hint, gm);
+        const int32_t dl = cv->resolve_deadline(cfg.bopts.cvec_deadline, cfg.bopts.cvec_deadline_explicit);
+        cli_cvec_gate.configure(tundra::core::ReasoningDialect::InklingChannel, gm, sc, alpha, st, dl, true,
+                                cv->default_t_ramp);
+        cli_cvec_gate.apply_metadata_delimiters(*cv);
+        cli_cvec_gate.reset(bench_gen);
+        const auto ptr = cli_cvec_gate.ingest_prompt(ids.data(), ids.size());
+        cli_cvec_gate.log_transition("inkling2", ptr, -1);
+        backend->set_additive_cvec_uniform_scale(cli_cvec_gate.current_scale(true));
+    }
     StepBatch batch;
     batch.capture_taps = cfg.bopts.enable_dspark;
     for (size_t i = 0; i < ids.size(); ++i) batch.push(0, static_cast<int>(i), ids[i], i + 1 == ids.size());
@@ -1603,10 +1754,24 @@ int main(int argc, char** argv) {
     logits_hash(-1);
     for (int g = 0; g < bench_gen; ++g) {
         int32_t tok = sample_logits(logits.data(), V, so, hist, rng);
+        if (backend->additive_cvec_loaded()) {
+            int32_t forced_tok = 0;
+            bool just_trig = false;
+            if (cli_cvec_gate.poll_deadline_token(forced_tok, just_trig)) {
+                if (just_trig) cli_cvec_gate.log_deadline("inkling2");
+                tok = forced_tok;
+            }
+            const auto tr = cli_cvec_gate.on_generated_token(tok);
+            cli_cvec_gate.log_transition("inkling2", tr, tok);
+        }
         printf("%d%s", tok, (g + 1 == bench_gen) ? "\n" : ",");
         fflush(stdout);
         hist.push_back(tok);
         if (tok == mf.m.c.eos_token_id || tok == mf.m.c.eot_token_id) break;
+        if (backend->additive_cvec_loaded()) {
+            backend->set_additive_cvec_uniform_scale(cli_cvec_gate.current_scale(false));
+            cli_cvec_gate.note_decode_step(false);
+        }
         batch.clear();
         batch.push(0, pos++, tok, true);
         if (!backend->forward_batch(batch, logits.data(), nullptr, err)) {
@@ -1615,5 +1780,6 @@ int main(int argc, char** argv) {
         }
         logits_hash(g);
     }
+    if (backend->additive_cvec_loaded()) cli_cvec_gate.log_summary("inkling2");
     return 0;
 }

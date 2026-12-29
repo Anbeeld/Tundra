@@ -26,6 +26,7 @@ struct ControlVecSpec {
     float scale = 1.0f;
     int layer_begin = 0;
     int layer_end = -1;
+    bool scale_explicit = false;
 };
 
 struct CapabilityDefaults {
@@ -57,6 +58,12 @@ struct ExecutionConfig {
     std::string looped_adapter_path;
     CapabilityDefaults defaults{};
     int max_context = 0;                // tokens of context; 0 = the model's or the adapter's default
+    int cvec_start = 1024;              // reasoning token index to activate additive cvec (default 1024)
+    std::string cvec_gate = "think";    // think | always (default think)
+    int cvec_deadline = 0;              // optional hardened deadline exit remaining-token threshold (0 = off)
+    bool cvec_start_explicit = false;
+    bool cvec_gate_explicit = false;
+    bool cvec_deadline_explicit = false;
 };
 
 struct ModelCapabilities {

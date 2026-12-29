@@ -268,10 +268,18 @@ struct BlockWeights {
     // Device-local NCV1 row: rank scales followed by rank basis vectors.
     const float* d_cvec = nullptr;
     int cvec_rank = 0;
+    // Strictly-additive post-FFN direction [H] + shared per-GPU dynamic row scales.
+    const float* d_cvec_add = nullptr;
+    const float* d_cvec_row_scales = nullptr;
+    int cvec_row_scale_cap = 0;
     void project_streams(float* x, int n, int H, int R, cudaStream_t stream) const {
         if (cvec_rank)
             nc_cvec_project(x, d_cvec + cvec_rank, d_cvec, cvec_rank, n, H, R, stream);
         if (hooks.residual) hooks.residual(hooks.user, spec.block_idx, x, n*R, stream);
+    }
+    void add_streams(float* x, int n, int H, int R, cudaStream_t stream) const {
+        if (d_cvec_add && d_cvec_row_scales)
+            nc_cvec_add(x, d_cvec_add, d_cvec_row_scales, cvec_row_scale_cap, n, H, R, stream);
     }
 
     __nv_bfloat16* attn_norm = nullptr;
@@ -377,6 +385,8 @@ struct GpuCtx {
     int         promo_ring_cur = 0;
 
     float* d_streams = nullptr;
+    float* d_cvec_row_scales = nullptr;
+    int cvec_row_scale_cap = 0;
     __nv_bfloat16* d_emb_in = nullptr;
     __nv_bfloat16* d_normed = nullptr;
     __nv_bfloat16* d_shortcut = nullptr;
@@ -605,11 +615,17 @@ struct NcEngine::Impl {
     struct PrefixCheckpoint {
         int pos = 0;
         int mtp_pos = 0;
+        uint64_t cvec_key = 0;
         std::vector<int> tokens;
         std::vector<GdpLayerSnap> gdp;
         std::vector<uint16_t> saved_last_h;
     };
     PrefixCheckpoint prefix;
+    uint64_t active_cvec_key = 0;
+    tundra::core::AdditiveCvecData additive_cvec;
+    std::vector<float> cvec_host_scales;
+    bool cvec_scale_is_uniform = true;
+    float cvec_last_uniform = 0.0f;
     SafetensorsDir st;
     GgufDir gguf;
     bool is_gguf = false;
@@ -2301,8 +2317,11 @@ struct NcEngine::Impl {
 // Resolve the inclusive range once; absent/disabled blocks allocate nothing.
 struct NcEngine::Cvec {
     std::vector<std::vector<float>> rows;
+    tundra::core::AdditiveCvecData additive;
 
     bool read(const NcEngineOpts& opts, const NcConfig& cfg, std::string& err) {
+        rows.clear();
+        additive = {};
         if (opts.cvec_file.empty()) return true;
         if (!std::isfinite(opts.cvec_scale) || opts.cvec_first < 0 || opts.cvec_last < opts.cvec_first) {
             err = "invalid cvec scale or block range"; return false;
@@ -2310,8 +2329,48 @@ struct NcEngine::Cvec {
         std::ifstream f(opts.cvec_file, std::ios::binary);
         if (!f) { err = "cannot open cvec file: " + opts.cvec_file; return false; }
         char magic[4];
-        int32_t nb, dim, mr;
         f.read(magic, 4);
+        if (!f) { err = "truncated cvec file"; return false; }
+        if (std::memcmp(magic, "GGUF", 4) == 0) {
+            f.close();
+            std::string arch;
+            auto kind = tundra::core::peek_cvec_gguf_kind(opts.cvec_file, arch, err);
+            if (kind != tundra::core::CvecGgufKind::Additive) {
+                if (err.empty()) {
+                    err = "unsupported GGUF cvec architecture '" + arch + "' for native additive loader";
+                }
+                err = "cvec: " + err;
+                return false;
+            }
+            if (!tundra::core::load_additive_cvec_gguf(
+                    opts.cvec_file, cfg.dim, cfg.num_blocks(),
+                    opts.cvec_first, opts.cvec_last, additive, err)) {
+                err = "cvec: " + err;
+                return false;
+            }
+            if (!tundra::core::validate_cvec_family_compat(
+                    additive, tundra::core::ReasoningDialect::MistralThink,
+                    cfg.num_blocks(), cfg.vocab_size, err)) {
+                err = "cvec: " + err;
+                return false;
+            }
+            {
+                float check_alpha = 0.0f;
+                const float target = additive.resolve_scale(opts.cvec_scale, opts.cvec_scale_explicit);
+                if (!additive.compute_effective_alpha(target, opts.cvec_scale_explicit, check_alpha, err)) {
+                    err = "cvec: " + err;
+                    return false;
+                }
+            }
+            if (!opts.quiet) {
+                std::fprintf(stderr,
+                             "[nc] additive cvec: %d active blocks (%d..%d), n_embd=%d, baked=%.3f\n",
+                             additive.active_layers, additive.min_layer, additive.max_layer,
+                             additive.n_embd, static_cast<double>(additive.baked_scale));
+            }
+            return true;
+        }
+        int32_t nb, dim, mr;
         f.read(reinterpret_cast<char*>(&nb), 4);
         f.read(reinterpret_cast<char*>(&dim), 4);
         f.read(reinterpret_cast<char*>(&mr), 4);
@@ -2354,6 +2413,11 @@ void NcEngine::unload() {
         impl_->image_break.clear();
         impl_->image_rows=nullptr;
         impl_->prefix={};
+        impl_->active_cvec_key=0;
+        impl_->additive_cvec={};
+        impl_->cvec_host_scales.clear();
+        impl_->cvec_scale_is_uniform=true;
+        impl_->cvec_last_uniform=0.0f;
         impl_->capture_prompt=false;
         impl_->prompt.clear();
         impl_->mmproj.unload();
@@ -2512,6 +2576,10 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
     Cvec local_cvec;
     if (!shared_cvec && !local_cvec.read(opts, cfg_, err)) return false;
     const auto& cvec = shared_cvec ? *shared_cvec : local_cvec;
+    impl_->additive_cvec = cvec.additive;
+    impl_->cvec_scale_is_uniform = true;
+    impl_->cvec_last_uniform = 0.0f;
+    impl_->cvec_host_scales.clear();
     impl_->rank=rank;
     impl_->replicated=rank>=0 && opts.tp_replicate_shared;
     impl_->partial=nullptr;
@@ -2835,6 +2903,21 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
             NC_CUDA_CHECK(cudaMemcpy(data, row.data(), row.size() * sizeof(float), cudaMemcpyHostToDevice));
             bw.d_cvec = data;
             bw.cvec_rank = int(row.size() / (H + 1));
+        }
+        if (cvec.additive.loaded() && cvec.additive.layer_active(b)) {
+            if (!g.d_cvec_row_scales) {
+                const int cap = (std::max)(opts.max_chunk, 256);
+                g.d_cvec_row_scales = g.dev_alloc<float>((size_t)cap + 1u, err);
+                if (!g.d_cvec_row_scales) return false;
+                NC_CUDA_CHECK(cudaMemset(g.d_cvec_row_scales, 0, ((size_t)cap + 1u) * sizeof(float)));
+                g.cvec_row_scale_cap = cap;
+            }
+            auto* data = g.dev_alloc<float>((size_t)H, err);
+            if (!data) return false;
+            NC_CUDA_CHECK(cudaMemcpy(data, cvec.additive.layer_ptr(b), (size_t)H * sizeof(float), cudaMemcpyHostToDevice));
+            bw.d_cvec_add = data;
+            bw.d_cvec_row_scales = g.d_cvec_row_scales;
+            bw.cvec_row_scale_cap = g.cvec_row_scale_cap;
         }
         if (impl_->is_gguf) {
             std::string bp = "blk." + std::to_string(b);
@@ -3649,6 +3732,7 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
                                   cfg_.wide_max_forget, chunk, H, R, g.stream);
                     bw.project_streams(g.d_streams, chunk, H, R, g.stream);
                 }
+                bw.add_streams(g.d_streams, chunk, H, R, g.stream);
 
                 if (do_dump && done == 0 && (b < cfg_.num_blocks())) {
                     char fn[256];
@@ -3773,6 +3857,7 @@ bool NcEngine::save_prefix_checkpoint() {
     Impl::PrefixCheckpoint cp;
     cp.pos = cur_pos_;
     cp.mtp_pos = impl_->mtp.loaded ? impl_->mtp.pos : 0;
+    cp.cvec_key = impl_->active_cvec_key;
     cp.tokens = std::move(impl_->prompt);
     if (tp_) {
         // Each rank owns one quarter of GDP and its own final hidden row.
@@ -3831,6 +3916,7 @@ bool NcEngine::save_prefix_checkpoint() {
 int NcEngine::reuse_prefix(const int* ids,int n,std::string& err) {
     const auto* best=&impl_->prefix;
     if (!ids || !best->pos || best->pos>=n ||
+        best->cvec_key != impl_->active_cvec_key ||
         !std::equal(best->tokens.begin(),best->tokens.end(),ids)) {
         reset_state();
         impl_->capture_prompt=true;
@@ -3990,17 +4076,111 @@ bool NcEngine::set_mtp_floor(float floor) {
     return true;
 }
 
-bool NcEngine::step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err, int max_drafts) {
+bool NcEngine::additive_cvec_loaded() const {
+    return impl_ && impl_->additive_cvec.loaded();
+}
+
+const tundra::core::AdditiveCvecData* NcEngine::additive_cvec_data() const {
+    return (impl_ && impl_->additive_cvec.loaded()) ? &impl_->additive_cvec : nullptr;
+}
+
+void NcEngine::set_cvec_cache_key(uint64_t key) {
+    if (!impl_) return;
+    impl_->active_cvec_key = key;
+    if (tp_) {
+        for (auto& e : tp_->ranks) e.set_cvec_cache_key(key);
+    }
+}
+
+void NcEngine::set_additive_cvec_uniform_scale(float alpha) {
+    if (!impl_ || !impl_->additive_cvec.loaded()) return;
+    if (tp_) {
+        for (auto& e : tp_->ranks) e.set_additive_cvec_uniform_scale(alpha);
+        impl_->cvec_scale_is_uniform = true;
+        impl_->cvec_last_uniform = alpha;
+        return;
+    }
+    if (impl_->cvec_scale_is_uniform && impl_->cvec_last_uniform == alpha) return;
+    for (auto& g : impl_->gpus) {
+        if (!g.d_cvec_row_scales || g.cvec_row_scale_cap <= 0) continue;
+        const size_t total = (size_t)g.cvec_row_scale_cap + 1u;
+        if (impl_->cvec_host_scales.size() < total) {
+            impl_->cvec_host_scales.resize(total, alpha);
+        }
+        std::fill(impl_->cvec_host_scales.begin(),
+                  impl_->cvec_host_scales.begin() + g.cvec_row_scale_cap, alpha);
+        impl_->cvec_host_scales[(size_t)g.cvec_row_scale_cap] = 1.0f;
+        cudaSetDevice(g.dev_id);
+        cudaMemcpyAsync(g.d_cvec_row_scales, impl_->cvec_host_scales.data(),
+                        total * sizeof(float),
+                        cudaMemcpyHostToDevice, g.stream);
+    }
+    impl_->cvec_scale_is_uniform = true;
+    impl_->cvec_last_uniform = alpha;
+}
+
+void NcEngine::set_additive_cvec_row_scales(const float* scales, int count) {
+    if (!impl_ || !impl_->additive_cvec.loaded() || !scales || count <= 0) return;
+    if (count == 1) {
+        set_additive_cvec_uniform_scale(scales[0]);
+        return;
+    }
+    if (tp_) {
+        for (auto& e : tp_->ranks) e.set_additive_cvec_row_scales(scales, count);
+        impl_->cvec_scale_is_uniform = false;
+        return;
+    }
+    for (auto& g : impl_->gpus) {
+        if (!g.d_cvec_row_scales || g.cvec_row_scale_cap <= 0) continue;
+        const size_t total = (size_t)g.cvec_row_scale_cap + 1u;
+        const int n = (std::min)(count, g.cvec_row_scale_cap);
+        if (impl_->cvec_host_scales.size() < total) {
+            impl_->cvec_host_scales.resize(total, 0.0f);
+        }
+        std::memcpy(impl_->cvec_host_scales.data(), scales, (size_t)n * sizeof(float));
+        if (n < g.cvec_row_scale_cap) {
+            std::fill(impl_->cvec_host_scales.begin() + n,
+                      impl_->cvec_host_scales.begin() + g.cvec_row_scale_cap, 0.0f);
+        }
+        impl_->cvec_host_scales[(size_t)g.cvec_row_scale_cap] = 0.0f;
+        cudaSetDevice(g.dev_id);
+        cudaMemcpyAsync(g.d_cvec_row_scales, impl_->cvec_host_scales.data(),
+                        total * sizeof(float),
+                        cudaMemcpyHostToDevice, g.stream);
+    }
+    impl_->cvec_scale_is_uniform = false;
+}
+
+bool NcEngine::step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err, int max_drafts,
+                               tundra::core::ReasoningGate* cvec_gate) {
     if (max_drafts >= 0) depth = std::min(depth,max_drafts);
     out_tokens.clear();
-    if(tp_ && placement_.mtp_loaded && depth>0 && cur_pos_<opts_.max_ctx-1)
+    if (tp_ && placement_.mtp_loaded && depth > 0 && cur_pos_ < opts_.max_ctx - 1) {
+        // In TP4 mode, draft tokens stay on device inside the captured graph; if a
+        // conditional think gate is active, verify 1 token per step so transitions are exact.
+        if (cvec_gate && cvec_gate->enabled() && cvec_gate->active_alpha() != 0.0f &&
+            cvec_gate->gate_mode() == tundra::core::CvecGateMode::Think) {
+            set_additive_cvec_uniform_scale(cvec_gate->current_scale(false));
+            int nxt = 0;
+            if (!forward_tokens(&last_token, 1, false, nullptr, &nxt, err)) return false;
+            out_tokens.push_back(nxt);
+            return true;
+        }
+        if (cvec_gate && cvec_gate->enabled()) {
+            set_additive_cvec_uniform_scale(cvec_gate->current_scale(false));
+        }
         return tp_->forward(*this,&last_token,1,std::min({depth,5,opts_.max_chunk-1,opts_.max_ctx-cur_pos_-1}),&out_tokens,nullptr,nullptr,err);
-    return step_split(last_token,depth,out_tokens,err,nullptr);
+    }
+    return step_split(last_token,depth,out_tokens,err,nullptr,cvec_gate);
 }
 
 bool NcEngine::step_split(int last_token,int depth,std::vector<int>& out_tokens,
-                          std::string& err,std::vector<float>* first_logits) {
+                          std::string& err,std::vector<float>* first_logits,
+                          tundra::core::ReasoningGate* cvec_gate) {
     if (!impl_->mtp.loaded || depth <= 0 || (impl_->split_fast && cur_pos_>=opts_.max_ctx-1)) {
+        if (cvec_gate && cvec_gate->enabled()) {
+            set_additive_cvec_uniform_scale(cvec_gate->current_scale(false));
+        }
         int nxt = 0;
         if (!forward_tokens(&last_token, 1, false, nullptr, &nxt, err)) return false;
         out_tokens.push_back(nxt);
@@ -4063,6 +4243,12 @@ bool NcEngine::step_split(int last_token,int depth,std::vector<int>& out_tokens,
     auto misses=stats_.cpu_expert_misses, groups=stats_.cpu_groups;
     double hot=stats_.hot_ms;
     ++stats_.widths[Vlen-1];
+
+    if (cvec_gate && cvec_gate->enabled() && impl_->additive_cvec.loaded()) {
+        std::vector<float> vscales((size_t)Vlen, 0.0f);
+        cvec_gate->fill_verify_scales(verify_in.data(), Vlen, vscales.data(), false);
+        set_additive_cvec_row_scales(vscales.data(), Vlen);
+    }
 
     // Pass out_greedy_id=nullptr to skip redundant lm_head read inside forward_tokens!
     bool ok = forward_tokens(verify_in.data(), Vlen, false, nullptr, nullptr, err);

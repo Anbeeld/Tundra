@@ -206,6 +206,13 @@ struct MoeLayerWeights {
 struct BlockWeights {
     int gpu_slot = 0;
     BlockSpec spec;
+    const float* d_cvec_add = nullptr;
+    const float* d_cvec_row_scales = nullptr;
+    int cvec_row_scale_cap = 0;
+    void add_streams(float* x, int n, int H, int R, cudaStream_t stream) const {
+        if (d_cvec_add && d_cvec_row_scales)
+            nc_cvec_add(x, d_cvec_add, d_cvec_row_scales, cvec_row_scale_cap, n, H, R, stream);
+    }
 
     __nv_bfloat16* attn_norm = nullptr;
     WideConnWeights attn_conn;
@@ -325,6 +332,8 @@ struct GpuCtx {
     cudaEvent_t     ev_cold_compute[COLD_STAGE_BUFS] = {};
 
     float* d_streams = nullptr;
+    float* d_cvec_row_scales = nullptr;
+    int cvec_row_scale_cap = 0;
     __nv_bfloat16* d_emb_in = nullptr;
     __nv_bfloat16* d_normed = nullptr;
     __nv_bfloat16* d_shortcut = nullptr;
@@ -729,6 +738,11 @@ struct NcEngine::Impl {
         std::vector<GdpLayerSnap> gdp;
         std::vector<uint16_t> saved_last_h;
     };
+    uint64_t active_cvec_key = 0;
+    tundra::core::AdditiveCvecData additive_cvec;
+    std::vector<float> cvec_host_scales;
+    bool cvec_scale_is_uniform = true;
+    float cvec_last_uniform = 0.0f;
     // ---- Elastic VRAM helpers (per-GPU VMM KV <-> MoE expert borrowing) ----
     static int64_t kv_chunks_for_bytes(int tokens, size_t row_bytes, uint64_t gran) {
         if (tokens <= 0 || gran == 0) return 0;
@@ -3563,6 +3577,46 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
     impl_->gdp_states.resize((size_t)cfg_.num_gdp_layers);
     impl_->dsa_caches.resize((size_t)cfg_.num_dsa_layers);
     size_t total_ram_bytes = 0;
+    impl_->additive_cvec = {};
+    impl_->cvec_host_scales.clear();
+    impl_->cvec_scale_is_uniform = true;
+    impl_->cvec_last_uniform = 0.0f;
+    impl_->active_cvec_key = 0;
+    if (!opts.cvec_file.empty()) {
+        std::string peek_arch, peek_err;
+        auto kind = tundra::core::peek_cvec_gguf_kind(opts.cvec_file, peek_arch, peek_err);
+        if (kind != tundra::core::CvecGgufKind::Additive) {
+            err = "cvec: " + (peek_err.empty() ? ("unsupported cvec GGUF architecture '" + peek_arch + "'") : peek_err);
+            return false;
+        }
+        if (!tundra::core::load_additive_cvec_gguf(
+                opts.cvec_file, cfg_.dim, cfg_.num_blocks(),
+                opts.cvec_first, opts.cvec_last, impl_->additive_cvec, err)) {
+            err = "cvec: " + err;
+            return false;
+        }
+        if (!tundra::core::validate_cvec_family_compat(
+                impl_->additive_cvec, tundra::core::ReasoningDialect::MistralThink,
+                cfg_.num_blocks(), cfg_.vocab_size, err)) {
+            err = "cvec: " + err;
+            return false;
+        }
+        {
+            float check_alpha = 0.0f;
+            const float target = impl_->additive_cvec.resolve_scale(opts.cvec_scale, opts.cvec_scale_explicit);
+            if (!impl_->additive_cvec.compute_effective_alpha(target, opts.cvec_scale_explicit, check_alpha, err)) {
+                err = "cvec: " + err;
+                return false;
+            }
+        }
+        if (!opts.quiet) {
+            std::fprintf(stderr,
+                         "[nc] additive cvec: %d active blocks (%d..%d), n_embd=%d, baked=%.3f\n",
+                         impl_->additive_cvec.active_layers, impl_->additive_cvec.min_layer,
+                         impl_->additive_cvec.max_layer, impl_->additive_cvec.n_embd,
+                         static_cast<double>(impl_->additive_cvec.baked_scale));
+        }
+    }
 
     for (int b = 0; b < n_blocks; ++b) {
         const auto& spec = cfg_.blocks[(size_t)b];
@@ -3575,6 +3629,21 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         auto& bw = impl_->blocks[(size_t)b];
         bw.gpu_slot = gi;
         bw.spec = spec;
+        if (impl_->additive_cvec.loaded() && impl_->additive_cvec.layer_active(b)) {
+            if (!g.d_cvec_row_scales) {
+                const int cap = (std::max)(opts_.max_chunk, 256);
+                g.d_cvec_row_scales = g.dev_alloc<float>((size_t)cap + 1u, err);
+                if (!g.d_cvec_row_scales) return false;
+                NC_CUDA_CHECK(cudaMemset(g.d_cvec_row_scales, 0, ((size_t)cap + 1u) * sizeof(float)));
+                g.cvec_row_scale_cap = cap;
+            }
+            auto* data = g.dev_alloc<float>((size_t)H, err);
+            if (!data) return false;
+            NC_CUDA_CHECK(cudaMemcpy(data, impl_->additive_cvec.layer_ptr(b), (size_t)H * sizeof(float), cudaMemcpyHostToDevice));
+            bw.d_cvec_add = data;
+            bw.d_cvec_row_scales = g.d_cvec_row_scales;
+            bw.cvec_row_scale_cap = g.cvec_row_scale_cap;
+        }
         if (impl_->is_gguf) {
             std::string bpref = "blk." + std::to_string(b);
             if (!impl_->gguf_upload_bf16(g, bpref + ".attn_norm.weight", H, bw.attn_norm, err)) return false;
@@ -4638,12 +4707,15 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
                         nc_wide_write(g.d_streams, g.d_ffn_out, nullptr,
                                       bw.ffn_conn.d_write_logit, bw.ffn_conn.d_ret_logit,
                                       cfg_.wide_max_forget, chunk, H, R, g.stream, pb);
+                        bw.add_streams(g.d_streams, chunk, H, R, g.stream);
                     } else if (spec.ffn == FfnKind::MOE) {
                         uint8_t* ffn_q8 = (dec_q8 && nc_qtype_is_kquant(bw.moe.shared_w1.qtype)) ? g.d_act_q8 : nullptr;
                         nc_wide_read_rmsnorm(g.d_streams, bw.ffn_conn.d_read_logit,
                                              bw.ffn_norm, g.d_ffn_in,
                                              chunk, H, R, cfg_.norm_eps, g.stream, pb, ffn_q8);
                         impl_->queue_moe_shared(g, bw.moe, cfg_, g.d_ffn_in, g.d_shared_out, chunk, ffn_q8);
+                    } else {
+                        bw.add_streams(g.d_streams, chunk, H, R, g.stream);
                     }
                 };
                 // GDP blocks do not depend on the position, so their decode / verify segment is the same work every
@@ -4665,6 +4737,7 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
                     nc_wide_write(g.d_streams, g.d_routed_out, g.d_shared_out,
                                   bw.ffn_conn.d_write_logit, bw.ffn_conn.d_ret_logit,
                                   cfg_.wide_max_forget, chunk, H, R, g.stream, pb);
+                    bw.add_streams(g.d_streams, chunk, H, R, g.stream);
                 }
 
                 if (do_dump && done == 0 && (b <= 5 || b == cfg_.num_blocks() - 1)) {
@@ -4747,20 +4820,88 @@ bool NcEngine::forward_input_impl(const int* token_ids, const uint16_t* emb_bf16
     return true;
 }
 
+bool NcEngine::additive_cvec_loaded() const {
+    return impl_ && impl_->additive_cvec.loaded();
+}
+
+const tundra::core::AdditiveCvecData* NcEngine::additive_cvec_data() const {
+    return (impl_ && impl_->additive_cvec.loaded()) ? &impl_->additive_cvec : nullptr;
+}
+
+void NcEngine::set_cvec_cache_key(uint64_t key) {
+    if (!impl_) return;
+    if (impl_->active_cvec_key != key) {
+        impl_->active_cvec_key = key;
+        impl_->checkpoints.clear();
+        impl_->prefix_kv = {};
+        reset_state();
+    }
+}
+
+void NcEngine::set_additive_cvec_uniform_scale(float alpha) {
+    if (!impl_ || !impl_->additive_cvec.loaded()) return;
+    if (impl_->cvec_scale_is_uniform && impl_->cvec_last_uniform == alpha) return;
+    for (auto& g : impl_->gpus) {
+        if (!g.d_cvec_row_scales || g.cvec_row_scale_cap <= 0) continue;
+        const size_t total = (size_t)g.cvec_row_scale_cap + 1u;
+        if (impl_->cvec_host_scales.size() < total) {
+            impl_->cvec_host_scales.resize(total, alpha);
+        }
+        std::fill(impl_->cvec_host_scales.begin(),
+                  impl_->cvec_host_scales.begin() + g.cvec_row_scale_cap, alpha);
+        impl_->cvec_host_scales[(size_t)g.cvec_row_scale_cap] = 1.0f;
+        cudaSetDevice(g.dev_id);
+        cudaMemcpyAsync(g.d_cvec_row_scales, impl_->cvec_host_scales.data(),
+                        total * sizeof(float),
+                        cudaMemcpyHostToDevice, g.stream);
+    }
+    impl_->cvec_scale_is_uniform = true;
+    impl_->cvec_last_uniform = alpha;
+}
+
+void NcEngine::set_additive_cvec_row_scales(const float* scales, int count) {
+    if (!impl_ || !impl_->additive_cvec.loaded() || !scales || count <= 0) return;
+    if (count == 1) {
+        set_additive_cvec_uniform_scale(scales[0]);
+        return;
+    }
+    for (auto& g : impl_->gpus) {
+        if (!g.d_cvec_row_scales || g.cvec_row_scale_cap <= 0) continue;
+        const size_t total = (size_t)g.cvec_row_scale_cap + 1u;
+        const int n = (std::min)(count, g.cvec_row_scale_cap);
+        if (impl_->cvec_host_scales.size() < total) {
+            impl_->cvec_host_scales.resize(total, 0.0f);
+        }
+        std::memcpy(impl_->cvec_host_scales.data(), scales, (size_t)n * sizeof(float));
+        if (n < g.cvec_row_scale_cap) {
+            std::fill(impl_->cvec_host_scales.begin() + n,
+                      impl_->cvec_host_scales.begin() + g.cvec_row_scale_cap, 0.0f);
+        }
+        impl_->cvec_host_scales[(size_t)g.cvec_row_scale_cap] = 0.0f;
+        cudaSetDevice(g.dev_id);
+        cudaMemcpyAsync(g.d_cvec_row_scales, impl_->cvec_host_scales.data(),
+                        total * sizeof(float),
+                        cudaMemcpyHostToDevice, g.stream);
+    }
+    impl_->cvec_scale_is_uniform = false;
+}
+
 bool NcEngine::step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err,
-                               int max_drafts) {
-    return step_mtp_impl(last_token, depth, nullptr, nullptr, out_tokens, err, max_drafts);
+                               int max_drafts, tundra::core::ReasoningGate* cvec_gate) {
+    return step_mtp_impl(last_token, depth, nullptr, nullptr, out_tokens, err, max_drafts, cvec_gate);
 }
 
 bool NcEngine::step_mtp_sample(int last_token, int depth, const NcSamplingParams& sp, std::mt19937_64& rng,
-                               std::vector<int>& out_tokens, std::string& err, int max_drafts) {
-    return step_mtp_impl(last_token, depth, &sp, &rng, out_tokens, err, max_drafts);
+                               std::vector<int>& out_tokens, std::string& err, int max_drafts,
+                               tundra::core::ReasoningGate* cvec_gate) {
+    return step_mtp_impl(last_token, depth, &sp, &rng, out_tokens, err, max_drafts, cvec_gate);
 }
 
 // sp == nullptr: greedy verification (accept drafts while they equal the target argmax).
 // sp != nullptr: speculative sampling against the target distribution sp (nc_spec_verify_drafts).
 bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* sp, std::mt19937_64* rng,
-                             std::vector<int>& out_tokens, std::string& err, int max_drafts) {
+                             std::vector<int>& out_tokens, std::string& err, int max_drafts,
+                             tundra::core::ReasoningGate* cvec_gate) {
     out_tokens.clear();
     const int draft_cap = (max_drafts >= 0) ? std::min(5, max_drafts) : 5;
     const int hard_cap = std::min(draft_cap, std::max(0, opts_.max_ctx - cur_pos_ - 1)); // history holds up to 1 + 5 = 6 positions
@@ -4860,6 +5001,12 @@ bool NcEngine::step_mtp_impl(int last_token, int depth, const NcSamplingParams* 
     verify_in.push_back(last_token);
     for (int d : draft_ids) verify_in.push_back(d);
     const int Vlen = (int)verify_in.size();
+
+    if (cvec_gate && cvec_gate->enabled() && impl_->additive_cvec.loaded()) {
+        std::vector<float> vscales((size_t)Vlen, 0.0f);
+        cvec_gate->fill_verify_scales(verify_in.data(), Vlen, vscales.data(), false);
+        set_additive_cvec_row_scales(vscales.data(), Vlen);
+    }
 
     // Pass out_greedy_id=nullptr to skip redundant lm_head read inside forward_tokens!
     impl_->defer_final_sync = true;   // the lm_head + argmax below go on the same stream and end in one sync

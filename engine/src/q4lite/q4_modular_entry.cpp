@@ -57,7 +57,8 @@ int main(int argc, char** argv) {
         requested("--expert-predictor", "EXPERT_PREDICTOR") || requested("--router-plugin", "ROUTER_PLUGIN") ||
         requested("--looped-adapter", "LOOPED_ADAPTER") || requested("--no-vision", "DISABLE") ||
         has("--no-tools") || has("--no-thinking") || has("--no-prompt-cache") ||
-        has("--cvec-scale") || has("--cvec-layers") || has("--context") ||
+        has("--cvec-scale") || has("--cvec-layers") || has("--cvec-start") ||
+        has("--cvec-gate") || has("--cvec-deadline") || has("--context") ||
         (!has("--max-context") && requested("--max-context", "MAX_CONTEXT"));
     if (!modular && (!has("--serve") || has("--draft") || has("--mtp") || has("--spec"))) return run(words);
     try {

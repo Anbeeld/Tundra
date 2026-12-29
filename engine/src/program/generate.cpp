@@ -230,6 +230,7 @@ using DraftReady = DraftControl::Readiness;
 #include "strata/program/pipe_probe.hpp"
 #include "strata/kernels/cvec.hpp"
 #include "strata/program/control_bank.hpp"
+#include <tundra/core/additive_cvec.hpp>
 #ifdef STRATA_WITH_LOOP
 #include "strata/kernels/loop_adapter.hpp"
 #include "../../../downstream/looped/identity.hpp"
@@ -1560,10 +1561,19 @@ struct Options {
     /// `experimental-speed-projection` profile passes `--control-vector-scaled FILE:1.0 --control-vector-layer-range
     /// 4 44 --cvec-mode project --cvec-dir per-layer`.  None by default; --serve switches a loaded one per request.
     std::vector<std::pair<std::string, float>> cvec_files;
+    std::vector<bool> cvec_file_scale_explicit;
     std::string control_bank;
     int cvec_first = -1, cvec_last = -1;   ///< llama.cpp's defaults: 1 .. the last layer
     int cvec_mode = 1;                     ///< 0 = project, 1 = add (llama.cpp's default)
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere
+    float cvec_scale = 2.5f;
+    bool cvec_scale_set = false;
+    int cvec_start = 1024;
+    bool cvec_start_set = false;
+    std::string cvec_gate = "think";       ///< --cvec-gate think|always
+    bool cvec_gate_set = false;
+    int cvec_deadline = 0;                 ///< --cvec-deadline N (0 = off)
+    bool cvec_deadline_set = false;
 #ifdef STRATA_WITH_LOOP
     /// Looped Qwen3.8-Flash-Next recurrent core adapter (strata/kernels/loop_adapter.hpp). Opt-in.
     std::string loop_adapter;              ///< --loop-adapter FILE (.safetensors, optional sibling .json)
@@ -1765,6 +1775,12 @@ void usage() {
                  "  --control-vector-scaled FILE:SCALE[,...]  a control vector GGUF on the residual stream (llama.cpp's\n"
                  "                       format; --control-vector FILE = scale 1).  --serve: requests switch it (cvec=0|1)\n"
                  "  --control-vector-layer-range A B  the layers it follows (inclusive; default 1 .. the last)\n"
+                 "  --cvec PATH          load a control vector GGUF (autodetects tundra.controlvector.add vs legacy projection)\n"
+                 "  --cvec-scale F       scalar multiplier lambda for additive cvec (default from GGUF metadata or 2.5)\n"
+                 "  --cvec-layers A:B    inclusive layer range for --cvec\n"
+                 "  --cvec-start N       activate additive cvec after N reasoning tokens inside <think> (default 1024)\n"
+                 "  --cvec-gate think|always  gate additive cvec to <think>...</think> (default) or always\n"
+                 "  --cvec-deadline N    force closing </think> when <= N tokens remain (0 = off)\n"
                  "  --cvec-mode add|project  h += s v (default) or h -= s (h.v) v with v unit\n"
                  "  --cvec-dir per-layer|single:L  each layer's own direction (default) or layer L's everywhere (project)\n"
 #ifdef STRATA_WITH_LOOP
@@ -3180,6 +3196,61 @@ private:
     bool stop_ = false;
 };
 
+bool g_q4_add_cvec_loaded = false;
+tundra::core::AdditiveCvecData g_q4_add_cvec;
+int32_t g_q4_think_open_id = tundra::core::kQwenThinkOpenId;
+int32_t g_q4_think_close_id = tundra::core::kQwenThinkCloseId;
+
+bool configure_q4_cvec_gate(const Options& o,
+                            tundra::core::ReasoningGate& gate,
+                            int max_new_tokens,
+                            bool has_en, bool req_en,
+                            bool has_sc, float req_sc,
+                            bool has_st, int req_st,
+                            bool has_gt, const std::string& req_gt,
+                            bool has_dl, int req_dl,
+                            std::string* err_out = nullptr) {
+    if (!g_q4_add_cvec_loaded) {
+        gate.configure(tundra::core::ReasoningDialect::QwenThink,
+                       tundra::core::CvecGateMode::Think,
+                       0.0f, 0.0f, 1024, 0, false);
+        return true;
+    }
+    const bool enabled = has_en ? req_en : true;
+    const bool file_sc_explicit = !o.cvec_file_scale_explicit.empty() && o.cvec_file_scale_explicit[0];
+    const float cli_sc = o.cvec_scale_set ? o.cvec_scale
+                         : (file_sc_explicit ? o.cvec_files[0].second : o.cvec_scale);
+    const bool cli_sc_explicit = o.cvec_scale_set || file_sc_explicit;
+    const float def_scale = g_q4_add_cvec.resolve_scale(cli_sc, cli_sc_explicit);
+    const float scale = has_sc ? req_sc : def_scale;
+    const bool sc_explicit = has_sc || cli_sc_explicit;
+    float alpha = 0.0f;
+    if (enabled) {
+        std::string aerr;
+        if (!g_q4_add_cvec.compute_effective_alpha(scale, sc_explicit, alpha, aerr)) {
+            if (err_out) *err_out = aerr;
+            return false;
+        }
+    }
+    const int32_t def_start = g_q4_add_cvec.resolve_t_start(o.cvec_start, o.cvec_start_set);
+    const int32_t t_start = has_st ? req_st : def_start;
+    tundra::core::CvecGateMode gm = tundra::core::CvecGateMode::Think;
+    if (o.cvec_gate_set) {
+        (void)tundra::core::parse_cvec_gate(o.cvec_gate, gm);
+    } else if (!g_q4_add_cvec.gate_hint.empty()) {
+        (void)tundra::core::parse_cvec_gate(g_q4_add_cvec.gate_hint, gm);
+    }
+    if (has_gt) (void)tundra::core::parse_cvec_gate(req_gt, gm);
+    const int32_t def_dl = g_q4_add_cvec.resolve_deadline(o.cvec_deadline, o.cvec_deadline_set);
+    const int32_t deadline = has_dl ? req_dl : def_dl;
+    gate.configure(tundra::core::ReasoningDialect::QwenThink, gm, scale, alpha, t_start, deadline, enabled,
+                   g_q4_add_cvec.default_t_ramp);
+    gate.set_delimiters(g_q4_think_open_id, g_q4_think_close_id);
+    gate.apply_metadata_delimiters(g_q4_add_cvec);
+    gate.reset(max_new_tokens);
+    return true;
+}
+
 // --control-vector-scaled: llama.cpp's `common_control_vector_load` (every file's `direction.<l>` times its scale,
 // summed; layer 0 has none) and `llama_adapter_cvec::apply` with the projection-mode patch (project: the unit
 // direction and its norm as the scale), into the tables `cvec_upload` takes.  `summary` is what INFO reports;
@@ -3187,6 +3258,67 @@ private:
 bool load_control_vectors(const Options& o, const strata::core::ModelGeometry& g, std::string& summary,
                           uint64_t& digest, std::string& err) {
     const int64_t L = g.n_layers, N = g.n_embd;
+    g_q4_add_cvec_loaded = false;
+    g_q4_add_cvec = tundra::core::AdditiveCvecData{};
+    if (!o.cvec_files.empty()) {
+        std::string peek_arch;
+        const auto kind0 = tundra::core::peek_cvec_gguf_kind(o.cvec_files[0].first, peek_arch, err);
+        if (kind0 == tundra::core::CvecGgufKind::Invalid) return false;
+        if (kind0 == tundra::core::CvecGgufKind::Additive) {
+            if (o.cvec_files.size() != 1) {
+                err = "tundra.controlvector.add accepts a single GGUF file";
+                return false;
+            }
+            if (!tundra::core::load_additive_cvec_gguf(
+                    o.cvec_files[0].first, static_cast<int32_t>(N), static_cast<int32_t>(L),
+                    o.cvec_first, o.cvec_last, g_q4_add_cvec, err)) {
+                return false;
+            }
+            if (!tundra::core::validate_cvec_family_compat(
+                    g_q4_add_cvec, tundra::core::ReasoningDialect::QwenThink,
+                    static_cast<int32_t>(L), static_cast<int32_t>(g.n_vocab), err)) {
+                return false;
+            }
+            const bool file_sc_explicit = !o.cvec_file_scale_explicit.empty() && o.cvec_file_scale_explicit[0];
+            const float cli_sc = o.cvec_scale_set ? o.cvec_scale
+                                 : (file_sc_explicit ? o.cvec_files[0].second : o.cvec_scale);
+            const bool cli_sc_explicit = o.cvec_scale_set || file_sc_explicit;
+            float alpha_check = 0.0f;
+            if (!g_q4_add_cvec.compute_effective_alpha(cli_sc, cli_sc_explicit, alpha_check, err)) {
+                return false;
+            }
+            std::vector<float> s((size_t) L, 0.0f);
+            for (int64_t l = 0; l < L; ++l) {
+                if (g_q4_add_cvec.has_layer[(size_t) l]) s[(size_t) l] = 1.0f;
+            }
+            const int first = g_q4_add_cvec.min_layer;
+            const int last = g_q4_add_cvec.max_layer;
+            if (!strata::kernels::cvec_upload(g_q4_add_cvec.direction_f32, s, /*mode=*/1, first, last, N, g.hc, err)) {
+                return false;
+            }
+            strata::kernels::cvec_set_additive_gated(true);
+            strata::kernels::cvec_set_uniform_scale(0.0f, nullptr);
+            g_q4_add_cvec_loaded = true;
+            tundra::core::ReasoningGate def_gate;
+            if (!configure_q4_cvec_gate(o, def_gate, 0, false, true, false, 0.0f, false, 0, false, "", false, 0, &err)) {
+                g_q4_add_cvec_loaded = false;
+                return false;
+            }
+            def_gate.log_loaded("qwen4", g_q4_add_cvec);
+            {
+                strata::core::SessionIdentityBuilder b(0x43564543ull);   // "CVEC"
+                b.i64("mode", 101);
+                b.i64("first", first);
+                b.i64("last", last);
+                b.i64("digest", (int64_t) g_q4_add_cvec.digest);
+                b.i64("gate_key", (int64_t) def_gate.cache_key(g_q4_add_cvec.digest));
+                digest = b.digest();
+                if (digest == 0) digest = 1;
+            }
+            summary = "add_gated:" + std::to_string(first) + "-" + std::to_string(last);
+            return true;
+        }
+    }
     std::vector<float> data((size_t) (L * N), 0.0f);
     std::vector<bool> have((size_t) L, false);
     for (const auto& [path, scale] : o.cvec_files) {
@@ -4890,7 +5022,78 @@ int main(int argc, char** argv) {
         else if (a == "--draft-conf") { o.draft_conf = std::clamp(std::atof(next("--draft-conf")), 0.0, 1.0); o.draft_conf_set = true; }
         else if (a == "--draft-cap") o.draft_cap = std::max(0, std::atoi(next("--draft-cap")));
         else if (a == "--control-bank") o.control_bank=next("--control-bank");
-        else if (a == "--control-vector") o.cvec_files.push_back({next("--control-vector"), 1.0f});
+        else if (a == "--cvec") {
+            o.cvec_files.push_back({next("--cvec"), o.cvec_scale_set ? o.cvec_scale : 1.0f});
+            o.cvec_file_scale_explicit.push_back(o.cvec_scale_set);
+        }
+        else if (a == "--cvec-scale") {
+            const std::string sv = next("--cvec-scale");
+            float fv = 0.0f;
+            if (!tundra::core::parse_cvec_finite_float(sv, fv)) {
+                std::fprintf(stderr, "--cvec-scale: expected finite float, got '%s'\n", sv.c_str());
+                return 2;
+            }
+            o.cvec_scale = fv;
+            o.cvec_scale_set = true;
+            if (o.cvec_files.size() == 1 && !o.cvec_file_scale_explicit.empty() && !o.cvec_file_scale_explicit[0]) {
+                o.cvec_files[0].second = fv;
+            }
+        }
+        else if (a == "--cvec-layers") {
+            const std::string lv = next("--cvec-layers");
+            const size_t colon = lv.find(':');
+            int32_t first = 0, last = 0;
+            if (colon == std::string::npos) {
+                if (!tundra::core::parse_cvec_nonneg_int(lv, first)) {
+                    std::fprintf(stderr, "--cvec-layers: expected A:B or L, got '%s'\n", lv.c_str());
+                    return 2;
+                }
+                last = first;
+            } else {
+                if (!tundra::core::parse_cvec_nonneg_int(lv.substr(0, colon), first) ||
+                    !tundra::core::parse_cvec_nonneg_int(lv.substr(colon + 1), last) ||
+                    last < first) {
+                    std::fprintf(stderr, "--cvec-layers: expected A:B with A<=B, got '%s'\n", lv.c_str());
+                    return 2;
+                }
+            }
+            o.cvec_first = first;
+            o.cvec_last = last;
+        }
+        else if (a == "--cvec-start") {
+            const std::string sv = next("--cvec-start");
+            int32_t iv = 0;
+            if (!tundra::core::parse_cvec_nonneg_int(sv, iv)) {
+                std::fprintf(stderr, "--cvec-start: expected integer >= 0, got '%s'\n", sv.c_str());
+                return 2;
+            }
+            o.cvec_start = iv;
+            o.cvec_start_set = true;
+        }
+        else if (a == "--cvec-gate") {
+            const std::string gv = next("--cvec-gate");
+            tundra::core::CvecGateMode gm = tundra::core::CvecGateMode::Think;
+            if (!tundra::core::parse_cvec_gate(gv, gm)) {
+                std::fprintf(stderr, "--cvec-gate: expected think or always, got '%s'\n", gv.c_str());
+                return 2;
+            }
+            o.cvec_gate = tundra::core::cvec_gate_name(gm);
+            o.cvec_gate_set = true;
+        }
+        else if (a == "--cvec-deadline") {
+            const std::string dv = next("--cvec-deadline");
+            int32_t iv = 0;
+            if (!tundra::core::parse_cvec_nonneg_int(dv, iv)) {
+                std::fprintf(stderr, "--cvec-deadline: expected integer >= 0, got '%s'\n", dv.c_str());
+                return 2;
+            }
+            o.cvec_deadline = iv;
+            o.cvec_deadline_set = true;
+        }
+        else if (a == "--control-vector") {
+            o.cvec_files.push_back({next("--control-vector"), 1.0f});
+            o.cvec_file_scale_explicit.push_back(false);
+        }
         else if (a == "--control-vector-scaled") {
             // FILE:SCALE, comma-separated; the LAST colon splits, so a Windows path (C:\...) keeps its drive
             std::stringstream list(next("--control-vector-scaled"));
@@ -4905,6 +5108,7 @@ int main(int argc, char** argv) {
                     return 2;
                 }
                 o.cvec_files.push_back({item.substr(0, colon), sc});
+                o.cvec_file_scale_explicit.push_back(true);
             }
         }
         else if (a == "--control-vector-layer-range") {
@@ -18716,6 +18920,7 @@ int main(int argc, char** argv) {
         // checkpoints taken inside it
         ConvCheckpoint::PromptPlan seg_plan;
         bool cvec_cached = true;   // the control vector's state the live session and the checkpoints were read with
+        uint64_t cvec_key_cached = 0;   // additive gated cvec config key of the live session/checkpoints
 #ifdef STRATA_WITH_LOOP
         uint64_t loop_key_cached = strata::kernels::loop_cache_key(
             strata::kernels::loop_adapter().num_passes, strata::kernels::loop_adapter().cd_omega,
@@ -22766,6 +22971,7 @@ int main(int argc, char** argv) {
             int64_t co_until_window = 0;    ///< bounded even when a follower is cancelled
             Clock::time_point co_until_time{};
             bool cvec = true;              ///< the control vector setting `ids` were read with
+            uint64_t cvec_key = 0;         ///< additive gated cvec config key `ids` were read with
             bool img = false;              ///< the conversation has pictures (never reused from the slot)
             // the checkpoint its prompt read took at the last turn boundary (the history before the new turn's
             // header): a client's next turn renders the history again WITHOUT this reply's thinking, so it matches
@@ -23727,7 +23933,8 @@ int main(int argc, char** argv) {
             auto prefix_of = [&](const std::vector<int32_t>& whole) {
                 return whole.size() >= sl.ids.size() && std::equal(sl.ids.begin(), sl.ids.end(), whole.begin());
             };
-            const bool in_main = live_ok && cvec_cached == sl.cvec && prefix_of(live) &&
+            if (g_q4_add_cvec_loaded && sl.cvec_key != 0ULL) return;
+            const bool in_main = live_ok && cvec_cached == sl.cvec && cvec_key_cached == sl.cvec_key && prefix_of(live) &&
                                  imgs_below(live_imgs, (int64_t) sl.ids.size()).empty();
             if (in_main || conversations.holds(sl.ids, {}, sl.cvec)) return;
             if (o.conversation_cache_park_gain > 0 && !sl.partial) {
@@ -27838,6 +28045,15 @@ int main(int argc, char** argv) {
             std::string req_bias_text;
             bool req_bias_present = false;
             int req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
+            bool req_cvec_set = false;
+            bool req_cvec_scale_set = false;
+            float req_cvec_scale = 0.0f;
+            bool req_cvec_start_set = false;
+            int req_cvec_start = 1024;
+            bool req_cvec_gate_set = false;
+            std::string req_cvec_gate;
+            bool req_cvec_deadline_set = false;
+            int req_cvec_deadline = 0;
 #ifdef STRATA_WITH_LOOP
             // Looped adapter per-request overrides (absent = engine start-up defaults):
             //   loop_passes=N: 1 (stock 48-layer bypass) or the loaded --loop-passes N
@@ -27905,7 +28121,32 @@ int main(int argc, char** argv) {
                     const float fv = std::strtof(tok.c_str() + eq + 1, nullptr);
                     if (key == "logit_bias") { req_bias_text = tok.substr(eq + 1); req_bias_present = true; }
                     else if (key == "pen_from") req_pen_from = std::atoll(tok.c_str() + eq + 1);
-                    else if (key == "cvec") req_cvec = std::atoi(tok.c_str() + eq + 1);
+                    else if (key == "cvec") { req_cvec = std::atoi(tok.c_str() + eq + 1); req_cvec_set = true; }
+                    else if (key == "cvec_scale") {
+                        float csv = 0.0f;
+                        if (tundra::core::parse_cvec_finite_float(tok.substr(eq + 1), csv)) {
+                            req_cvec_scale = csv;
+                            req_cvec_scale_set = true;
+                        }
+                    } else if (key == "cvec_start") {
+                        int32_t csv = 0;
+                        if (tundra::core::parse_cvec_nonneg_int(tok.substr(eq + 1), csv)) {
+                            req_cvec_start = csv;
+                            req_cvec_start_set = true;
+                        }
+                    } else if (key == "cvec_gate") {
+                        tundra::core::CvecGateMode gm = tundra::core::CvecGateMode::Think;
+                        if (tundra::core::parse_cvec_gate(tok.substr(eq + 1), gm)) {
+                            req_cvec_gate = tundra::core::cvec_gate_name(gm);
+                            req_cvec_gate_set = true;
+                        }
+                    } else if (key == "cvec_deadline") {
+                        int32_t csv = 0;
+                        if (tundra::core::parse_cvec_nonneg_int(tok.substr(eq + 1), csv)) {
+                            req_cvec_deadline = csv;
+                            req_cvec_deadline_set = true;
+                        }
+                    }
 #ifdef STRATA_WITH_LOOP
                     else if (key == "loop_passes") { req_loop_passes = std::atoi(tok.c_str() + eq + 1); req_loop_passes_set = true; }
                     else if (key == "loop_cd_omega") req_loop_cd_omega = fv;
@@ -28232,7 +28473,38 @@ int main(int argc, char** argv) {
                     if ((int32_t) ids[(size_t) i] != pre[(size_t) i]) return false;
                 return imgs_below(req_imgs, L) == pre_imgs;
             };
-            const bool want_cvec = strata::kernels::cvec().loaded() ? req_cvec != 0 : true;
+            tundra::core::ReasoningGate srv_cvec_gate;
+            {
+                std::string cerr_cv;
+                if (!configure_q4_cvec_gate(o, srv_cvec_gate, (int) max_new,
+                                            req_cvec_set, req_cvec != 0,
+                                            req_cvec_scale_set, req_cvec_scale,
+                                            req_cvec_start_set, req_cvec_start,
+                                            req_cvec_gate_set, req_cvec_gate,
+                                            req_cvec_deadline_set, req_cvec_deadline, &cerr_cv)) {
+                    std::printf("ERR %s\n", cerr_cv.c_str());
+                    std::fflush(stdout);
+                    continue;
+                }
+            }
+            const uint64_t want_cvec_key = g_q4_add_cvec_loaded ? srv_cvec_gate.cache_key(g_q4_add_cvec.digest) : 0ULL;
+            const bool srv_cvec_key_mismatch = g_q4_add_cvec_loaded && (want_cvec_key != cvec_key_cached);
+            const bool allow_conv_cache = req_cache_prompt && (!g_q4_add_cvec_loaded || want_cvec_key == 0ULL);
+            if (srv_cvec_key_mismatch) {
+                req_cache_prompt = false;
+                live_ok = false;
+                live_hold.clear();
+                checks.clear();
+            }
+            if (g_q4_add_cvec_loaded) {
+                std::vector<int32_t> p32(ids.size());
+                for (size_t pi = 0; pi < ids.size(); ++pi) p32[pi] = static_cast<int32_t>(ids[pi]);
+                const auto ptr = srv_cvec_gate.ingest_prompt(p32.data(), p32.size());
+                srv_cvec_gate.log_transition("qwen4", ptr, -1);
+            }
+            const bool want_cvec = strata::kernels::cvec().loaded()
+                                       ? (req_cvec != 0 && (!g_q4_add_cvec_loaded || want_cvec_key != 0ULL))
+                                       : true;
 #ifdef STRATA_WITH_LOOP
             const uint64_t want_loop_key =
                 strata::kernels::loop_cache_key(req_loop_passes, req_loop_cd_omega, req_loop_cd_thinking);
@@ -28478,7 +28750,7 @@ int main(int argc, char** argv) {
                     // takes the main layers' cells, so the main drafter would keep another conversation's below it)
                     const bool active_source = o.prompt_cache > 0 && sl.active && sl.req_ckpt && !sl.tainted && slot_ckpt_move_env() &&
                                                (!use_mtp || batch_mtp || admit_slot >= 0);
-                    if (sl.cvec != want_cvec || !(idle_source || active_source)) continue;
+                    if (sl.cvec != want_cvec || sl.cvec_key != want_cvec_key || !(idle_source || active_source)) continue;
                     const int64_t cur_best = std::max(resume, slot_tokens);
                     const bool better_idle = (int64_t) sl.ids.size() > cur_best ||
                                              (lease_hit && !slot_source_is_lease && !live_lease_hit &&
@@ -28557,9 +28829,9 @@ int main(int argc, char** argv) {
                 }
             }
 #ifdef STRATA_WITH_LOOP
-            auto parked = req_cache_prompt ? conversations.best(ids, req_imgs, want_cvec, want_loop_key) : strata::core::ConversationCache::Match{};
+            auto parked = allow_conv_cache ? conversations.best(ids, req_imgs, want_cvec, want_loop_key) : strata::core::ConversationCache::Match{};
 #else
-            auto parked = req_cache_prompt ? conversations.best(ids, req_imgs, want_cvec) : strata::core::ConversationCache::Match{};
+            auto parked = allow_conv_cache ? conversations.best(ids, req_imgs, want_cvec) : strata::core::ConversationCache::Match{};
 #endif
             // STRATA_SLOT_READ (opt-in: =1, with STRATA_PIPED_MTP; asked for by the server with slot_read=1, which then
             // takes DONE and BADM without a token): the next turn of the conversation an idle slot holds is read IN
@@ -28657,12 +28929,14 @@ int main(int argc, char** argv) {
                     std::vector<int32_t> held = std::move(sl.ids);
                     held.resize((size_t) rd_from);
                     const bool held_cvec = sl.cvec;
+                    const uint64_t held_cvec_key = sl.cvec_key;
                     sl = BSlot{};
                     sl.req_ckpt = (req_ckpt != 0);
                     sl.pad_bias_free = req_bias.empty();
                     sl.ids = std::move(held);
                     sl.checks = std::move(kept);
                     sl.cvec = held_cvec;
+                    sl.cvec_key = held_cvec_key;
                     sl.active = true;
                     sl.cached_tick = ++slot_cache_clock;
                     sl.req_gen = next_batch_gen++;
@@ -28748,7 +29022,7 @@ int main(int argc, char** argv) {
                 if (strata::core::serve_can_reuse_slot(o.prompt_cache > 0, csl.active, csl.cached, csl.tainted,
                                                        csl.normal_cache, csl.hold_lease, req_hold_use, co_windows,
                                                        reuse_now_ms) &&
-                    !csl.partial && csl.cvec == want_cvec &&
+                    !csl.partial && csl.cvec == want_cvec && csl.cvec_key == want_cvec_key &&
                     (int64_t) csl.ids.size() == n - 1 && starts_with(csl.ids, {})) {
                     BSlot& sl = bs[(size_t) b];
                     const strata::kernels::SamplerParams rd_sp = request_sampling();
@@ -28761,12 +29035,14 @@ int main(int argc, char** argv) {
                     std::vector<int32_t> held = std::move(sl.ids);
                     std::vector<ConvCheckpoint> kept = std::move(sl.checks);
                     const bool held_cvec = sl.cvec;
+                    const uint64_t held_cvec_key = sl.cvec_key;
                     sl = BSlot{};
                     sl.req_ckpt = (req_ckpt != 0);
                     sl.pad_bias_free = req_bias.empty();
                     sl.ids = std::move(held);
                     sl.checks = std::move(kept);
                     sl.cvec = held_cvec;
+                    sl.cvec_key = held_cvec_key;
                     sl.active = true;
                     sl.cached_tick = ++slot_cache_clock;
                     sl.req_gen = next_batch_gen++;
@@ -28928,7 +29204,7 @@ int main(int argc, char** argv) {
                 bs[(size_t) direct_slot].pad_ready = false;
             }
             spill_reclaim();   // what the writer finished meanwhile is on the SSD tier: its RAM goes back before this request parks
-            if (req_cache_prompt && !from_ssd && spill.enabled() && spill.size() > 0 && stages.empty()) {
+            if (allow_conv_cache && !from_ssd && spill.enabled() && spill.size() > 0 && stages.empty()) {
 #ifdef STRATA_WITH_LOOP
                 const auto sp = spill.best(ids, req_imgs, want_cvec, want_loop_key);
 #else
@@ -29187,8 +29463,9 @@ int main(int argc, char** argv) {
                                          ? conversations.parked_prefix_tokens(live, live_imgs, checks, cvec_cached)
 #endif
                                          : 0;
-            const bool park_worth = o.conversation_cache_park_gain <= 0 || park_held == 0 ||
-                                    (int64_t) live.size() >= (int64_t) park_held + o.conversation_cache_park_gain;
+            const bool park_worth = (!g_q4_add_cvec_loaded || cvec_key_cached == 0ULL) &&
+                                    (o.conversation_cache_park_gain <= 0 || park_held == 0 ||
+                                     (int64_t) live.size() >= (int64_t) park_held + o.conversation_cache_park_gain);
             // --conversation-cache-rewind-keep N: the request resumes this conversation and at most N of its live
             // tokens are past the resume point.  Those are the client's stripped answer; a park copies the whole K/V
             // (6-8 GB, 4.7-5.0 s measured at 460K) to keep them.  A park only reads, so skipping it cannot change a
@@ -29209,7 +29486,7 @@ int main(int argc, char** argv) {
             if (((ss.shared_kv && strata::core::prefix_cow_enabled()) || kqp_slot_live_ok) && live_ok && !live.empty() && !from_live &&
                 !incoming && !borrow && req_imgs.empty() && want_cvec == cvec_cached) {
                 for (const BSlot& bsl : bs) {
-                    if ((bsl.active || bsl.cached) && !bsl.tainted && bsl.cvec == cvec_cached &&
+                    if ((bsl.active || bsl.cached) && !bsl.tainted && bsl.cvec == cvec_cached && bsl.cvec_key == cvec_key_cached &&
                         bsl.ids.size() >= live.size() && std::equal(live.begin(), live.end(), bsl.ids.begin())) {
                         slot_holds_live = true;
                         break;
@@ -29236,9 +29513,10 @@ int main(int argc, char** argv) {
             if (park_async_env()) {
 #ifdef STRATA_WITH_LOOP
                 const bool drops_all = incoming.has_value() || borrow || slot_source >= 0 || want_cvec != cvec_cached ||
-                                       want_loop_key != loop_key_cached;
+                                       want_cvec_key != cvec_key_cached || want_loop_key != loop_key_cached;
 #else
-                const bool drops_all = incoming.has_value() || borrow || slot_source >= 0 || want_cvec != cvec_cached;
+                const bool drops_all = incoming.has_value() || borrow || slot_source >= 0 || want_cvec != cvec_cached ||
+                                       want_cvec_key != cvec_key_cached;
 #endif
                 park_drops = [&, drops_all](const ConvCheckpoint& c) {
                     return drops_all || (int64_t) c.ids.size() > resume || !starts_with(c.ids, c.imgs);
@@ -29430,6 +29708,7 @@ int main(int argc, char** argv) {
                     live = dsl.ids;
                     live_imgs.clear();
                     cvec_cached = dsl.cvec;
+                    cvec_key_cached = dsl.cvec_key;
                     dsl.clear_cache();
                     resume = slot_tokens;
                     from_live = true;
@@ -29452,6 +29731,7 @@ int main(int argc, char** argv) {
                     }
                     dsl.checks.clear();
                     cvec_cached = dsl.cvec;
+                    cvec_key_cached = dsl.cvec_key;
                     dsl.clear_cache();
                     live = copied_back;
                     live_imgs.clear();
@@ -29870,7 +30150,13 @@ int main(int argc, char** argv) {
             hold_handoff_guard.release();
             consume_hold_use_now(from_live);
             main_shared_kv_release_pending = false;
-            if (strata::kernels::cvec().loaded()) strata::kernels::cvec_set_enabled(want_cvec);
+            if (strata::kernels::cvec().loaded()) {
+                strata::kernels::cvec_set_enabled(want_cvec);
+                if (g_q4_add_cvec_loaded) {
+                    cvec_key_cached = want_cvec_key;
+                    strata::kernels::cvec_set_uniform_scale(srv_cvec_gate.current_scale(true), nullptr);
+                }
+            }
             // this request rewrites every cell from `resume` on, so a checkpoint past it (or not on this prompt's
             // path) no longer has its cells; the ones kept are prefixes of both the old tokens and the new
             auto off_path = [&](const ConvCheckpoint& c) {
@@ -31004,7 +31290,7 @@ int main(int argc, char** argv) {
                         const BSlot& sl = bs[(size_t) c.slot];
                         strata::prefill::SuffixSlotCandidate cand;
                         cand.usable = !sl.active && sl.cached && sl.normal_cache && !sl.hold_only && !sl.hold_lease.active() &&
-                                      !sl.partial && !sl.tainted && !sl.co_pending && sl.cvec == want_cvec;
+                                      !sl.partial && !sl.tainted && !sl.co_pending && sl.cvec == want_cvec && sl.cvec_key == want_cvec_key;
                         if (cand.usable) {
                             cand.live_ids = sl.ids.data();
                             cand.live_len = (int64_t) sl.ids.size();
@@ -31266,6 +31552,7 @@ int main(int argc, char** argv) {
                         sl.co_until_window = co_windows + 256;
                         sl.co_until_time = Clock::now() + std::chrono::seconds(5);
                         sl.cvec = want_cvec;
+                        sl.cvec_key = want_cvec_key;
                         if (batch_mtp) slot_mtp[(size_t) c->slot]->set_prompt_len((int64_t) sl.ids.size());
                         std::printf("BCOK %d %lld\n", c->slot, (long long) sl.ids.size());
                     }
@@ -31445,6 +31732,7 @@ int main(int argc, char** argv) {
                         sl.co_until_window = co_windows + 256;
                         sl.co_until_time = Clock::now() + std::chrono::seconds(5);
                         sl.cvec = want_cvec;
+                        sl.cvec_key = want_cvec_key;
                         std::printf("BCOK %d %lld\n", c->slot, (long long) sl.ids.size());
                     }
                     std::fflush(stdout);
@@ -31674,6 +31962,7 @@ int main(int argc, char** argv) {
                         sl.partial_from0 = read_from == 0 || resumed_from0;
                         if (planned) sl.partial_plan = plan;   // the resend reads the rest in these chunks
                         sl.cvec = cvec_cached;
+                    sl.cvec_key = cvec_key_cached;
                         for (ConvCheckpoint& c : checks)   // the root / periodic checkpoints of this read
                             if ((int64_t) c.ids.size() <= q && std::equal(c.ids.begin(), c.ids.end(), ids.begin(),
                                     [](int32_t x, int64_t y) { return (int64_t) x == y; })) {
@@ -32554,6 +32843,7 @@ int main(int argc, char** argv) {
                                 sl.t0 = t_co2;
                                 sl.ids.assign(c.ids.begin(), c.ids.end());
                                 sl.cvec = cvec_cached;
+                    sl.cvec_key = cvec_key_cached;
                                 admitted_idx.push_back(i);
                             } else {
                                 if (slot_kv_elastic && !bs[(size_t) b].cached) shrink_slot_kv(b, slot_kv_init);
@@ -32993,6 +33283,7 @@ int main(int argc, char** argv) {
                                 sl.co_until_window = co_windows + 256;
                                 sl.co_until_time = Clock::now() + std::chrono::seconds(5);
                                 sl.cvec = want_cvec;
+                        sl.cvec_key = want_cvec_key;
                                 std::printf("BCOK %d %lld\n", c->slot, (long long) sl.ids.size());
                             }
                             std::fflush(stdout);
@@ -33292,7 +33583,8 @@ int main(int argc, char** argv) {
             const char* pl_serial = !pl_want ? nullptr
                                   : hist_n > 0 ? "repetition penalties (penalty_last_n)"
                                   : mtp.coupled() ? "coupled draft sampling"
-                                  : req_mask ? "a JSON response format (token mask)" : nullptr;
+                                  : req_mask ? "a JSON response format (token mask)"
+                                  : g_q4_add_cvec_loaded ? "an additive control vector" : nullptr;
             if (pl_serial != nullptr) {   // said once per reason
                 static std::set<std::string> said;
                 if (said.insert(pl_serial).second)
@@ -35174,8 +35466,9 @@ int main(int argc, char** argv) {
 #endif  // STRATA_RTX30_CUDA
                 }
                 bool srv_round_tree = false;
+                const bool srv_cvec_no_tree = g_q4_add_cvec_loaded && srv_cvec_gate.enabled() && srv_cvec_gate.active_alpha() != 0.0f;
 #if defined(STRATA_HAVE_DFLASH2)
-                if (srv_ubtree_req && srv_have_tree && !req_mask && !first_window && !merged && (!from_sfx || !dfr_lookup) && !gated_proposal &&
+                if (!srv_cvec_no_tree && srv_ubtree_req && srv_have_tree && !req_mask && !first_window && !merged && (!from_sfx || !dfr_lookup) && !gated_proposal &&
                     chain_n == 0 && !win_forced && srv_tree16.tok[0] == x) {
                     const bool tree16_on = srv_mtp_tree || df2.tree16_mode();
                     const int max_t_tree = tree16_on ? strata::spec::TreePlan16::kMaxT : strata::spec::TreePlan::kMaxT;
@@ -35362,6 +35655,18 @@ int main(int argc, char** argv) {
                     T = direct_decode_cap;
                     T_mtp = std::min(T_mtp, T);
                     chain_n = std::max(0, T - T_mtp);
+                }
+                if (g_q4_add_cvec_loaded && srv_cvec_gate.enabled()) {
+                    const int64_t rem_dl = srv_cvec_gate.max_tokens_before_deadline();
+                    if (rem_dl >= 0) {
+                        const int dl_cap = static_cast<int>((std::min<int64_t>)(T, (std::max<int64_t>)(1, rem_dl)));
+                        if (T > dl_cap) {
+                            T = dl_cap;
+                            T_mtp = std::min(T_mtp, T);
+                            chain_n = std::max(0, T - T_mtp);
+                            srv_round_tree = false;
+                        }
+                    }
                 }
                 linear::Window linear_window;
                 auto stage_gen = [&] {
@@ -35660,6 +35965,11 @@ int main(int argc, char** argv) {
                     for (int i = 0; i < T; ++i) { d_rows[i] = direct_slot; d_pos[i] = p + i; }
                     return ver.run_slot_rows(d_rows, T, window.data(), d_pos, decode_pool_fn, win_pool_user, outv.data(), err);
                 };
+                if (g_q4_add_cvec_loaded) {
+                    float vscales[strata::kernels::kVerifyMaxT] = {};
+                    srv_cvec_gate.fill_verify_scales(window.data(), T, vscales, first_window);
+                    strata::kernels::cvec_set_row_scales(vscales, T, nullptr);
+                }
                 if (indexed) {
                     run_ok = verify_direct();
                 } else {
@@ -35929,6 +36239,17 @@ int main(int argc, char** argv) {
                         } else {
                             capture_emitted(ver, i, admit_slot, produced_n, p + i, outv[(size_t) i]);
                         }
+                    }
+                    if (g_q4_add_cvec_loaded) {
+                        int32_t forced_tok = 0;
+                        bool just_trig = false;
+                        if (srv_cvec_gate.poll_deadline_token(forced_tok, just_trig)) {
+                            if (just_trig) srv_cvec_gate.log_deadline("qwen4");
+                            outv[(size_t) i] = forced_tok;
+                        }
+                        srv_cvec_gate.note_decode_step(initial_round && i == 0);
+                        const auto tr = srv_cvec_gate.on_generated_token(outv[(size_t) i]);
+                        srv_cvec_gate.log_transition("qwen4", tr, outv[(size_t) i]);
                     }
                     emit_token(outv[(size_t) i]);
                     if (hold_on && (int64_t) outv[(size_t) i] == req_hold_id) hold_on = false;
@@ -36595,6 +36916,7 @@ int main(int argc, char** argv) {
                     if (req_logprobs >= 0) print_lp_line(pending_logits, pending_token, req_logprobs, req_allowed);
                 }
                 if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
+                if (g_q4_add_cvec_loaded) srv_cvec_gate.log_summary("qwen4");
                 std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
                             "experts_streamed=%lld\n",
                             (long long) produced_n,
@@ -36792,6 +37114,7 @@ int main(int argc, char** argv) {
                         sl.rounds = 0;
                     }
                     sl.cvec = cvec_cached;
+                    sl.cvec_key = cvec_key_cached;
                     sl.img = !live_imgs.empty();   // pictures: not matched again by tokens alone, so not cached
                     ConvCheckpoint* best = nullptr;
                     size_t best_at = 0;   // its place in `checks` (STRATA_SLOT_CKPT_MOVE)
@@ -36930,6 +37253,7 @@ int main(int argc, char** argv) {
                                 dsl.hold_lease.clear();
                             dsl.cached_tick = ++slot_cache_clock;
                             dsl.cvec = cvec_cached;
+                        dsl.cvec_key = cvec_key_cached;
                             dsl.img = false;
                             if (!eplan.hold_only_on_end)
                                 for (ConvCheckpoint& c : checks)
@@ -36985,6 +37309,7 @@ int main(int argc, char** argv) {
                             dsl.hold_lease.clear();
                         dsl.cached_tick = ++slot_cache_clock;
                         dsl.cvec = cvec_cached;
+                        dsl.cvec_key = cvec_key_cached;
                         dsl.img = false;
                         if (!dsl.hold_only)
                             for (ConvCheckpoint& c : checks)
@@ -37537,6 +37862,15 @@ int main(int argc, char** argv) {
             if (!kvg_ensure(n_prompt + o.max_new + 64, [] { cudaDeviceSynchronize(); })) return 1;
         }
         const Clock::time_point tp0 = Clock::now();
+        tundra::core::ReasoningGate cli_cvec_gate_pf;
+        if (g_q4_add_cvec_loaded) {
+            configure_q4_cvec_gate(o, cli_cvec_gate_pf, (int) o.max_new,
+                                   false, true, false, 0.0f, false, 0, false, "", false, 0);
+            std::vector<int32_t> p32(o.tokens.size());
+            for (size_t pi = 0; pi < o.tokens.size(); ++pi) p32[pi] = static_cast<int32_t>(o.tokens[pi]);
+            (void)cli_cvec_gate_pf.ingest_prompt(p32.data(), p32.size());
+            strata::kernels::cvec_set_uniform_scale(cli_cvec_gate_pf.current_scale(true), nullptr);
+        }
         if (!prefill.run(o.tokens.data(), n_batched, 0, err)) {
             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
             return 1;
@@ -37636,9 +37970,23 @@ int main(int argc, char** argv) {
         gate_rows.open(path, std::ios::binary | std::ios::trunc);
         if (!gate_rows) return 1;
     }
+    tundra::core::ReasoningGate cli_cvec_gate;
+    if (g_q4_add_cvec_loaded) {
+        configure_q4_cvec_gate(o, cli_cvec_gate, (int) o.max_new,
+                               false, true, false, 0.0f, false, 0, false, "", false, 0);
+        std::vector<int32_t> p32(o.tokens.size());
+        for (size_t pi = 0; pi < o.tokens.size(); ++pi) p32[pi] = static_cast<int32_t>(o.tokens[pi]);
+        const auto ptr = cli_cvec_gate.ingest_prompt(p32.data(), p32.size());
+        cli_cvec_gate.log_transition("qwen4", ptr, -1);
+    }
     for (int64_t pos = pos_start;; ++pos) {
         // plan v0.3 P6: a native pack's last prompt token is the first verify window (T = 1)
         if (native_pack) { spec_pos = pos; break; }
+        if (g_q4_add_cvec_loaded) {
+            const bool is_pf = (pos < n_prompt);
+            strata::kernels::cvec_set_uniform_scale(cli_cvec_gate.current_scale(is_pf), nullptr);
+            if (!is_pf) cli_cvec_gate.note_decode_step(false);
+        }
         if (pos >= o.max_context) {
             std::fprintf(stderr, "strata generate: ran out of context at position %lld\n", (long long) pos);
             return 2;
@@ -37845,7 +38193,19 @@ int main(int argc, char** argv) {
         // token's worth of conditioning.
         if (pos >= n_prompt - 1 && gate_rows.is_open() &&
             !gate_rows.write(reinterpret_cast<const char*>(logits.data()), n_vocab * sizeof(float))) return 1;
-        if (pos >= n_prompt - 1) produced.push_back(next);
+        if (pos >= n_prompt - 1) {
+            if (g_q4_add_cvec_loaded) {
+                int32_t forced_tok = 0;
+                bool just_trig = false;
+                if (cli_cvec_gate.poll_deadline_token(forced_tok, just_trig)) {
+                    if (just_trig) cli_cvec_gate.log_deadline("qwen4");
+                    next = forced_tok;
+                }
+                const auto tr = cli_cvec_gate.on_generated_token(next);
+                cli_cvec_gate.log_transition("qwen4", tr, next);
+            }
+            produced.push_back(next);
+        }
         if ((int64_t) produced.size() >= o.max_new) break;
         if (o.stop_eos && pos >= n_prompt - 1 &&
             std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) next) != o.eos_ids.end()) break;
@@ -39064,6 +39424,24 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            if (g_q4_add_cvec_loaded) {
+                if (cli_cvec_gate.enabled() && cli_cvec_gate.active_alpha() != 0.0f) {
+                    round_is_tree = false;
+                    use_tree_tokens = false;
+                }
+                const int64_t rem_dl = cli_cvec_gate.max_tokens_before_deadline();
+                if (rem_dl >= 0 && (T + chain_n) > (std::max<int64_t>)(1, rem_dl)) {
+                    const int dl_cap = static_cast<int>((std::max<int64_t>)(1, rem_dl));
+                    if (T > dl_cap) {
+                        T = dl_cap;
+                        chain_n = 0;
+                    } else {
+                        chain_n = std::max(0, dl_cap - T);
+                    }
+                    round_is_tree = false;
+                    use_tree_tokens = false;
+                }
+            }
             const int T_mtp = T;
             T += chain_n;
             const bool timed_round = !first_window;
@@ -39135,6 +39513,11 @@ int main(int argc, char** argv) {
                 cli_ticket=standalone_control.reserve(rows,{0,1,p,window[0]},
                     DraftControl::source(from_sfx,sfx_cached_src,!first_window && use_mtp,!first_window && spec_uses_df2),window.data(),T,0,chain_n);
                 if(!cli_ticket.id){std::fprintf(stderr,"invalid standalone draft reservation\n");return 1;}
+            }
+            if (g_q4_add_cvec_loaded) {
+                float vscales[strata::kernels::kVerifyMaxT] = {};
+                cli_cvec_gate.fill_verify_scales(window.data(), T, vscales, first_window);
+                strata::kernels::cvec_set_row_scales(vscales, T, nullptr);
             }
             const bool run_ok = round_is_tree
                 ? ver.run_tree(T, cur_tree, p, decode_pool_fn, &drive, outv.data(), err)
@@ -39239,6 +39622,17 @@ int main(int argc, char** argv) {
             if (chain_n > 0) { ++chain_windows; chain_drafts += chain_n; chain_ok += std::max(0, a - (T_mtp - 1)); }
             bool eos = false;
             for (int i = 0; i <= a && (int64_t) produced.size() < max_new && !eos; ++i) {
+                if (g_q4_add_cvec_loaded) {
+                    int32_t forced_tok = 0;
+                    bool just_trig = false;
+                    if (cli_cvec_gate.poll_deadline_token(forced_tok, just_trig)) {
+                        if (just_trig) cli_cvec_gate.log_deadline("qwen4");
+                        outv[(size_t) i] = forced_tok;
+                    }
+                    cli_cvec_gate.note_decode_step(initial_round && i == 0);
+                    const auto tr = cli_cvec_gate.on_generated_token(outv[(size_t) i]);
+                    cli_cvec_gate.log_transition("qwen4", tr, outv[(size_t) i]);
+                }
                 produced.push_back(outv[(size_t) i]);
                 if (sfx_on) sfx.append(outv[(size_t) i]);
                 if (o.lookup_chain > 0) extra_sources_append(&outv[(size_t) i], 1);
@@ -39367,6 +39761,7 @@ int main(int argc, char** argv) {
                 if (!rs.empty()) std::printf("routed experts per window width:\n%s", rs.c_str());
             }
         }
+        if (g_q4_add_cvec_loaded) cli_cvec_gate.log_summary("qwen4");
         std::printf("%-24s", "accepted per round");
         for (size_t i = 0; i < accepted_hist.size(); ++i) std::printf(" %zu:%lld", i, (long long) accepted_hist[i]);
         std::printf("\n");

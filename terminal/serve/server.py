@@ -1797,6 +1797,27 @@ class StrataEngine:
         return keys
 
     @staticmethod
+    def _cvec_keys(sampling: dict) -> str:
+        keys = ""
+        cv_scale = sampling.get("cvec_scale")
+        if isinstance(cv_scale, (int, float)) and not isinstance(cv_scale, bool) and math.isfinite(float(cv_scale)):
+            keys += f" cvec_scale={float(cv_scale)!r}"
+        cv_start = sampling.get("cvec_start")
+        if isinstance(cv_start, int) and not isinstance(cv_start, bool) and cv_start >= 0:
+            keys += f" cvec_start={cv_start}"
+        cv_gate = sampling.get("cvec_gate")
+        if isinstance(cv_gate, str):
+            low = cv_gate.strip().lower()
+            if low in ("think", "to=self", "self", "content_thinking", "<|content_thinking|>", "<think>", "[think]"):
+                keys += " cvec_gate=think"
+            elif low == "always":
+                keys += " cvec_gate=always"
+        cv_deadline = sampling.get("cvec_deadline")
+        if isinstance(cv_deadline, int) and not isinstance(cv_deadline, bool) and cv_deadline >= 0:
+            keys += f" cvec_deadline={cv_deadline}"
+        return keys
+
+    @staticmethod
     def sampling_keys(sampling: dict, *, hy4: bool = False, inkling: bool = False, ling32: bool = False, split: bool = False, nemochonk: bool = False, muse: bool = False) -> str:
         # Only emit the opt-out. Never override a process-wide disable with a
         # request default, or send unfamiliar keys to split and Ling engines.
@@ -1823,6 +1844,7 @@ class StrataEngine:
                 keys += " image=" + muse_kind.encode_path(p)
             if StrataEngine.prefix_cache_off or skip_cache:
                 keys += " cache_prompt=0"
+            keys += StrataEngine.projection_key(sampling) + StrataEngine._cvec_keys(sampling)
             return keys
         if nemochonk:
             # NemoChonk-Nano-95B-A7B (serve/nemochonk_kind.py): the GEN keys it takes are temperature, top_p, top_k, min_p and seed (+ image=<path> per picture); the model's own sampling
@@ -1856,6 +1878,7 @@ class StrataEngine:
                     and all(isinstance(x, int) and not isinstance(x, bool) for x in hold)
                     and hold[0] > 0 and hold[1] >= 0):
                 keys += f" hold={hold[0]}:{hold[1]}"
+            keys += StrataEngine.projection_key(sampling) + StrataEngine._cvec_keys(sampling)
             return keys
         if ling32:
             # Ling-3.2-Air (serve/ling32_kind.py): the GEN keys it takes are temperature, top_p, top_k and seed; anything else is `ERR unsupported key` (a request that asks for min_p
@@ -1917,6 +1940,7 @@ class StrataEngine:
                         keys += f" pin={pn}"
                 if sampling.get(KEEP_CKPT_KEY) is True:     # (the server sets it, only for an engine that says ckpt_key=1)
                     keys += " ckpt=0"
+                keys += StrataEngine._cvec_keys(sampling)
             return keys
         # setup's calibration (tools/calibrate.py): engine settings for this request only, measured without a restart
         tune = sampling.get("strata_tune")
@@ -1962,6 +1986,9 @@ class StrataEngine:
         lct = sampling.get("loop_cd_thinking")
         if not split and isinstance(lct, bool):
             keys += f" loop_cd_thinking={1 if lct else 0}"
+        # Additive control vector per-request overrides (opt-in; omitted for split engines).
+        if not split:
+            keys += StrataEngine._cvec_keys(sampling)
         # Hy4-Flash (serve/hy4_kind.py): its pictures are files the engine reads and encodes itself, one `image=<path>` key each, in prompt order (spaces and % in a path as %20 and %25)
         for p in sampling.get("strata_hy4_images") or []:
             keys += " image=" + hy4_kind.encode_path(p)
@@ -1990,9 +2017,10 @@ class StrataEngine:
 
     @staticmethod
     def projection_key(sampling: dict) -> str:
-        """`cvec=0|1`: the experimental-speed-projection control vector for this request, when the engine was
-        started with one (--control-vector-scaled; an engine without one ignores the key).  Absent = on."""
+        """`cvec=0|1`: per-request control vector enable/disable toggle when the engine was started with one."""
         on = sampling.get("experimental_speed_projection")
+        if not isinstance(on, bool):
+            on = sampling.get("cvec")
         return f" cvec={int(on)}" if isinstance(on, bool) else ""
 
     def _send(self, text: str, *, born: int | None = None):

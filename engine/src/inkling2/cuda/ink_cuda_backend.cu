@@ -833,6 +833,11 @@ public:
             try {
                 runner_->init(max_slots_, std::max(256, opts.max_ctx), chunk_try, cuda_kvd, kv_offload_mode);
                 if (!runner_->load_resident_bank(opts.control_bank, model_, runner_->max_slots, err)) return false;
+                if (!opts.cvec_path.empty()) {
+                    if (!runner_->load_additive_cvec(opts.cvec_path, opts.cvec_layer_first, opts.cvec_layer_last, err)) {
+                        return false;
+                    }
+                }
                 break;
             } catch (const strata::ink::InkAllocFailure& ex) {
                 runner_->free_all();
@@ -971,9 +976,29 @@ public:
         return true;
     }
 
-    uint64_t control_digest() const override { return runner_ ? runner_->control.digest : 0; }
+    uint64_t control_digest() const override {
+        if (runner_ && runner_->add_cvec_loaded) return runner_->add_cvec.digest;
+        return runner_ ? runner_->control.digest : 0;
+    }
     void control_slot(int slot,bool enabled) override {
         if (runner_) runner_->set_bank_slot(slot,enabled,runner_->st);
+    }
+    bool additive_cvec_loaded() const override { return runner_ && runner_->add_cvec_loaded; }
+    const tundra::core::AdditiveCvecData* additive_cvec_data() const override {
+        return (runner_ && runner_->add_cvec_loaded) ? &runner_->add_cvec : nullptr;
+    }
+    void set_additive_cvec_row_scales(const float* scales, int count) override {
+        if (!runner_ || !runner_->add_cvec_loaded || !scales || count <= 0) return;
+        add_cvec_is_uniform_ = false;
+        add_cvec_batch_scales_.assign(scales, scales + count);
+        runner_->set_additive_cvec_row_scales(scales, count);
+    }
+    void set_additive_cvec_uniform_scale(float alpha) override {
+        if (!runner_ || !runner_->add_cvec_loaded) return;
+        add_cvec_is_uniform_ = true;
+        add_cvec_uniform_alpha_ = alpha;
+        add_cvec_batch_scales_.clear();
+        runner_->set_additive_cvec_uniform_scale(alpha);
     }
     bool alloc_slot(int slot, int /*max_ctx*/, KvDtype /*kv_dtype*/, std::string& err) override {
         if (!initialized_ || slot < 0 || slot >= max_slots_) {
@@ -1826,6 +1851,8 @@ public:
                 const bool want_taps = (taps_out != nullptr) || want_ms ||
                     (batch.capture_taps && dspark_ && dspark_->ready && (slot == 0 || dspark_->multislot_ready));
 
+                sync_additive_cvec_scales_for_subset(idxs.data() + off, M);
+
                 // If snapshot_slot(slot) is active for DSpark verify (M <= 16, no images):
                 // run forward_tree_verify (stages ShortConv + KV) & commit all M tokens so rollback_slot can replay exact n_keep!
                 if (snap_active_[slot] && !any_img && M <= 16 && total_m <= 16) {
@@ -1922,6 +1949,7 @@ public:
             const bool want_ms = (bspec_ && bspec_->ready && dspark_ && dspark_->ready);
             const bool want_taps = (taps_out != nullptr) || want_ms || (batch.capture_taps && dspark_ && dspark_->multislot_ready);
             runner_->has_img_step = false;
+            sync_additive_cvec_scales_for_subset(dec_orig.data(), B);
             {
                 static double p_step_ms = 0; static long p_n = 0, p_rows = 0;
                 const bool pf = runner_->prof_enabled;
@@ -2979,6 +3007,10 @@ private:
         model_.free_all();
         prompt_ckpts_.clear();
         shared_ckpts_.clear();
+        add_cvec_is_uniform_ = true;
+        add_cvec_uniform_alpha_ = 0.0f;
+        add_cvec_batch_scales_.clear();
+        add_cvec_group_scales_.clear();
         initialized_ = false;
     }
 
@@ -3139,9 +3171,29 @@ private:
     int dev_cc_ = 90;             // compute capability of the device (the drafter rule: emulated draft steps below sm_80)
     bool draft_forced_ = false;   // --draft on / STRATA_INK_DFLASH2_FORCE=1: the residency-first rule never vetoes the drafter (strata/core/ink_draft_rule.hpp)
     std::vector<std::vector<int32_t>> slot_hists_;
+    void sync_additive_cvec_scales_for_subset(const int* orig_indices, int count) {
+        if (!runner_ || !runner_->add_cvec_loaded || !orig_indices || count <= 0) return;
+        add_cvec_group_scales_.resize(static_cast<size_t>(count));
+        if (add_cvec_is_uniform_) {
+            std::fill(add_cvec_group_scales_.begin(), add_cvec_group_scales_.end(), add_cvec_uniform_alpha_);
+        } else {
+            const int n_src = static_cast<int>(add_cvec_batch_scales_.size());
+            for (int k = 0; k < count; ++k) {
+                const int oi = orig_indices[k];
+                add_cvec_group_scales_[static_cast<size_t>(k)] =
+                    (oi >= 0 && oi < n_src) ? add_cvec_batch_scales_[static_cast<size_t>(oi)] : 0.0f;
+            }
+        }
+        runner_->set_additive_cvec_row_scales(add_cvec_group_scales_.data(), count);
+    }
+
     int    c64_gov_steps_    = 0;
     double c64_gov_emit_sum_ = 0.0;
     bool   c64_gov_disabled_ = false;
+    bool   add_cvec_is_uniform_ = true;
+    float  add_cvec_uniform_alpha_ = 0.0f;
+    std::vector<float> add_cvec_batch_scales_;
+    std::vector<float> add_cvec_group_scales_;
 };
 
 std::unique_ptr<InkBackend> make_cuda_backend() {

@@ -279,6 +279,15 @@ inline bool detect_repetition_loop(const std::vector<int32_t>& gen_ids) noexcept
 
 struct ParsedGen {
     bool control_on=true;
+    bool control_on_set = false;
+    bool has_cvec_scale = false;
+    float cvec_scale = 0.0f;
+    bool has_cvec_start = false;
+    int cvec_start = 1024;
+    bool has_cvec_gate = false;
+    std::string cvec_gate;
+    bool has_cvec_deadline = false;
+    int cvec_deadline = 0;
     std::string cmd;      // GEN, BGEN, GENERATE
     int slot = 0;         // for BGEN <slot> ...
     std::string req_id;   // for GENERATE <req_id> ...
@@ -369,7 +378,28 @@ inline bool parse_gen_cmd(const std::string& line, ParsedGen& r, std::string& er
             r.pin = static_cast<int>(n);
         }
         else if (key == "prefill") r.prefill_only = (d != 0.0);
-        else if (key == "cvec") r.control_on = (d != 0.0);
+        else if (key == "cvec") { r.control_on = (d != 0.0); r.control_on_set = true; }
+        else if (key == "cvec_scale") {
+            float fv = 0.0f;
+            if (!tundra::core::parse_cvec_finite_float(val, fv)) { err = "bad cvec_scale"; return false; }
+            r.has_cvec_scale = true;
+            r.cvec_scale = fv;
+        } else if (key == "cvec_start") {
+            int32_t iv = 0;
+            if (!tundra::core::parse_cvec_nonneg_int(val, iv)) { err = "bad cvec_start"; return false; }
+            r.has_cvec_start = true;
+            r.cvec_start = iv;
+        } else if (key == "cvec_gate") {
+            tundra::core::CvecGateMode gm = tundra::core::CvecGateMode::Think;
+            if (!tundra::core::parse_cvec_gate(val, gm)) { err = "bad cvec_gate"; return false; }
+            r.has_cvec_gate = true;
+            r.cvec_gate = tundra::core::cvec_gate_name(gm);
+        } else if (key == "cvec_deadline") {
+            int32_t iv = 0;
+            if (!tundra::core::parse_cvec_nonneg_int(val, iv)) { err = "bad cvec_deadline"; return false; }
+            r.has_cvec_deadline = true;
+            r.cvec_deadline = iv;
+        }
         else if (key == "slot_read") r.slot_read = (d != 0.0);
         else if (key == "ckpt") r.no_ckpt = (d == 0.0);
         else if (key == "cache_prompt") r.cache_prompt = (d != 0.0);
@@ -471,6 +501,7 @@ private:
 
 struct ActiveReq {
     uint64_t bank_key=0;
+    tundra::core::ReasoningGate cvec_gate;
     bool active = false;
     bool is_solo = false;       // GEN vs BGEN / GENERATE
     bool is_ext_gen = false;    // GENERATE <req_id>
@@ -584,7 +615,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     const bool use_dspark = (cfg.draft_mode != "off") && backend.dspark_ready();   // the backend says whether a drafter runs: DSpark from the model file, or the DFlash 2 sidecar beside it
     // STRATA_INK_SPEC=block: measurement switch, greedy requests use the linear block-8 drafter + batch verify instead of the beam tree
     const char* spec_env = std::getenv("STRATA_INK_SPEC");
-    const bool spec_tree = !(spec_env && std::string(spec_env) == "block");
+    const bool spec_tree = !(spec_env && std::string(spec_env) == "block") && !backend.additive_cvec_loaded();
     // STRATA_INK_SPEC=adapt: greedy drafting stays on only while one verify window is worth its cost. Per request, after every 12 speculative
     // steps: the smoothed tokens per step / (spec step ms / plain step ms) below 0.93 turns drafting off for 40 plain steps, then it probes again. The plain step
     // time is measured on the first 4 decode steps of the first request and refreshed by every plain step after that.
@@ -783,6 +814,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
     };
 
     auto finish_req = [&](ActiveReq& rq, const char* reason) {
+        if (backend.additive_cvec_loaded()) rq.cvec_gate.log_summary("inkling2");
         const double dec_ms = (rq.decode_t0 > 0.0) ? (now_s() - rq.decode_t0) * 1000.0 : 0.0;
         if (rq.is_solo) {
             // Emit full 9-field DONE line so server.py _parse_done() records drafts_accepted, drafts_offered, reused (#6633, #6627)!
@@ -815,7 +847,38 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         rq.is_ext_gen = (pg.cmd == "GENERATE");
         rq.req_id = pg.req_id;
         rq.slot = pg.slot;
-        const uint64_t key=pg.control_on ? backend.control_digest() : 0;
+        const bool add_cvec_on = backend.additive_cvec_loaded();
+        if (add_cvec_on) {
+            const auto* cv = backend.additive_cvec_data();
+            const bool en = pg.control_on_set ? pg.control_on : true;
+            const float def_sc = cv->resolve_scale(cfg.bopts.cvec_scale, cfg.bopts.cvec_scale_explicit);
+            const float sc = pg.has_cvec_scale ? pg.cvec_scale : def_sc;
+            const bool sc_explicit = pg.has_cvec_scale || cfg.bopts.cvec_scale_explicit;
+            float alpha = 0.0f;
+            if (en) {
+                std::string aerr;
+                if (!cv->compute_effective_alpha(sc, sc_explicit, alpha, aerr)) {
+                    err = "cvec_scale: " + aerr;
+                    rq.active = false;
+                    return false;
+                }
+            }
+            const int32_t def_st = cv->resolve_t_start(cfg.bopts.cvec_start, cfg.bopts.cvec_start_explicit);
+            const int32_t st = pg.has_cvec_start ? pg.cvec_start : def_st;
+            tundra::core::CvecGateMode gm = tundra::core::CvecGateMode::Think;
+            if (cfg.bopts.cvec_gate_explicit) (void)tundra::core::parse_cvec_gate(cfg.bopts.cvec_gate, gm);
+            else if (!cv->gate_hint.empty()) (void)tundra::core::parse_cvec_gate(cv->gate_hint, gm);
+            if (pg.has_cvec_gate) (void)tundra::core::parse_cvec_gate(pg.cvec_gate, gm);
+            const int32_t def_dl = cv->resolve_deadline(cfg.bopts.cvec_deadline, cfg.bopts.cvec_deadline_explicit);
+            const int32_t dl = pg.has_cvec_deadline ? pg.cvec_deadline : def_dl;
+            rq.cvec_gate.configure(tundra::core::ReasoningDialect::InklingChannel, gm, sc, alpha, st, dl, en,
+                                   cv->default_t_ramp);
+            rq.cvec_gate.apply_metadata_delimiters(*cv);
+            rq.cvec_gate.reset(pg.max_new);
+        }
+        const uint64_t key = add_cvec_on
+            ? rq.cvec_gate.cache_key(backend.control_digest())
+            : (pg.control_on ? backend.control_digest() : 0);
         if (rq.bank_key!=key) {
             if (cfg.prompt_cache) park_current(rq);
             rq.cached_prefix.clear();
@@ -891,6 +954,10 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         }
 
         rq.prompt_len = static_cast<int>(rq.prompt_ids.size());
+        if (backend.additive_cvec_loaded()) {
+            const auto ptr = rq.cvec_gate.ingest_prompt(rq.prompt_ids.data(), rq.prompt_ids.size());
+            rq.cvec_gate.log_transition("inkling2", ptr, -1);
+        }
         if (rq.prompt_len <= 0 || rq.prompt_len >= eff_max_ctx) {
             err = "prompt length out of range (1.." + std::to_string(eff_max_ctx - 1) + ")";
             rq.active = false;
@@ -1328,8 +1395,9 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
             int32_t draft_ids[8]{};
             std::string derr;
             const int max_d = std::min(7, rq.max_new - rq.generated - 1);
+            const bool near_cvec_dl = backend.additive_cvec_loaded() && rq.cvec_gate.near_deadline(8);
             const double gov_b0 = now_s();
-            int nd = backend.dspark_draft(rq.slot, rq.next_tok, rq.cur_pos, max_d, draft_ids, derr);
+            int nd = near_cvec_dl ? 0 : backend.dspark_draft(rq.slot, rq.next_tok, rq.cur_pos, max_d, draft_ids, derr);
             if (nd > 0) {
                 backend.snapshot_slot(rq.slot);
                 batch.clear();
@@ -1337,6 +1405,14 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 batch.push(rq.slot, rq.cur_pos, rq.next_tok, true);
                 for (int i = 0; i < nd; ++i) {
                     batch.push(rq.slot, rq.cur_pos + 1 + i, draft_ids[i], true);
+                }
+                if (backend.additive_cvec_loaded()) {
+                    int32_t vtoks[9] = {};
+                    float vscales[9] = {};
+                    vtoks[0] = rq.next_tok;
+                    for (int i = 0; i < nd; ++i) vtoks[i + 1] = draft_ids[i];
+                    rq.cvec_gate.fill_verify_scales(vtoks, nd + 1, vscales, false);
+                    backend.set_additive_cvec_row_scales(vscales, nd + 1);
                 }
                 logits_buf.resize(static_cast<size_t>(nd + 1) * V);
                 std::string ferr;
@@ -1364,6 +1440,11 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                     int32_t tok = (i < nd)
                         ? verify_draft_logits(lg, V, rq.s, rq.hist, rq.rng, draft_ids[i], draft_ok)
                         : sample_logits(lg, V, rq.s, rq.hist, rq.rng);
+                    if (backend.additive_cvec_loaded()) {
+                        rq.cvec_gate.note_decode_step(false);
+                        const auto tr = rq.cvec_gate.on_generated_token(tok);
+                        rq.cvec_gate.log_transition("inkling2", tr, tok);
+                    }
                     rq.hist.push_back(tok);
                     rq.gen_ids.push_back(tok);
                     rq.cached_prefix.push_back(i == 0 ? rq.next_tok : draft_ids[i - 1]);
@@ -1579,6 +1660,17 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
         }
         if (!merged_img_embeds.empty()) batch.img_embeds = merged_img_embeds.data();
 
+        if (backend.additive_cvec_loaded() && batch.n_tokens > 0) {
+            std::vector<float> rscales(static_cast<size_t>(batch.n_tokens), 0.0f);
+            for (int ri = 0; ri < batch.n_tokens; ++ri) {
+                const int rs = batch.slot_ids[ri];
+                const bool is_pf = (batch.pos[ri] < reqs[rs].prompt_len);
+                rscales[static_cast<size_t>(ri)] = reqs[rs].cvec_gate.current_scale(is_pf);
+                if (!is_pf) reqs[rs].cvec_gate.note_decode_step(false);
+            }
+            backend.set_additive_cvec_row_scales(rscales.data(), batch.n_tokens);
+        }
+
         const int n_want = batch.count_logits();
         // Candidate rows (the 128 best logits of each wanted row, exact) instead of the full 200058-float rows, when the backend can and
         // no wanted slot needs its whole row (a penalty changes logits anywhere in it).  Many slots: 64 rows are 51 MB per step otherwise.
@@ -1694,6 +1786,16 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 ? sample_candidates(cand.val.data() + static_cast<size_t>(wi) * InkBackend::kInkCandidates,
                                     cand.idx.data() + static_cast<size_t>(wi) * InkBackend::kInkCandidates, V, rq.s, rq.rng)
                 : sample_logits(lg, V, rq.s, rq.hist, rq.rng);
+            if (backend.additive_cvec_loaded()) {
+                int32_t forced_tok = 0;
+                bool just_trig = false;
+                if (rq.cvec_gate.poll_deadline_token(forced_tok, just_trig)) {
+                    if (just_trig) rq.cvec_gate.log_deadline("inkling2");
+                    tok = forced_tok;
+                }
+                const auto tr = rq.cvec_gate.on_generated_token(tok);
+                rq.cvec_gate.log_transition("inkling2", tr, tok);
+            }
             rq.hist.push_back(tok);
             rq.gen_ids.push_back(tok);
             rq.next_tok = tok;

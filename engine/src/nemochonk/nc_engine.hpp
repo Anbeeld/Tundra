@@ -7,6 +7,8 @@
 #include "nc_kernels.cuh"
 #include "nc_safetensors.hpp"
 #include "nc_sampling.hpp"
+
+#include <tundra/core/additive_cvec.hpp>
 #include "nc_serve_helpers.hpp"
 
 #include <cublas_v2.h>
@@ -50,6 +52,16 @@ struct NcEngineOpts {
     NcKvType kv_type = NcKvType::BF16;  // --kv: DSA K/V cache format (bf16 | q8_0 | q4_0)
     std::string mmproj_path;            // --mmproj PATH: optional GGUF Pixtral vision projector
     std::string dump_taps_dir;          // optional directory to dump FP32 layer taps for parity checks
+    std::string cvec_file;              // --cvec PATH: tundra.controlvector.add GGUF
+    float cvec_scale = tundra::core::kDefaultCvecScale;
+    bool cvec_scale_explicit = false;
+    int cvec_first = 0, cvec_last = 1000000;
+    int cvec_start = tundra::core::kDefaultCvecStart;
+    bool cvec_start_explicit = false;
+    tundra::core::CvecGateMode cvec_gate = tundra::core::CvecGateMode::Think;
+    bool cvec_gate_explicit = false;
+    int cvec_deadline = 0;
+    bool cvec_deadline_explicit = false;
     bool quiet = false;
 };
 
@@ -325,13 +337,20 @@ public:
     // drafts up to `depth` tokens, verifies them in one trunk batch, rolls back state for rejected tokens,
     // and appends all accepted tokens (plus bonus token) to `out_tokens`.
     bool step_mtp_greedy(int last_token, int depth, std::vector<int>& out_tokens, std::string& err,
-                         int max_drafts = -1);
+                         int max_drafts = -1, tundra::core::ReasoningGate* cvec_gate = nullptr);
 
     // Same draft + verify step for temperature > 0: each draft is accepted with its probability under the target
     // distribution `sp` and the first rejected one is resampled (nc_sampling.hpp), so out_tokens is distributed exactly
     // as plain sampling with the same parameters. Draws from `rng`.
     bool step_mtp_sample(int last_token, int depth, const NcSamplingParams& sp, std::mt19937_64& rng,
-                         std::vector<int>& out_tokens, std::string& err, int max_drafts = -1);
+                         std::vector<int>& out_tokens, std::string& err, int max_drafts = -1,
+                         tundra::core::ReasoningGate* cvec_gate = nullptr);
+
+    bool additive_cvec_loaded() const;
+    const tundra::core::AdditiveCvecData* additive_cvec_data() const;
+    void set_additive_cvec_row_scales(const float* scales, int count);
+    void set_additive_cvec_uniform_scale(float alpha);
+    void set_cvec_cache_key(uint64_t key);
 
     const NcConfig& config() const { return cfg_; }
     const NcPlacementSummary& placement() const { return placement_; }
@@ -343,7 +362,8 @@ public:
 
 private:
     bool step_mtp_impl(int last_token, int depth, const NcSamplingParams* sp, std::mt19937_64* rng,
-                       std::vector<int>& out_tokens, std::string& err, int max_drafts = -1);
+                       std::vector<int>& out_tokens, std::string& err, int max_drafts = -1,
+                       tundra::core::ReasoningGate* cvec_gate = nullptr);
     bool forward_input_impl(const int* token_ids, const uint16_t* emb_bf16, int T,
                             bool need_full_logits,
                             std::vector<float>* out_last_logits,

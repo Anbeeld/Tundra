@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import os
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -287,6 +288,78 @@ def _hy4(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
         args.put("--session-reuse", "0")
 
 
+def _peek_cvec_gguf(path: str) -> tuple[str, str]:
+    """Read (general.architecture, tundra.cvec.scope) from a GGUF header without external deps."""
+    def _skip(f, vtype: int, depth: int = 0) -> bool:
+        if depth > 8:
+            return False
+        sizes = {0: 1, 1: 1, 7: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 10: 8, 11: 8, 12: 8}
+        if vtype in sizes:
+            return len(f.read(sizes[vtype])) == sizes[vtype]
+        if vtype == 8:
+            raw = f.read(8)
+            if len(raw) != 8:
+                return False
+            n = struct.unpack("<Q", raw)[0]
+            if n > 16 * 1024 * 1024:
+                return False
+            return len(f.read(n)) == n
+        if vtype == 9:
+            raw = f.read(12)
+            if len(raw) != 12:
+                return False
+            elem_type, count = struct.unpack("<IQ", raw)
+            if count > 4 * 1024 * 1024:
+                return False
+            for _ in range(count):
+                if not _skip(f, elem_type, depth + 1):
+                    return False
+            return True
+        return False
+
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(24)
+            if len(hdr) != 24 or hdr[:4] != b"GGUF":
+                return "", ""
+            ver, _n_tensors, n_kv = struct.unpack("<IQQ", hdr[4:])
+            if ver not in (2, 3) or n_kv > 65536:
+                return "", ""
+            arch = ""
+            scope = ""
+            for _ in range(n_kv):
+                klen_b = f.read(8)
+                if len(klen_b) != 8:
+                    break
+                klen = struct.unpack("<Q", klen_b)[0]
+                if klen > 4096:
+                    break
+                key = f.read(klen).decode("utf-8", "replace")
+                vt_b = f.read(4)
+                if len(vt_b) != 4:
+                    break
+                vt = struct.unpack("<I", vt_b)[0]
+                if key in ("general.architecture", "tundra.cvec.scope") and vt == 8:
+                    vlen_b = f.read(8)
+                    if len(vlen_b) != 8:
+                        break
+                    vlen = struct.unpack("<Q", vlen_b)[0]
+                    if vlen > 256:
+                        break
+                    val = f.read(vlen).decode("utf-8", "replace")
+                    if key == "general.architecture":
+                        arch = val
+                    else:
+                        scope = val.strip().lower()
+                    if arch and (arch != "tundra.controlvector.add" or scope):
+                        break
+                elif not _skip(f, vt):
+                    break
+            return arch, scope
+    except OSError:
+        return "", ""
+
+
 def _qwen4(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
     if config.offload == "ram":
         args.drop("--mmap-experts", 0)
@@ -301,12 +374,25 @@ def _qwen4(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
         elif cfg.get("mtp") is False:
             del cfg["mtp"]
     if config.cvec:
-        for flag, values in (("--control-vector", 1), ("--control-vector-scaled", 1), ("--control-vector-layer-range", 2)):
+        for flag, values in (("--control-vector", 1), ("--control-vector-scaled", 1), ("--control-vector-layer-range", 2),
+                             ("--cvec", 1), ("--cvec-scale", 1), ("--cvec-start", 1), ("--cvec-gate", 1), ("--cvec-deadline", 1)):
             args.drop(flag, values)
-        args.cfg["args"] += ["--control-vector-scaled", ",".join(f"{vec.path}:{_number(vec.scale)}" for vec in config.cvec)]
         first = config.cvec[0]
+        arch0, _ = _peek_cvec_gguf(first.path) if len(config.cvec) == 1 else ("", "")
+        if len(config.cvec) == 1 and (arch0 == "tundra.controlvector.add" or (not first.scale_explicit and first.scale == 1.0)):
+            args.cfg["args"] += ["--cvec", first.path]
+            if first.scale_explicit:
+                args.cfg["args"] += ["--cvec-scale", _number(first.scale)]
+        else:
+            args.cfg["args"] += ["--control-vector-scaled", ",".join(f"{vec.path}:{_number(vec.scale)}" for vec in config.cvec)]
         if first.ranged():                           # the engine reads 0 as block zero and -1 as the model's last block
             args.cfg["args"] += ["--control-vector-layer-range", str(first.layer_begin), str(first.layer_end)]
+        if first.start is not None:
+            args.cfg["args"] += ["--cvec-start", str(first.start)]
+        if first.gate is not None:
+            args.cfg["args"] += ["--cvec-gate", first.gate]
+        if first.deadline is not None:
+            args.cfg["args"] += ["--cvec-deadline", str(first.deadline)]
     if config.looped_adapter:
         args.put("--loop-adapter", config.looped_adapter)
     if not config.prompt_cache:
@@ -316,21 +402,34 @@ def _qwen4(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
 def _native_vector(args, config, label, last, runner=None):
     if not config.cvec:
         return
-    exe = str(args.cfg.get("exe", "")).replace("\\", "/").split("/")[-1].lower().removesuffix(".exe")
-    if runner and exe != runner:
-        _refuse("--cvec", label + " does not take it", "use " + runner)
     vec = config.cvec[0]
+    arch, scope = _peek_cvec_gguf(vec.path)
+    is_additive = (arch == "tundra.controlvector.add")
+    exe = str(args.cfg.get("exe", "")).replace("\\", "/").split("/")[-1].lower().removesuffix(".exe")
+    if runner and exe != runner and not (is_additive and exe == runner.removesuffix("-sm86")):
+        _refuse("--cvec", label + " does not take it", "use " + runner)
+    if not runner and is_additive and scope != "layer":
+        last = 47
     if vec.layer_begin > last or vec.layer_end > last:
         _refuse("--cvec-layers", label, f"last layer is {last}")
-    for flag in ("--control-bank", "--cvec", "--cvec-scale", "--cvec-layers"):
+    for flag in ("--control-bank", "--cvec", "--cvec-scale", "--cvec-layers",
+                 "--cvec-start", "--cvec-gate", "--cvec-deadline"):
         args.drop(flag, 2 if flag == "--cvec-layers" else 1)
-    if not runner and not vec.ranged() and vec.scale == 1:
+    has_extra = (vec.start is not None or vec.gate is not None or vec.deadline is not None)
+    if not runner and not is_additive and not vec.ranged() and not vec.scale_explicit and not has_extra:
         args.put("--control-bank", vec.path)
         return
     args.put("--cvec", vec.path)
-    args.put("--cvec-scale", _number(vec.scale))
+    if vec.scale_explicit:
+        args.put("--cvec-scale", _number(vec.scale))
     if vec.ranged():
         args.put("--cvec-layers", f"{vec.layer_begin}:{last if vec.layer_end < 0 else vec.layer_end}")
+    if vec.start is not None:
+        args.put("--cvec-start", str(vec.start))
+    if vec.gate is not None:
+        args.put("--cvec-gate", vec.gate)
+    if vec.deadline is not None:
+        args.put("--cvec-deadline", str(vec.deadline))
 
 
 def _glimmer(args: _Args, config, cfg: dict, env: dict, label: str) -> None:

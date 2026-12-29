@@ -38,7 +38,7 @@ using namespace strata::glimmer;
 #endif
 static constexpr const char* kStrataGlimmerVersion = GLIMMER_VERSION;
 
-static SampleOptions to_sample_options(const WireSampleOptions& w) noexcept {
+static SampleOptions to_sample_options(const WireSampleOptions& w) {
     SampleOptions out;
     out.temperature = w.temperature;
     out.top_k = w.top_k;
@@ -49,6 +49,16 @@ static SampleOptions to_sample_options(const WireSampleOptions& w) noexcept {
     out.penalty_freq = w.penalty_freq;
     out.penalty_present = w.penalty_present;
     out.penalty_last_n = w.penalty_last_n;
+    out.has_cvec_enabled = w.has_cvec_enabled;
+    out.cvec_enabled = w.cvec_enabled;
+    out.has_cvec_scale = w.has_cvec_scale;
+    out.cvec_scale = w.cvec_scale;
+    out.has_cvec_start = w.has_cvec_start;
+    out.cvec_start = w.cvec_start;
+    out.has_cvec_gate = w.has_cvec_gate;
+    out.cvec_gate = w.cvec_gate;
+    out.has_cvec_deadline = w.has_cvec_deadline;
+    out.cvec_deadline = w.cvec_deadline;
     return out;
 }
 
@@ -728,6 +738,8 @@ int run_serve_line_proto(GlimmerEngine& engine, int capacity, int gpus, bool pro
             void disarm() { active = false; }
         } img_inv_guard{engine};
         try {
+            const SampleOptions req_sopts = to_sample_options(r.smp);
+            engine.set_cvec_prefill_scale(req_sopts, r.max_new);
             if (!r.images.empty()) {
                 if (!engine.has_mmproj()) {
                     std::printf("ERR no_mmproj\n");
@@ -798,7 +810,8 @@ int run_serve_line_proto(GlimmerEngine& engine, int capacity, int gpus, bool pro
                 }
                 mm_total_tokens = mm_plan.total_tokens;
                 reported_prompt_tokens = static_cast<size_t>(mm_total_tokens);
-                const bool can_mm_cache = (r.pos0_override < 0 && r.cache_prompt && mm_plan.tail_is_text);
+                const bool can_mm_cache = (r.pos0_override < 0 && r.cache_prompt && mm_plan.tail_is_text &&
+                                           engine.cached_cvec_key_matches(req_sopts, r.max_new));
                 if (can_mm_cache) {
                     mm_cached = engine.match_cached_prefix(
                         mm_plan.expanded_ids, true,
@@ -980,7 +993,9 @@ int run_serve_line_proto(GlimmerEngine& engine, int capacity, int gpus, bool pro
             if (r.images.empty() && gen_pos0 < 0 && r.cache_prompt && r.ids.size() > 1 &&
                 r.smp.temperature <= 0 && !to_sample_options(r.smp).penalties_active()) {
                 const int tail = static_cast<int>(r.ids.size()) - 1;
-                const int cached = engine.match_cached_prefix(r.ids, true);
+                const int cached = engine.cached_cvec_key_matches(req_sopts, r.max_new)
+                                       ? engine.match_cached_prefix(r.ids, true)
+                                       : 0;
                 if (cached < tail) {
                     img_inv_guard.arm();
                     if (cached) std::printf("RESUME %d\n", cached);
@@ -1613,6 +1628,8 @@ void print_usage() {
               << "                 [--draft-k 4|7|8|15] [--prefill-fp8 auto|0|1]\n"
               << "                 [--vision-mode auto|cpu|gpu] [--mmproj-ram 0|1]\n"
               << "                 [--kv-spill-dir DIR] [--fast-exp2] [--no-tc16]\n"
+              << "                 [--cvec PATH] [--cvec-scale F] [--cvec-layers A:B]\n"
+              << "                 [--cvec-start N] [--cvec-gate think|always] [--cvec-deadline N]\n"
               << "                 [--profile-ops] [--profile]\n"
               << "                 [--ids CSV_OR_FILE] [--max-tokens N] [--temp T]\n"
               << "                 [--jobs JOBS.jsonl --jobs-out DIR]\n"
@@ -1806,6 +1823,63 @@ int main(int argc, char** argv) {
                 opts.profile_ops = true;
             } else if (a == "--profile") {
                 opts.profile_rounds = true;
+            } else if (a == "--cvec" && i + 1 < argc) {
+                opts.cvec_path = argv[++i];
+            } else if (a == "--cvec-scale" && i + 1 < argc) {
+                float fv = 0.0f;
+                const std::string v = argv[++i];
+                if (!parse_strict_float(v, fv)) {
+                    std::cerr << "Invalid --cvec-scale value: " << v << " (must be finite float)\n";
+                    return 2;
+                }
+                opts.cvec_scale = fv;
+                opts.cvec_scale_explicit = true;
+            } else if (a == "--cvec-layers" && i + 1 < argc) {
+                const std::string v = argv[++i];
+                const size_t colon = v.find(':');
+                int first = 0, last = 0;
+                if (colon == std::string::npos) {
+                    if (!parse_strict_int(v, first) || first < 0) {
+                        std::cerr << "Invalid --cvec-layers value: " << v << "\n";
+                        return 2;
+                    }
+                    last = first;
+                } else {
+                    if (!parse_strict_int(v.substr(0, colon), first) ||
+                        !parse_strict_int(v.substr(colon + 1), last) ||
+                        first < 0 || last < first) {
+                        std::cerr << "Invalid --cvec-layers value: " << v << "\n";
+                        return 2;
+                    }
+                }
+                opts.cvec_layer_first = first;
+                opts.cvec_layer_last = last;
+            } else if (a == "--cvec-start" && i + 1 < argc) {
+                int iv = 0;
+                const std::string v = argv[++i];
+                if (!parse_strict_int(v, iv) || iv < 0) {
+                    std::cerr << "Invalid --cvec-start value: " << v << " (must be integer >= 0)\n";
+                    return 2;
+                }
+                opts.cvec_start = iv;
+                opts.cvec_start_explicit = true;
+            } else if (a == "--cvec-gate" && i + 1 < argc) {
+                const std::string v = argv[++i];
+                if (v != "think" && v != "always") {
+                    std::cerr << "Invalid --cvec-gate value: " << v << " (expected think or always)\n";
+                    return 2;
+                }
+                opts.cvec_gate = v;
+                opts.cvec_gate_explicit = true;
+            } else if (a == "--cvec-deadline" && i + 1 < argc) {
+                int iv = 0;
+                const std::string v = argv[++i];
+                if (!parse_strict_int(v, iv) || iv < 0) {
+                    std::cerr << "Invalid --cvec-deadline value: " << v << " (must be integer >= 0)\n";
+                    return 2;
+                }
+                opts.cvec_deadline = iv;
+                opts.cvec_deadline_explicit = true;
             } else if (a == "--max-tokens" && i + 1 < argc) {
                 max_tokens = std::stoi(argv[++i]);
             } else if (a == "--temp" && i + 1 < argc) {
@@ -2032,6 +2106,9 @@ int main(int argc, char** argv) {
         for (int32_t id : gen) std::printf(" %d", id);
         std::printf("\n");
         return 0;
+    } catch (const std::invalid_argument& e) {
+        std::cerr << "FAIL " << e.what() << "\n";
+        return 2;
     } catch (const std::exception& e) {
         std::cerr << "FAIL " << e.what() << "\n";
         return 1;

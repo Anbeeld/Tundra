@@ -71,7 +71,8 @@ LEGACY_ENV_PREFIX = "STRATA_"
 #: The commands that take the flags. Everything else is left to its own parser.
 COMMANDS = ("serve",)
 #: The variables this module owns, without their prefix.
-ENV_NAMES = ("PARALLEL", "TP", "EP", "OFFLOAD", "EXPERT_PREDICTOR", "CVEC", "CVEC_LAYERS", "SPECDEC",
+ENV_NAMES = ("PARALLEL", "TP", "EP", "OFFLOAD", "EXPERT_PREDICTOR", "CVEC", "CVEC_SCALE_FLAG", "CVEC_LAYERS",
+             "CVEC_START", "CVEC_GATE", "CVEC_DEADLINE", "SPECDEC",
              "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE", "KV_TYPE", "KV_TYPE_FLAG")
 
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
@@ -79,6 +80,7 @@ _PLUGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::.+)?", re.DOTALL)
 _FLOAT32_MAX = 3.4028234663852886e38
 _INTEGER = re.compile(r"[+-]?\d+")
 _VALUE_FLAGS = ("--tp", "--ep", "--offload", "--expert-predictor", "--cvec", "--cvec-scale", "--cvec-layers",
+                "--cvec-start", "--cvec-gate", "--cvec-deadline",
                 "--specdec", "--router-plugin", "--looped-adapter", "--max-context", "--context",
                 "--kv-type", "--kv")
 #: Two spellings of one flag: the value is kept under the first.
@@ -86,7 +88,8 @@ _ALIASES = {"--context": "--max-context", "--kv": "--kv-type"}
 #: The largest context the engine's parser reads (a C int).
 _INT_MAX = 2**31 - 1
 #: Flags that change the --cvec written before them.
-_CVEC_FOLLOWERS = ("--cvec-scale", "--cvec-layers")
+_CVEC_FOLLOWERS = ("--cvec-scale", "--cvec-layers", "--cvec-start", "--cvec-gate", "--cvec-deadline")
+CVEC_GATES = ("think", "always")
 _SWITCHES = {"--no-vision": "vision", "--no-prompt-cache": "prompt_cache", "--no-tools": "tools",
              "--no-thinking": "thinking"}
 
@@ -103,6 +106,9 @@ modular engine options (every model family):
                                a negative scale steers away from the direction
   --cvec-scale SCALE           the scale of the --cvec before it
   --cvec-layers FIRST:LAST     the layers of the --cvec before it (TUNDRA_CVEC_LAYERS)
+  --cvec-start N               reasoning token index to activate additive --cvec (TUNDRA_CVEC_START, default 1024)
+  --cvec-gate think|always     conditional reasoning gate for additive --cvec (TUNDRA_CVEC_GATE, default think)
+  --cvec-deadline N            optional hardened reasoning deadline exit window (TUNDRA_CVEC_DEADLINE, default 0)
   --specdec auto|dflash2|dfly|dspark|mtp|off
                                speculative decoding (TUNDRA_SPECDEC, default auto)
   --router-plugin NAME[:ARG]   a custom expert router hook (TUNDRA_ROUTER_PLUGIN)
@@ -139,6 +145,10 @@ class ControlVec:
     scale: float = 1.0
     layer_begin: int = 0                # the first layer it steers
     layer_end: int = -1                 # the last one; -1 is the model's last layer
+    start: int | None = None            # reasoning token threshold (t_think >= start); None = GGUF/engine default
+    gate: str | None = None             # "think" | "always"; None = GGUF/engine default
+    deadline: int | None = None         # optional hardened deadline exit remaining tokens; None = 0/off
+    scale_explicit: bool = field(default=True, compare=False)
 
     def spec(self) -> str:
         return f"{self.path}:{self.scale!r}"
@@ -209,8 +219,16 @@ class ModularConfig:
             values["EXPERT_PREDICTOR"] = self.expert_predictor
         if self.cvec:
             values["CVEC"] = ";".join(vec.spec() for vec in self.cvec)
+            if any(vec.scale_explicit and vec.scale == 1.0 for vec in self.cvec):
+                values["CVEC_SCALE_FLAG"] = ";".join("1" if vec.scale_explicit else "0" for vec in self.cvec)
             if any(vec.ranged() for vec in self.cvec):      # one entry for each vector, in the same order
                 values["CVEC_LAYERS"] = ";".join(vec.layers() for vec in self.cvec)
+            if any(vec.start is not None for vec in self.cvec):
+                values["CVEC_START"] = ";".join("" if vec.start is None else str(vec.start) for vec in self.cvec)
+            if any(vec.gate is not None for vec in self.cvec):
+                values["CVEC_GATE"] = ";".join("" if vec.gate is None else vec.gate for vec in self.cvec)
+            if any(vec.deadline is not None for vec in self.cvec):
+                values["CVEC_DEADLINE"] = ";".join("" if vec.deadline is None else str(vec.deadline) for vec in self.cvec)
         if self.specdec != "auto":
             values["SPECDEC"] = self.specdec
         if self.router_plugin:
@@ -249,9 +267,15 @@ class ModularConfig:
         if self.expert_predictor:
             argv += ["--expert-predictor", self.expert_predictor]
         for vec in self.cvec:
-            argv += ["--cvec", vec.spec()]
+            argv += ["--cvec", vec.spec() if vec.scale_explicit else vec.path]
             if vec.ranged():
                 argv += ["--cvec-layers", vec.layers()]
+            if vec.start is not None:
+                argv += ["--cvec-start", str(vec.start)]
+            if vec.gate is not None:
+                argv += ["--cvec-gate", vec.gate]
+            if vec.deadline is not None:
+                argv += ["--cvec-deadline", str(vec.deadline)]
         if self.specdec != "auto":
             argv += ["--specdec", self.specdec]
         if self.router_plugin:
@@ -410,17 +434,37 @@ def parse_cvec(text: str) -> ControlVec:
         raise ValueError("a control vector path cannot contain ';'")
     head, colon, tail = text.rpartition(":")
     if not colon or "/" in tail or "\\" in tail:
-        return ControlVec(text)
+        return ControlVec(text, scale_explicit=False)
     if not _NUMBER.fullmatch(tail):
         if len(head) == 1 and head.isascii() and head.isalpha():
-            return ControlVec(text)     # C:steer.gguf
+            return ControlVec(text, scale_explicit=False)     # C:steer.gguf
         raise ValueError(f"the scale after ':' must be a number, got '{tail}'")
     scale = float(tail)
     if not math.isfinite(scale) or abs(scale) > _FLOAT32_MAX:
         raise ValueError(f"the scale must be a finite number, got '{tail}'")
     if not head:
         raise ValueError("a file is expected before ':'")
-    return ControlVec(head, scale + 0.0)
+    return ControlVec(head, scale + 0.0, scale_explicit=True)
+
+
+def parse_nonneg_int(text: str) -> int:
+    text = text.strip()
+    if not _INTEGER.fullmatch(text):
+        raise ValueError(f"a non-negative integer is expected, got '{text}'")
+    value = int(text)
+    if value < 0 or value > _INT_MAX:
+        raise ValueError(f"a non-negative integer is expected, got '{text}'")
+    return value
+
+
+def parse_cvec_gate(text: str) -> str:
+    word = text.strip().lower()
+    if word in ("think", "to=self", "self", "thought", "reasoning",
+                "content_thinking", "<|content_thinking|>", "<think>", "[think]"):
+        return "think"
+    if word == "always":
+        return "always"
+    raise ValueError(f"one of think or always is expected, got '{text.strip()}'")
 
 
 def parse_scale(text: str) -> float:
@@ -589,7 +633,7 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
             continue
         value = value.strip()
         if flag == "--cvec":
-            vectors = (vectors or []) + [[value, None, None]]
+            vectors = (vectors or []) + [[value, None, None, None, None, None]]
         elif flag in _CVEC_FOLLOWERS:
             if flag == "--cvec-layers" and not eq and ":" not in value and i < len(words) \
                     and _INTEGER.fullmatch(value) and _INTEGER.fullmatch(words[i].strip()):
@@ -601,8 +645,14 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
             try:
                 if flag == "--cvec-scale":
                     vectors[-1][1] = parse_scale(value)
-                else:
+                elif flag == "--cvec-layers":
                     vectors[-1][2] = parse_layers(value)
+                elif flag == "--cvec-start":
+                    vectors[-1][3] = parse_nonneg_int(value)
+                elif flag == "--cvec-gate":
+                    vectors[-1][4] = parse_cvec_gate(value)
+                elif flag == "--cvec-deadline":
+                    vectors[-1][5] = parse_nonneg_int(value)
             except ValueError as exc:
                 read.fail(flag, str(exc))
         else:
@@ -668,26 +718,44 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
         elif found:
             config.kv_type, config.kv_type_flag = word, flagged
             config.kv_type_origin = "" if flagged else found[0]
-    if vectors is not None:             # the command line replaces TUNDRA_CVEC and TUNDRA_CVEC_LAYERS
-        for text, scale, layers in vectors:
+    if vectors is not None:             # the command line replaces TUNDRA_CVEC and TUNDRA_CVEC_*
+        for text, scale, layers, start, gate, deadline in vectors:
             vec = read.cvec("--cvec", text, check_files)
             if vec:
                 if scale is not None:
                     vec.scale = scale
+                    vec.scale_explicit = True
                 if layers is not None:
                     vec.layer_begin, vec.layer_end = layers
+                if start is not None:
+                    vec.start = start
+                if gate is not None:
+                    vec.gate = gate
+                if deadline is not None:
+                    vec.deadline = deadline
                 config.cvec.append(vec)
     else:
         found = _env(environ, "CVEC")
+        scale_flags = _env(environ, "CVEC_SCALE_FLAG")
         ranges = _env(environ, "CVEC_LAYERS")
+        starts = _env(environ, "CVEC_START")
+        gates = _env(environ, "CVEC_GATE")
+        deadlines = _env(environ, "CVEC_DEADLINE")
         entries = [item.strip() for item in found[1].split(";") if item.strip()] if found else []
         read_all = True
         for item in entries:
             vec = read.cvec(found[0], item, check_files)
             if vec:
+                if scale_flags is None and vec.scale == 1.0:
+                    vec.scale_explicit = False
                 config.cvec.append(vec)
             else:
                 read_all = False
+        if scale_flags and read_all:
+            parts = [p.strip() for p in scale_flags[1].split(";")]
+            for at, item in enumerate(parts):
+                if at < len(config.cvec) and item in ("0", "1"):
+                    config.cvec[at].scale_explicit = (item == "1")
         if ranges and not found:
             read.fail(ranges[0], f"it names layers of {ENV_PREFIX}CVEC, which is not set")
         elif ranges and read_all:       # one FIRST:LAST for each vector, in order; an empty entry is every layer
@@ -702,6 +770,32 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
                     config.cvec[at].layer_begin, config.cvec[at].layer_end = parse_layers(item)
                 except ValueError as exc:
                     read.fail(ranges[0], str(exc))
+        for env_pair, attr, parser in ((starts, "start", parse_nonneg_int),
+                                       (gates, "gate", parse_cvec_gate),
+                                       (deadlines, "deadline", parse_nonneg_int)):
+            if env_pair and not found:
+                read.fail(env_pair[0], f"it configures {ENV_PREFIX}CVEC, which is not set")
+            elif env_pair and read_all:
+                parts = [p.strip() for p in env_pair[1].split(";")]
+                if len(parts) == 1 and parts[0]:
+                    try:
+                        val = parser(parts[0])
+                    except ValueError as exc:
+                        read.fail(env_pair[0], str(exc))
+                    else:
+                        for vec in config.cvec:
+                            setattr(vec, attr, val)
+                else:
+                    for at, item in enumerate(parts):
+                        if not item:
+                            continue
+                        if at >= len(config.cvec):
+                            read.fail(env_pair[0], "more entries than control vectors")
+                            break
+                        try:
+                            setattr(config.cvec[at], attr, parser(item))
+                        except ValueError as exc:
+                            read.fail(env_pair[0], str(exc))
     found = _env(environ, "DISABLE")
     for item in (found[1].split(",") if found else []):
         name = item.strip().lower().replace("-", "_")

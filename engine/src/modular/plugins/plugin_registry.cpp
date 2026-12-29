@@ -406,14 +406,16 @@ bool load_control_vector_range(const std::string& path, const ModuleManifest& ma
         const bool packed = tensor.name == "directions";
         const int layer = packed ? 0 : direction_layer(tensor.name);
         if (layer < 0) continue;
-        if (tensor.type != kTensorF32 || tensor.dims[0] != width ||
+        const bool is_bf16 = manifest.cvec_mode == "add" && !packed && tensor.type == kTensorBF16;
+        if ((tensor.type != kTensorF32 && !is_bf16) || tensor.dims[0] != width ||
             (packed ? tensor.n_dims != 3 || tensor.dims[2] > kMaxHookLayers || manifest.tensors.size() != 1 :
                       tensor.n_dims < 1 || tensor.n_dims > 2) ||
             (manifest.cvec_mode != "add" && tensor.dims[1] > 64))
-            return reject(error, "tensor '" + tensor.name + "' must be F32 with " + std::to_string(width) +
+            return reject(error, "tensor '" + tensor.name + "' must be F32/BF16 with " + std::to_string(width) +
                                      " values per row");
         const std::uint64_t rows = tensor.dims[1] * tensor.dims[2];
-        if (!rows || rows > SIZE_MAX / width / sizeof(float) || tensor.byte_size != rows * width * sizeof(float) ||
+        const std::size_t elem_size = is_bf16 ? sizeof(std::uint16_t) : sizeof(float);
+        if (!rows || rows > SIZE_MAX / width / sizeof(float) || tensor.byte_size != rows * width * elem_size ||
             tensor.byte_size > manifest.file_size - total_bytes)
             return reject(error, "tensor '" + tensor.name + "' has an unexpected size");
         sources.push_back(Source{&tensor, layer, rows});
@@ -462,11 +464,19 @@ bool load_control_vector_range(const std::string& path, const ModuleManifest& ma
         stream.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
         if (!stream || static_cast<std::size_t>(stream.gcount()) != raw.size())
             return reject(error, "cannot read tensor '" + tensor.name + "' from '" + path + "'");
-        for (std::size_t i = 0; i < raw.size(); i += sizeof(float)) {
-            const std::uint32_t bits = static_cast<std::uint32_t>(raw[i]) | (static_cast<std::uint32_t>(raw[i + 1]) << 8) |
-                                       (static_cast<std::uint32_t>(raw[i + 2]) << 16) |
-                                       (static_cast<std::uint32_t>(raw[i + 3]) << 24);
-            std::memcpy(&out.rows[cursor++], &bits, sizeof(float));
+        if (tensor.type == kTensorBF16) {
+            for (std::size_t i = 0; i < raw.size(); i += sizeof(std::uint16_t)) {
+                const std::uint32_t bits =
+                    (static_cast<std::uint32_t>(raw[i]) | (static_cast<std::uint32_t>(raw[i + 1]) << 8)) << 16;
+                std::memcpy(&out.rows[cursor++], &bits, sizeof(float));
+            }
+        } else {
+            for (std::size_t i = 0; i < raw.size(); i += sizeof(float)) {
+                const std::uint32_t bits = static_cast<std::uint32_t>(raw[i]) | (static_cast<std::uint32_t>(raw[i + 1]) << 8) |
+                                           (static_cast<std::uint32_t>(raw[i + 2]) << 16) |
+                                           (static_cast<std::uint32_t>(raw[i + 3]) << 24);
+                std::memcpy(&out.rows[cursor++], &bits, sizeof(float));
+            }
         }
         for (std::uint64_t r = 0; r < source.rows; ++r)
             out.layers.push_back(source.layer + static_cast<int>(r / tensor.dims[1]));

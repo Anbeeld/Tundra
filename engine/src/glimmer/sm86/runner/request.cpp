@@ -1,4 +1,5 @@
 #include "request.hpp"
+#include "tundra/core/additive_cvec.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,23 @@ bool parse_request(const std::string& line,int capacity,int vocab,
             else if(key=="min_p" && v.is_number() && v>=0 && v<=1)o.min_p=v;
             else if(key=="top_k" && v.is_number_unsigned() && v.get<uint64_t>()<=uint64_t(vocab))o.top_k=v;
             else if(key=="seed" && v.is_number_integer())o.rng.seed(v.get<uint64_t>());
+            else if(key=="cvec" && v.is_boolean()){o.has_cvec_enabled=true;o.cvec_enabled=v;}
+            else if(key=="cvec_scale" && v.is_number() && std::isfinite(v.get<double>()) &&
+                    std::fabs(v.get<double>())<=3.4028234663852886e38){
+                o.has_cvec_scale=true;o.cvec_scale=static_cast<float>(v.get<double>());
+            }
+            else if(key=="cvec_start" && v.is_number_unsigned() && v.get<uint64_t>()<=2147483647ULL){
+                o.has_cvec_start=true;o.cvec_start=v.get<int>();
+            }
+            else if(key=="cvec_gate" && v.is_string()){
+                const std::string gs=v.get<std::string>();
+                tundra::core::CvecGateMode gm=tundra::core::CvecGateMode::Think;
+                if(!tundra::core::parse_cvec_gate(gs, gm))return false;
+                o.has_cvec_gate=true;o.cvec_gate=tundra::core::cvec_gate_name(gm);
+            }
+            else if(key=="cvec_deadline" && v.is_number_unsigned() && v.get<uint64_t>()<=2147483647ULL){
+                o.has_cvec_deadline=true;o.cvec_deadline=v.get<int>();
+            }
             else return false;
         }
         if(o.feedback && !o.stream)return false;

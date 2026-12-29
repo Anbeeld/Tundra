@@ -194,6 +194,16 @@ struct WireSampleOptions {
     int penalty_last_n = 0;
     int pen_from = -1;
     bool ignore_eos = false;
+    bool has_cvec_enabled = false;
+    bool cvec_enabled = true;
+    bool has_cvec_scale = false;
+    float cvec_scale = 0.0f;
+    bool has_cvec_start = false;
+    int cvec_start = 1024;
+    bool has_cvec_gate = false;
+    std::string cvec_gate;
+    bool has_cvec_deadline = false;
+    int cvec_deadline = 0;
 
     constexpr bool penalties_active() const noexcept {
         return penalty_last_n != 0 &&
@@ -315,6 +325,36 @@ inline bool parse_gen_command(const std::string& line, GenCommand& r, std::strin
             r.images.push_back(std::move(decoded));
         } else if (k == "seed") {
             if (!parse_strict_u64(v, r.smp.seed)) { err = "invalid seed"; return false; }
+        } else if (k == "cvec") {
+            if (v == "0" || v == "off" || v == "false") {
+                r.smp.has_cvec_enabled = true;
+                r.smp.cvec_enabled = false;
+            } else if (v == "1" || v == "on" || v == "true") {
+                r.smp.has_cvec_enabled = true;
+                r.smp.cvec_enabled = true;
+            } else {
+                err = "invalid cvec (expected 0 or 1)";
+                return false;
+            }
+        } else if (k == "cvec_scale") {
+            float fv = 0.0f;
+            if (!parse_strict_float(v, fv)) { err = "invalid cvec_scale"; return false; }
+            r.smp.has_cvec_scale = true;
+            r.smp.cvec_scale = fv;
+        } else if (k == "cvec_start") {
+            int iv = 0;
+            if (!parse_strict_int(v, iv) || iv < 0) { err = "invalid cvec_start"; return false; }
+            r.smp.has_cvec_start = true;
+            r.smp.cvec_start = iv;
+        } else if (k == "cvec_gate") {
+            if (v != "think" && v != "always") { err = "invalid cvec_gate (expected think or always)"; return false; }
+            r.smp.has_cvec_gate = true;
+            r.smp.cvec_gate = v;
+        } else if (k == "cvec_deadline") {
+            int iv = 0;
+            if (!parse_strict_int(v, iv) || iv < 0) { err = "invalid cvec_deadline"; return false; }
+            r.smp.has_cvec_deadline = true;
+            r.smp.cvec_deadline = iv;
         }
     }
     if (!parse_strict_csv_ids(f.back(), r.ids, err)) {
@@ -524,6 +564,8 @@ inline int cli_option_arity(const std::string& a) noexcept {
         a == "--max-tokens" || a == "--temp" || a == "--top-k" || a == "--top-p" ||
         a == "--min-p" || a == "--seed" || a == "--ids" || a == "--jobs" ||
         a == "--jobs-out" || a == "--bench-batch" ||
+        a == "--cvec" || a == "--cvec-scale" || a == "--cvec-layers" ||
+        a == "--cvec-start" || a == "--cvec-gate" || a == "--cvec-deadline" ||
         a == "--tier-hot" || a == "--tier-slots" || a == "--chunk" || a == "--draft-tokens") {
         return 1;
     }

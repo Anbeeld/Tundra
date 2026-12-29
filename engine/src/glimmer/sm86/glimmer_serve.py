@@ -73,7 +73,8 @@ class Runner:
             cmd.append("--no-draft")
         if getattr(args, "no_prompt_cache", False):
             cmd.append("--no-prompt-cache")
-        for flag in ("cvec", "cvec_scale", "cvec_layers", "gguf", "draft_gguf", "kv_type", "vram_budget", "ubatch"):
+        for flag in ("cvec", "cvec_scale", "cvec_layers", "cvec_start", "cvec_gate", "cvec_deadline",
+                     "gguf", "draft_gguf", "kv_type", "vram_budget", "ubatch"):
             value = getattr(args, flag, None)
             if value is not None:
                 cmd.extend(["--" + flag.replace("_", "-"), str(value)])
@@ -145,7 +146,8 @@ class Runner:
             ids, images = self.vision.prepare(ids, urls, self.format.tok)
         if len(ids) + limit + 16 > self.args.capacity:
             fail("prompt and output exceed capacity minus 16 reserved tokens")
-        params = {k: request[k] for k in ("temperature", "top_k", "top_p", "min_p", "seed")
+        params = {k: request[k] for k in ("temperature", "top_k", "top_p", "min_p", "seed",
+                                          "cvec", "cvec_scale", "cvec_start", "cvec_gate", "cvec_deadline")
                   if request.get(k) is not None}
         if "seed" in params and (type(params["seed"]) is not int or
                                  not -(2**63) <= params["seed"] < 2**64):
@@ -355,6 +357,9 @@ def main():
     parser.add_argument("--cvec", type=Path)
     parser.add_argument("--cvec-scale", type=float)
     parser.add_argument("--cvec-layers")
+    parser.add_argument("--cvec-start", type=int)
+    parser.add_argument("--cvec-gate", choices=("think", "always"))
+    parser.add_argument("--cvec-deadline", type=int)
     parser.add_argument("--prompt")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18000)

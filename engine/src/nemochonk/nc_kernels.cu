@@ -471,6 +471,30 @@ void nc_wide_write(float* streams, const __nv_bfloat16* update,
     }
 }
 
+__global__ void k_cvec_add(float* __restrict__ streams,
+                           const float* __restrict__ dir,
+                           const float* __restrict__ row_scales,
+                           int scale_cap, int H, int R) {
+    const int blk = static_cast<int>(blockIdx.x);
+    const int t = blk / R;
+    // Slot `scale_cap` holds the uniform-mode flag (non-zero => broadcast row_scales[0];
+    // zero => per-row row_scales[t], zero-padded for t >= scale_cap).
+    const float alpha = (row_scales[scale_cap] != 0.0f)
+        ? row_scales[0]
+        : ((t < scale_cap) ? row_scales[t] : 0.0f);
+    if (alpha == 0.0f) return;
+    float* x = streams + static_cast<int64_t>(blk) * H;
+    for (int h = static_cast<int>(threadIdx.x); h < H; h += static_cast<int>(blockDim.x)) {
+        x[h] = fmaf(alpha, dir[h], x[h]);
+    }
+}
+
+void nc_cvec_add(float* streams, const float* dir, const float* row_scales,
+                 int scale_cap, int T, int H, int R, cudaStream_t stream) {
+    if (!streams || !dir || !row_scales || scale_cap <= 0 || T <= 0 || H <= 0 || R <= 0) return;
+    k_cvec_add<<<T * R, 256, 0, stream>>>(streams, dir, row_scales, scale_cap, H, R);
+}
+
 // ============================================================================
 // 2. RMSNorm, LayerNorm, ClampedReLU2, Elementwise & Fused Projection Splitters
 // ============================================================================

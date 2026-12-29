@@ -33,6 +33,8 @@
 #include "glimmer_protocol.hpp"
 #include "glimmer_runtime_flags.hpp"
 #include "glimmer_suffix.hpp"
+#include <tundra/core/additive_cvec.hpp>
+#include <cuda_bf16.h>
 #include "glimmer_tc16.cuh"
 #include "glimmer_tiled_sm86.cuh"
 #include "glimmer_tiles70.hpp"
@@ -1196,6 +1198,10 @@ struct DeviceWorkspace {
     size_t host_kv_bytes = 0;
     size_t host_kv_pinned_bytes = 0;
 
+    // Strictly-additive control vector buffers (allocated only when --cvec is loaded)
+    float* d_cvec_dir = nullptr;        // [n_layers * H] FP32
+    float* d_cvec_row_scales = nullptr; // [max_rows] FP32 updated dynamically per step (CUDA-graph safe)
+
     size_t alloc_bytes = 0;
 
     template <typename T>
@@ -1404,7 +1410,23 @@ struct BatchSlotRuntime {
     std::vector<int32_t> pen_hist;
     std::vector<int32_t> all_tokens; // prompt + generated tokens held in this slot
     int64_t swa_oldest = 0;          // earliest token still intact in this slot's SWA ring
+    tundra::core::ReasoningGate cvec_gate;
+    uint64_t cvec_cache_key = 0;
 };
+
+__global__ void k_glimmer_cvec_add_f32(float* __restrict__ res,
+                                       const float* __restrict__ dir,
+                                       const float* __restrict__ row_scales,
+                                       int H) {
+    const int row = static_cast<int>(blockIdx.x);
+    const float alpha = row_scales[row];
+    if (alpha == 0.0f) return;
+    float* r = res + static_cast<size_t>(row) * static_cast<size_t>(H);
+    for (int i = static_cast<int>(threadIdx.x); i < H; i += static_cast<int>(blockDim.x)) {
+        const float delta = __bfloat162float(__float2bfloat16(alpha * dir[i]));
+        r[i] = __bfloat162float(__float2bfloat16(r[i] + delta));
+    }
+}
 
 } // namespace
 
@@ -1554,8 +1576,16 @@ struct GlimmerEngine::Impl {
 
     // Solo prompt prefix cache state
     std::vector<int32_t> cached_prompt;
+    uint64_t cached_cvec_key = 0;
+    float prefill_cvec_scale = 0.0f;
     bool kv_corrupted = false;
     int kv_valid_end = 0;
+
+    // Strictly-additive control vector runtime state (tundra.controlvector.add)
+    bool cvec_add_loaded = false;
+    tundra::core::AdditiveCvecData cvec_add;
+    uint64_t cvec_layer_mask = 0;
+    std::vector<float> h_cvec_scales;
     int cur_pos0 = 0;
     int64_t target_swa_oldest = 0;
     int64_t draft_kv_oldest = 0;
@@ -1617,6 +1647,7 @@ struct GlimmerEngine::Impl {
 
     void invalidate_cache() {
         cached_prompt.clear();
+        cached_cvec_key = 0;
         target_swa_oldest = 0;
         draft_kv_oldest = 0;
         draft_kv_valid_from = 0;
@@ -2800,6 +2831,47 @@ struct GlimmerEngine::Impl {
         h_tok_ids.alloc(static_cast<size_t>(std::max(kMaxChunk, kMaxSoloVerify)));
         h_out_ids.alloc(static_cast<size_t>(std::max(kMaxSoloVerify, 64)));
         h_out_acc.alloc(static_cast<size_t>(kMaxSoloVerify));
+
+        // 10b. Optional strictly-additive control vector (tundra.controlvector.add)
+        if (!options.cvec_path.empty()) {
+            std::string cerr;
+            if (!tundra::core::load_additive_cvec_gguf(
+                    options.cvec_path, H, cfg.n_layers,
+                    options.cvec_layer_first, options.cvec_layer_last,
+                    cvec_add, cerr)) {
+                throw std::invalid_argument(cerr);
+            }
+            if (!tundra::core::validate_cvec_family_compat(
+                    cvec_add, tundra::core::ReasoningDialect::MuseAtem,
+                    cfg.n_layers, cfg.vocab_size, cerr)) {
+                throw std::invalid_argument(cerr);
+            }
+            float alpha_check = 0.0f;
+            if (!cvec_add.compute_effective_alpha(options.cvec_scale, options.cvec_scale_explicit, alpha_check, cerr)) {
+                throw std::invalid_argument(cerr);
+            }
+            cvec_layer_mask = 0;
+            for (int l = 0; l < cfg.n_layers && l < 64; ++l) {
+                if (cvec_add.has_layer[static_cast<size_t>(l)]) cvec_layer_mask |= (1ULL << l);
+            }
+            const size_t dir_elems = static_cast<size_t>(cfg.n_layers) * static_cast<size_t>(H);
+            const size_t max_rows = static_cast<size_t>(std::max(kMaxChunk, std::max(kMaxSoloVerify, 64)));
+            h_cvec_scales.assign(max_rows, 0.0f);
+            for (int d = 0; d < model.num_gpus; ++d) {
+                GLIMMER_CUDA_CHECK(cudaSetDevice(d));
+                ws[d].d_cvec_dir = ws[d].alloc<float>(dir_elems);
+                ws[d].d_cvec_row_scales = ws[d].alloc<float>(max_rows);
+                GLIMMER_CUDA_CHECK(cudaMemcpy(
+                    ws[d].d_cvec_dir, cvec_add.direction_f32.data(),
+                    dir_elems * sizeof(float), cudaMemcpyHostToDevice));
+                GLIMMER_CUDA_CHECK(cudaMemset(ws[d].d_cvec_row_scales, 0, max_rows * sizeof(float)));
+            }
+            GLIMMER_CUDA_CHECK(cudaSetDevice(0));
+            cvec_add_loaded = true;
+            tundra::core::ReasoningGate def_gate;
+            configure_cvec_gate(def_gate, SampleOptions{}, 0);
+            def_gate.log_loaded("glimmer", cvec_add);
+        }
         {
             rt_info.embed_qtype = model.tok_embd.qtype;
             if (model.num_gpus == 1 && embed_qtype_gpu_supported(model.tok_embd.qtype, cfg.n_embd) &&
@@ -5049,6 +5121,89 @@ struct GlimmerEngine::Impl {
         prof_op_cat = -1;
     }
 
+    void configure_cvec_gate(tundra::core::ReasoningGate& gate,
+                             const SampleOptions& sopts,
+                             int max_new_tokens) const {
+        if (!cvec_add_loaded) {
+            gate.configure(tundra::core::ReasoningDialect::MuseAtem,
+                           tundra::core::CvecGateMode::Think,
+                           0.0f, 0.0f, 1024, 0, false);
+            return;
+        }
+        const bool enabled = sopts.has_cvec_enabled ? sopts.cvec_enabled : true;
+        const float def_scale = cvec_add.resolve_scale(options.cvec_scale, options.cvec_scale_explicit);
+        const float scale = sopts.has_cvec_scale ? sopts.cvec_scale : def_scale;
+        const bool sc_explicit = sopts.has_cvec_scale || options.cvec_scale_explicit;
+        float alpha = 0.0f;
+        if (enabled) {
+            std::string aerr;
+            if (!cvec_add.compute_effective_alpha(scale, sc_explicit, alpha, aerr)) {
+                throw std::invalid_argument(aerr);
+            }
+        }
+        const int32_t def_start = cvec_add.resolve_t_start(options.cvec_start, options.cvec_start_explicit);
+        const int32_t t_start = sopts.has_cvec_start ? sopts.cvec_start : def_start;
+        tundra::core::CvecGateMode gm = tundra::core::CvecGateMode::Think;
+        if (options.cvec_gate_explicit) {
+            (void)tundra::core::parse_cvec_gate(options.cvec_gate, gm);
+        } else if (!cvec_add.gate_hint.empty()) {
+            (void)tundra::core::parse_cvec_gate(cvec_add.gate_hint, gm);
+        }
+        if (sopts.has_cvec_gate) {
+            (void)tundra::core::parse_cvec_gate(sopts.cvec_gate, gm);
+        }
+        const int32_t def_dl = cvec_add.resolve_deadline(options.cvec_deadline, options.cvec_deadline_explicit);
+        const int32_t deadline = sopts.has_cvec_deadline ? sopts.cvec_deadline : def_dl;
+        gate.configure(tundra::core::ReasoningDialect::MuseAtem, gm, scale, alpha, t_start, deadline, enabled,
+                       cvec_add.default_t_ramp);
+        gate.apply_metadata_delimiters(cvec_add);
+        gate.reset(max_new_tokens);
+    }
+
+    void upload_cvec_scales(const float* scales, int n) {
+        if (!cvec_add_loaded || n <= 0) return;
+        for (int d = 0; d < model.num_gpus; ++d) {
+            GLIMMER_CUDA_CHECK(cudaSetDevice(d));
+            GLIMMER_CUDA_CHECK(cudaMemcpyAsync(
+                ws[d].d_cvec_row_scales, scales,
+                static_cast<size_t>(n) * sizeof(float),
+                cudaMemcpyHostToDevice, ws[d].stream));
+        }
+        GLIMMER_CUDA_CHECK(cudaSetDevice(0));
+    }
+
+    void upload_cvec_uniform(float scale, int n) {
+        if (!cvec_add_loaded || n <= 0) return;
+        if (static_cast<int>(h_cvec_scales.size()) < n) {
+            h_cvec_scales.resize(static_cast<size_t>(n), 0.0f);
+        }
+        std::fill_n(h_cvec_scales.data(), n, scale);
+        upload_cvec_scales(h_cvec_scales.data(), n);
+    }
+
+    void apply_additive_cvec_post_ffn(DeviceWorkspace& w, int l, int T, const float* next_w, bool emit_next_q8) {
+        if (!cvec_add_loaded || l >= 64 || ((cvec_layer_mask >> l) & 1ULL) == 0ULL) return;
+        const auto& cfg = model.cfg;
+        const int H = cfg.n_embd;
+        k_glimmer_cvec_add_f32<<<static_cast<unsigned>(T), 256, 0, w.stream>>>(
+            w.res, w.d_cvec_dir + static_cast<size_t>(l) * static_cast<size_t>(H),
+            w.d_cvec_row_scales, H);
+        if (next_w != nullptr) {
+            if (emit_next_q8) {
+                kernels::launch_rmsnorm_q8_1(
+                    w.res, next_w, w.x_norm,
+                    reinterpret_cast<kernels::Q81BlockRaw*>(w.q8_1),
+                    T, H, cfg.rms_eps, w.stream);
+                w.q8_1_valid = true;
+            } else {
+                kernels::launch_rmsnorm(
+                    w.res, next_w, w.x_norm, T, H, cfg.rms_eps, w.stream);
+                w.q8_1_valid = false;
+            }
+            w.x_f16_fmt = ActBufFormat::Invalid;
+        }
+    }
+
     void run_ffn_and_post_norm(DeviceWorkspace& w, int l, const GlimmerLayerWeights& lw,
                                int T, const float* next_w, bool is_batched_decode,
                                bool emit_next_q8 = false) {
@@ -5071,6 +5226,7 @@ struct GlimmerEngine::Impl {
                 w.q8_1_valid = false;
                 w.x_f16_fmt = ActBufFormat::Invalid;
             }
+            apply_additive_cvec_post_ffn(w, l, T, next_w, emit_next_q8);
             return;
         }
 
@@ -5187,6 +5343,7 @@ struct GlimmerEngine::Impl {
             w.q8_1_valid = false;
             w.x_f16_fmt = ActBufFormat::Invalid;
         }
+        apply_additive_cvec_post_ffn(w, l, T, next_w, emit_next_q8);
         GLIMMER_CUDA_CHECK(cudaEventRecord(w.ev_cpu_y_consumed[slot].get(), w.stream));
         w.slot_y_consumed_pending[slot] = true;
     }
@@ -7724,6 +7881,10 @@ struct GlimmerEngine::Impl {
         auto& st = batch_slots_state[static_cast<size_t>(slot)];
         if (st.active) batch_cancel_impl(slot);
         if (slot == 0) invalidate_cache();
+        configure_cvec_gate(st.cvec_gate, opts, max_tokens);
+        st.cvec_cache_key = cvec_add_loaded ? st.cvec_gate.cache_key(cvec_add.digest) : 0ULL;
+        const auto cvec_prompt_tr = st.cvec_gate.ingest_prompt(prompt_ids.data(), prompt_ids.size());
+        if (cvec_add_loaded) st.cvec_gate.log_transition("glimmer", cvec_prompt_tr, -1);
 
         // Solo C1 fallback when paged_batch_active == false (parallel_slots == 1).
         if (!paged_batch_active) {
@@ -7740,6 +7901,7 @@ struct GlimmerEngine::Impl {
                 const bool is_last = (off + chunk == n_prompt);
                 const LogitMode lm = is_last ? (greedy_fast ? LogitMode::LastGreedyArgmax : LogitMode::LastRaw)
                                              : LogitMode::None;
+                if (cvec_add_loaded) upload_cvec_uniform(st.cvec_gate.current_scale(true), chunk);
                 forward_target(prompt_ids.data() + off, chunk, off, lm, false);
             }
             st.opts = opts;
@@ -7756,6 +7918,16 @@ struct GlimmerEngine::Impl {
                 tok = next_token(0, opts, st.rng);
             }
             if (pen_on) st.pen_hist.push_back(tok);
+            if (cvec_add_loaded) {
+                int32_t forced_tok = 0;
+                bool just_trig = false;
+                if (st.cvec_gate.poll_deadline_token(forced_tok, just_trig)) {
+                    if (just_trig) st.cvec_gate.log_deadline("glimmer");
+                    tok = forced_tok;
+                }
+                const auto tr = st.cvec_gate.on_generated_token(tok);
+                st.cvec_gate.log_transition("glimmer", tr, tok);
+            }
 
             out_first_token = tok;
             out_prompt_ms = (now_sec() - t0) * 1000.0;
@@ -7790,6 +7962,7 @@ struct GlimmerEngine::Impl {
         for (int s = 0; s < parallel_slots; ++s) {
             if (s == slot) continue;
             const auto& cand = batch_slots_state[static_cast<size_t>(s)];
+            if (cand.cvec_cache_key != st.cvec_cache_key) continue;
             const int cand_kv_len = std::min(cand.pos, static_cast<int>(cand.all_tokens.size()));
             if (cand_kv_len <= 0) continue;
             const int cand_lim = std::min(max_share_lim, cand_kv_len);
@@ -7833,6 +8006,7 @@ struct GlimmerEngine::Impl {
         const int prefix_end = (reused < n_prompt - 1) ? (n_prompt - 1) : reused;
         for (int off = reused; off < prefix_end; off += batch_prefill_chunk) {
             const int chunk = std::min(batch_prefill_chunk, prefix_end - off);
+            if (cvec_add_loaded) upload_cvec_uniform(st.cvec_gate.current_scale(true), chunk);
             if (!forward_paged_tokens_slot(slot, prompt_ids.data() + off, chunk, off, LogitMode::None, false, out_err)) {
                 kv_pool.release_from(slot, 0, batch_fence);
                 GLIMMER_CUDA_CHECK(cudaSetDevice(0));
@@ -7847,6 +8021,7 @@ struct GlimmerEngine::Impl {
         }
         {
             const LogitMode lm = greedy_fast ? LogitMode::LastGreedyArgmax : LogitMode::LastRaw;
+            if (cvec_add_loaded) upload_cvec_uniform(st.cvec_gate.current_scale(true), 1);
             if (!forward_paged_tokens_slot(slot, prompt_ids.data() + (n_prompt - 1), 1, n_prompt - 1, lm, false, out_err)) {
                 kv_pool.release_from(slot, 0, batch_fence);
                 GLIMMER_CUDA_CHECK(cudaSetDevice(0));
@@ -7874,9 +8049,19 @@ struct GlimmerEngine::Impl {
             tok = next_token(0, opts, st.rng);
         }
         if (pen_on) st.pen_hist.push_back(tok);
+        if (cvec_add_loaded) {
+            int32_t forced_tok = 0;
+            bool just_trig = false;
+            if (st.cvec_gate.poll_deadline_token(forced_tok, just_trig)) {
+                if (just_trig) st.cvec_gate.log_deadline("glimmer");
+                tok = forced_tok;
+            }
+            const auto tr = st.cvec_gate.on_generated_token(tok);
+            st.cvec_gate.log_transition("glimmer", tr, tok);
+        }
 
-        // Publish immutable full prompt pages into Radix prefix cache.
-        if (n_prompt >= 64) {
+        // Publish immutable full prompt pages into Radix prefix cache (isolated from non-zero additive cvec keys).
+        if (n_prompt >= 64 && (!cvec_add_loaded || st.cvec_cache_key == 0ULL)) {
             kv_pool.publish_radix_prefix(slot, prompt_ids.data(), n_prompt);
         }
 
@@ -7925,14 +8110,30 @@ struct GlimmerEngine::Impl {
             const bool pen_on = st.opts.penalties_active();
             const bool greedy_fast = (st.opts.temperature <= 0.0f && !pen_on);
             ensure_kv_mapped(std::min(max_ctx, st.pos + 1));
+            int32_t forced_tok = 0;
+            bool just_trig = false;
+            const bool have_forced = cvec_add_loaded && st.cvec_gate.poll_deadline_token(forced_tok, just_trig);
+            if (have_forced && just_trig) st.cvec_gate.log_deadline("glimmer");
+            if (cvec_add_loaded) {
+                upload_cvec_uniform(st.cvec_gate.current_scale(false), 1);
+                st.cvec_gate.note_decode_step(false);
+            }
             forward_target(&st.last_token, 1, st.pos,
-                           greedy_fast ? LogitMode::LastGreedyArgmax : LogitMode::LastRaw, false);
+                           have_forced ? LogitMode::None
+                                       : (greedy_fast ? LogitMode::LastGreedyArgmax : LogitMode::LastRaw),
+                           false);
             int32_t tok = 0;
-            if (greedy_fast) {
+            if (have_forced) {
+                tok = forced_tok;
+            } else if (greedy_fast) {
                 tok = read_argmax_one();
             } else {
                 if (pen_on) apply_penalties_gpu(0, 1, st.pen_hist, nullptr, st.opts);
                 tok = next_token(0, st.opts, st.rng);
+            }
+            if (cvec_add_loaded) {
+                const auto tr = st.cvec_gate.on_generated_token(tok);
+                st.cvec_gate.log_transition("glimmer", tr, tok);
             }
             st.pos += 1;
             st.generated += 1;
@@ -7948,6 +8149,7 @@ struct GlimmerEngine::Impl {
             step.generated = st.generated;
             step.decode_ms = (now_sec() - st.decode_start_s) * 1000.0;
             if (hit_eos || hit_len) {
+                if (cvec_add_loaded) st.cvec_gate.log_summary("glimmer");
                 step.finished = true;
                 step.finish_reason = hit_eos ? "stop" : "length";
                 st.active = false;
@@ -8018,6 +8220,18 @@ struct GlimmerEngine::Impl {
         (void)bidx;
 
         GLIMMER_CUDA_CHECK(cudaSetDevice(0));
+        if (cvec_add_loaded) {
+            if (static_cast<int>(h_cvec_scales.size()) < B_exec) {
+                h_cvec_scales.resize(static_cast<size_t>(B_exec), 0.0f);
+            }
+            for (int i = 0; i < B_run; ++i) {
+                auto& st = batch_slots_state[static_cast<size_t>(step_slots[static_cast<size_t>(i)])];
+                h_cvec_scales[static_cast<size_t>(i)] = st.cvec_gate.current_scale(false);
+                st.cvec_gate.note_decode_step(false);
+            }
+            for (int i = B_run; i < B_exec; ++i) h_cvec_scales[static_cast<size_t>(i)] = 0.0f;
+            upload_cvec_scales(h_cvec_scales.data(), B_exec);
+        }
         GLIMMER_CUDA_CHECK(cudaMemcpyAsync(
             w.d_slot_ids, h_slot_ids.get(), static_cast<size_t>(B_exec) * sizeof(int32_t),
             cudaMemcpyHostToDevice, w.stream));
@@ -8146,7 +8360,17 @@ struct GlimmerEngine::Impl {
         for (int i = 0; i < B_run; ++i) {
             const int s = step_slots[static_cast<size_t>(i)];
             auto& st = batch_slots_state[static_cast<size_t>(s)];
-            const int32_t tok = h_batch_tokens.get()[i];
+            int32_t tok = h_batch_tokens.get()[i];
+            if (cvec_add_loaded) {
+                int32_t forced_tok = 0;
+                bool just_trig = false;
+                if (st.cvec_gate.poll_deadline_token(forced_tok, just_trig)) {
+                    if (just_trig) st.cvec_gate.log_deadline("glimmer");
+                    tok = forced_tok;
+                }
+                const auto tr = st.cvec_gate.on_generated_token(tok);
+                st.cvec_gate.log_transition("glimmer", tr, tok);
+            }
             st.pos += 1;
             const int64_t evicted = static_cast<int64_t>(st.pos) - batch_swa_cap;
             if (evicted > st.swa_oldest) st.swa_oldest = evicted;
@@ -8164,6 +8388,7 @@ struct GlimmerEngine::Impl {
             step.generated = st.generated;
             step.decode_ms = (now_sec() - st.decode_start_s) * 1000.0;
             if (hit_eos || hit_len) {
+                if (cvec_add_loaded) st.cvec_gate.log_summary("glimmer");
                 step.finished = true;
                 step.finish_reason = hit_eos ? "stop" : "length";
                 st.active = false;
@@ -8295,6 +8520,23 @@ void GlimmerEngine::invalidate_cache() {
     impl_->invalidate_cache();
 }
 
+void GlimmerEngine::set_cvec_prefill_scale(const SampleOptions& opts, int max_tokens) {
+    if (!impl_->cvec_add_loaded) {
+        impl_->prefill_cvec_scale = 0.0f;
+        return;
+    }
+    tundra::core::ReasoningGate g;
+    impl_->configure_cvec_gate(g, opts, max_tokens);
+    impl_->prefill_cvec_scale = g.current_scale(true);
+}
+
+bool GlimmerEngine::cached_cvec_key_matches(const SampleOptions& opts, int max_tokens) const {
+    if (!impl_->cvec_add_loaded) return true;
+    tundra::core::ReasoningGate g;
+    impl_->configure_cvec_gate(g, opts, max_tokens);
+    return impl_->cached_cvec_key == g.cache_key(impl_->cvec_add.digest);
+}
+
 int GlimmerEngine::match_cached_prefix(const std::vector<int32_t>& expanded_ids, bool reuse_prefix,
                                        const std::function<int(int)>& clamp_fn) const {
     if (impl_->paged_batch_active && impl_->batch_active_count_impl() > 0) return 0;
@@ -8406,6 +8648,7 @@ void GlimmerEngine::prefill_tokens(const int32_t* token_ids, int T, int pos0,
     const int chunk_cap = impl_->solo_prefill_chunk_cap();
     for (int off = 0; off < T; off += chunk_cap) {
         const int chunk = std::min(chunk_cap, T - off);
+        if (impl_->cvec_add_loaded) impl_->upload_cvec_uniform(impl_->prefill_cvec_scale, chunk);
         impl_->forward_target(token_ids + off, chunk, pos0 + off, LogitMode::None, impl_->model.df_cfg.enabled);
         if (impl_->model.df_cfg.enabled) {
             impl_->ingest_draft_taps(chunk, pos0 + off);
@@ -8456,6 +8699,7 @@ void GlimmerEngine::ingest_embeddings(const float* emb_f32, int T, int pos0,
     const int chunk_cap = impl_->solo_prefill_chunk_cap();
     for (int off = 0; off < T; off += chunk_cap) {
         const int chunk = std::min(chunk_cap, T - off);
+        if (impl_->cvec_add_loaded) impl_->upload_cvec_uniform(impl_->prefill_cvec_scale, chunk);
         impl_->forward_target_embeddings(
             emb_f32 + static_cast<size_t>(off) * static_cast<size_t>(impl_->model.cfg.n_embd),
             chunk, pos0 + off, LogitMode::None, impl_->model.df_cfg.enabled);
@@ -8664,8 +8908,17 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
     const bool greedy_fast = (opts.temperature <= 0.0f && !pen_on);
     impl_->ensure_kv_mapped(start_pos + n_prompt + max_tokens + (use_dflash ? impl_->model.df_cfg.block_size : 0));
 
+    tundra::core::ReasoningGate cvec_gate;
+    impl_->configure_cvec_gate(cvec_gate, opts, max_tokens);
+    const uint64_t req_cvec_key = impl_->cvec_add_loaded ? cvec_gate.cache_key(impl_->cvec_add.digest) : 0ULL;
+    const auto& gate_prompt = (penalty_prompt_override != nullptr && !penalty_prompt_override->empty())
+                                  ? *penalty_prompt_override
+                                  : prompt_ids;
+    const auto cvec_prompt_tr = cvec_gate.ingest_prompt(gate_prompt.data(), gate_prompt.size());
+    if (impl_->cvec_add_loaded) cvec_gate.log_transition("glimmer", cvec_prompt_tr, -1);
+
     int cached = 0;
-    if (pos0_override < 0 && reuse_prefix) {
+    if (pos0_override < 0 && reuse_prefix && impl_->cached_cvec_key == req_cvec_key) {
         cached = match_cached_prefix(prompt_ids, true);
     }
     if (cached == 0 && start_pos == 0) {
@@ -8733,6 +8986,7 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
         const LogitMode lm = is_last ? (greedy_fast ? LogitMode::LastGreedyArgmax : LogitMode::LastRaw)
                                      : LogitMode::None;
         const double tp0 = prof ? now_sec() : 0.0;
+        if (impl_->cvec_add_loaded) impl_->upload_cvec_uniform(cvec_gate.current_scale(true), chunk);
         impl_->forward_target(prompt_ids.data() + off, chunk, pos, lm, need_taps);
         if (prof) {
             cudaSetDevice(impl_->model.num_gpus - 1);
@@ -8824,19 +9078,33 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
 
     std::vector<int32_t> generated;
     generated.reserve(static_cast<size_t>(max_tokens));
+    if (impl_->cvec_add_loaded) {
+        int32_t forced_tok = 0;
+        bool just_trig = false;
+        if (cvec_gate.poll_deadline_token(forced_tok, just_trig)) {
+            if (just_trig) cvec_gate.log_deadline("glimmer");
+            tok = forced_tok;
+        }
+        const auto tr = cvec_gate.on_generated_token(tok);
+        cvec_gate.log_transition("glimmer", tr, tok);
+    }
     generated.push_back(tok);
     stats.rounds = 1;
 
     if (on_delta && !on_delta({tok})) {
+        if (impl_->cvec_add_loaded) cvec_gate.log_summary("glimmer");
         if (cache_prefix_override != nullptr) {
             impl_->cached_prompt = *cache_prefix_override;
+            impl_->cached_cvec_key = req_cvec_key;
             impl_->kv_valid_end = static_cast<int>(impl_->cached_prompt.size());
         } else if (pos0_override < 0) {
             impl_->cached_prompt = prompt_ids;
+            impl_->cached_cvec_key = req_cvec_key;
             impl_->kv_valid_end = static_cast<int>(impl_->cached_prompt.size());
         } else {
             impl_->release_solo_paged_slot0();
             impl_->cached_prompt.clear();
+            impl_->cached_cvec_key = 0;
             impl_->target_swa_oldest = 0;
             impl_->draft_kv_oldest = 0;
             impl_->draft_kv_valid_from = 0;
@@ -8868,12 +9136,23 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
 
     auto emit_one_width1 = [&](bool capture_taps) -> bool {
         impl_->ensure_kv_mapped(pos + 1);
+        int32_t forced_tok = 0;
+        bool just_trig = false;
+        const bool have_forced = impl_->cvec_add_loaded && cvec_gate.poll_deadline_token(forced_tok, just_trig);
+        if (have_forced && just_trig) cvec_gate.log_deadline("glimmer");
+        if (impl_->cvec_add_loaded) {
+            impl_->upload_cvec_uniform(cvec_gate.current_scale(false), 1);
+            cvec_gate.note_decode_step(false);
+        }
         impl_->forward_target(&tok, 1, pos,
-                              greedy_fast ? LogitMode::LastGreedyArgmax : LogitMode::LastRaw,
+                              have_forced ? LogitMode::None
+                                          : (greedy_fast ? LogitMode::LastGreedyArgmax : LogitMode::LastRaw),
                               capture_taps);
         if (capture_taps) impl_->ingest_draft_taps(1, pos);
         int32_t next_tok = 0;
-        if (greedy_fast) {
+        if (have_forced) {
+            next_tok = forced_tok;
+        } else if (greedy_fast) {
             next_tok = impl_->read_argmax_one();
         } else {
             if (pen_on) impl_->apply_penalties_gpu(0, 1, pen_hist, nullptr, opts);
@@ -8893,6 +9172,10 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
         }
         ++pos;
         tok = next_tok;
+        if (impl_->cvec_add_loaded) {
+            const auto tr = cvec_gate.on_generated_token(tok);
+            cvec_gate.log_transition("glimmer", tr, tok);
+        }
         generated.push_back(tok);
         if (pen_on) pen_hist.push_back(tok);
         if (suffix_active) impl_->suffix.commit(1, &tok, -1);
@@ -8908,7 +9191,7 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
     if (use_dflash) {
         const int df_verify_w = std::min(impl_->draft_offer_k + 1, impl_->model.df_cfg.block_size);
         const bool can_cond_loop =
-            condloop::available() && greedy_fast && !impl_->has_cpu_ffn &&
+            condloop::available() && greedy_fast && !impl_->has_cpu_ffn && !impl_->cvec_add_loaded &&
             !impl_->model.selector_on_host && impl_->can_gpu_embed() && impl_->model.num_gpus == 1 &&
             !impl_->paged_batch_active && df_verify_w == condloop::kBlockSize &&
             !prof && !impl_->prof_ops_active &&
@@ -8920,8 +9203,9 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
                pos < impl_->max_ctx) {
             const int rem_ctx = impl_->max_ctx - pos;
             const int rem_gen = max_tokens - static_cast<int>(generated.size());
-            // Clean width-1 tail when fewer than df_verify_w slots remain before max_ctx (or 1 token left).
-            if (rem_ctx < df_verify_w || rem_gen <= 1) {
+            // Clean width-1 tail when fewer than df_verify_w slots remain before max_ctx (or 1 token left, or deadline exit active).
+            const bool near_cvec_deadline = impl_->cvec_add_loaded && cvec_gate.near_deadline(df_verify_w);
+            if (rem_ctx < df_verify_w || rem_gen <= 1 || near_cvec_deadline) {
                 if (!emit_one_width1(/*capture_taps=*/true)) break;
                 continue;
             }
@@ -9093,6 +9377,11 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
             const double t1 = prof ? now_sec() : 0.0;
 
             impl_->ensure_kv_mapped(pos + W);
+            if (impl_->cvec_add_loaded) {
+                std::vector<float> vscales(static_cast<size_t>(W), 0.0f);
+                cvec_gate.fill_verify_scales(draft_ids.data(), W, vscales.data(), false);
+                impl_->upload_cvec_scales(vscales.data(), W);
+            }
             impl_->forward_target(draft_ids.data(), W, pos,
                                   greedy_fast ? LogitMode::AllGreedyArgmax : LogitMode::AllRaw,
                                   /*capture_taps=*/true);
@@ -9148,6 +9437,11 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
                 const int32_t t = (i < accepted) ? draft_ids[static_cast<size_t>(i + 1)]
                                                  : verified[static_cast<size_t>(accepted)];
                 if (static_cast<int>(generated.size()) < max_tokens) {
+                    if (impl_->cvec_add_loaded) {
+                        cvec_gate.note_decode_step(false);
+                        const auto tr = cvec_gate.on_generated_token(t);
+                        cvec_gate.log_transition("glimmer", tr, t);
+                    }
                     generated.push_back(t);
                     step_tokens.push_back(t);
                     if (i < accepted) ++retained_accepted;
@@ -9196,7 +9490,8 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
             } else if (sp.has_draft()) {
                 W = SuffixDrafter::adaptive_width(1 + sp.draft_len, std::min(max_allowed_width, 16));
             }
-            if (W < 2) {
+            const bool near_cvec_deadline = impl_->cvec_add_loaded && cvec_gate.near_deadline(W);
+            if (W < 2 || near_cvec_deadline) {
                 impl_->suffix.tick_dflash_round();
                 if (!emit_one_width1(/*capture_taps=*/false)) break;
                 continue;
@@ -9213,6 +9508,11 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
 
             ++stats.suffix_rounds;
             impl_->ensure_kv_mapped(pos + W);
+            if (impl_->cvec_add_loaded) {
+                std::vector<float> vscales(static_cast<size_t>(W), 0.0f);
+                cvec_gate.fill_verify_scales(draft_ids.data(), W, vscales.data(), false);
+                impl_->upload_cvec_scales(vscales.data(), W);
+            }
             impl_->forward_target(draft_ids.data(), W, pos,
                                   greedy_fast ? LogitMode::AllGreedyArgmax : LogitMode::AllRaw,
                                   /*capture_taps=*/false);
@@ -9249,6 +9549,11 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
                 const int32_t t = (i < accepted) ? draft_ids[static_cast<size_t>(i + 1)]
                                                  : verified[static_cast<size_t>(accepted)];
                 if (static_cast<int>(generated.size()) < max_tokens) {
+                    if (impl_->cvec_add_loaded) {
+                        cvec_gate.note_decode_step(false);
+                        const auto tr = cvec_gate.on_generated_token(t);
+                        cvec_gate.log_transition("glimmer", tr, t);
+                    }
                     generated.push_back(t);
                     step_tokens.push_back(t);
                     if (i < accepted) ++retained_accepted;
@@ -9328,17 +9633,22 @@ std::vector<int32_t> GlimmerEngine::generate_with_prefix_cache(
         }
     }
 
+    if (impl_->cvec_add_loaded) cvec_gate.log_summary("glimmer");
+
     if (cache_prefix_override != nullptr) {
         impl_->cached_prompt = *cache_prefix_override;
         impl_->cached_prompt.insert(impl_->cached_prompt.end(), generated.begin(), generated.end() - 1);
+        impl_->cached_cvec_key = req_cvec_key;
         impl_->kv_valid_end = static_cast<int>(impl_->cached_prompt.size());
     } else if (pos0_override < 0) {
         impl_->cached_prompt = prompt_ids;
         impl_->cached_prompt.insert(impl_->cached_prompt.end(), generated.begin(), generated.end() - 1);
+        impl_->cached_cvec_key = req_cvec_key;
         impl_->kv_valid_end = static_cast<int>(impl_->cached_prompt.size());
     } else {
         impl_->release_solo_paged_slot0();
         impl_->cached_prompt.clear();
+        impl_->cached_cvec_key = 0;
         impl_->target_swa_oldest = 0;
         impl_->draft_kv_oldest = 0;
         impl_->draft_kv_valid_from = 0;

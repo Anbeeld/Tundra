@@ -274,6 +274,92 @@ class OtherFamilies(unittest.TestCase):
             args = modular_env.apply(cfg, asked("--cvec", "a.gguf:0.7", "--cvec-layers", "1:9"))["args"]
             self.assertEqual(args[-6:], ["--cvec", at("a.gguf"), "--cvec-scale", "0.7", "--cvec-layers", "1:9"])
 
+    def test_additive_cvec_flags_forwarded_across_four_families(self):
+        env = asked("--cvec", "add.gguf", "--cvec-scale", "2.5", "--cvec-start", "1024",
+                    "--cvec-gate", "think", "--cvec-deadline", "16")
+        q_args = modular_env.apply(QWEN4, env)["args"]
+        self.assertEqual(pair(q_args, "--cvec-start"), ["--cvec-start", "1024"])
+        self.assertEqual(pair(q_args, "--cvec-gate"), ["--cvec-gate", "think"])
+        self.assertEqual(pair(q_args, "--cvec-deadline"), ["--cvec-deadline", "16"])
+        for base, exe in ((GLIMMER, "tundra-glimmer-sm86"), (NANO, "tundra-nemochonk-sm86"), (INKLING, "tundra-inkling")):
+            args = modular_env.apply(dict(base, exe=exe), env)["args"]
+            self.assertEqual(pair(args, "--cvec"), ["--cvec", at("add.gguf")])
+            self.assertEqual(pair(args, "--cvec-scale"), ["--cvec-scale", "2.5"])
+            self.assertEqual(pair(args, "--cvec-start"), ["--cvec-start", "1024"])
+            self.assertEqual(pair(args, "--cvec-gate"), ["--cvec-gate", "think"])
+            self.assertEqual(pair(args, "--cvec-deadline"), ["--cvec-deadline", "16"])
+        # Plain --cvec without explicit scale lets additive GGUF metadata default apply.
+        plain_env = asked("--cvec", "add.gguf", "--cvec-start", "512")
+        for base, exe in ((GLIMMER, "tundra-glimmer-sm86"), (NANO, "tundra-nemochonk-sm86"), (INKLING, "tundra-inkling")):
+            args = modular_env.apply(dict(base, exe=exe), plain_env)["args"]
+            self.assertEqual(pair(args, "--cvec"), ["--cvec", at("add.gguf")])
+            self.assertNotIn("--cvec-scale", args)
+            self.assertEqual(pair(args, "--cvec-start"), ["--cvec-start", "512"])
+
+    @staticmethod
+    def _write_additive_cvec(path: Path, scope: str = "layer") -> None:
+        import struct
+        kvs = [
+            ("general.architecture", "tundra.controlvector.add"),
+            ("tundra.cvec.mode", "add"),
+            ("tundra.cvec.scope", scope),
+        ]
+        buf = bytearray(b"GGUF")
+        buf += struct.pack("<IQQ", 3, 0, len(kvs) + 1)
+        for k, v in kvs:
+            kb, vb = k.encode(), v.encode()
+            buf += struct.pack("<Q", len(kb)) + kb + struct.pack("<IQ", 8, len(vb)) + vb
+        sk = b"tundra.cvec.scale"
+        buf += struct.pack("<Q", len(sk)) + sk + struct.pack("<If", 6, 2.5)
+        path.write_bytes(bytes(buf))
+
+    def test_additive_cvec_routing_scale_explicit_and_inkling_visit_layers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p_layer = Path(folder) / "add_layer.gguf"
+            p_visit = Path(folder) / "add_visit.gguf"
+            self._write_additive_cvec(p_layer, scope="layer")
+            self._write_additive_cvec(p_visit, scope="visit")
+
+            # Qwen4 single additive GGUF uses --cvec (NOT --control-vector-scaled / --control-bank)
+            # and omits --cvec-scale when not explicitly supplied.
+            q_omitted = modular_env.apply(QWEN4, asked("--cvec", str(p_layer)))["args"]
+            self.assertEqual(pair(q_omitted, "--cvec"), ["--cvec", str(p_layer)])
+            self.assertNotIn("--cvec-scale", q_omitted)
+            self.assertNotIn("--control-vector-scaled", q_omitted)
+            self.assertNotIn("--control-bank", q_omitted)
+
+            # Explicit --cvec-scale 1.0 round-trips via CVEC_SCALE_FLAG and emits --cvec-scale 1.0.
+            q_unity = modular_env.apply(QWEN4, asked("--cvec", str(p_layer), "--cvec-scale", "1.0"))["args"]
+            self.assertEqual(pair(q_unity, "--cvec"), ["--cvec", str(p_layer)])
+            self.assertEqual(pair(q_unity, "--cvec-scale"), ["--cvec-scale", "1.0"])
+
+            # Explicit 0 emits --cvec-scale 0.0 (or 0).
+            q_zero = modular_env.apply(QWEN4, asked("--cvec", str(p_layer), "--cvec-scale", "0"))["args"]
+            self.assertEqual(pair(q_zero, "--cvec"), ["--cvec", str(p_layer)])
+            self.assertEqual(float(pair(q_zero, "--cvec-scale")[1]), 0.0)
+
+            # Muse/Nano omit --cvec-scale when not explicit, emit --cvec-scale 1.0 when explicit.
+            for base in (GLIMMER, NANO):
+                a_om = modular_env.apply(base, asked("--cvec", str(p_layer)))["args"]
+                self.assertEqual(pair(a_om, "--cvec"), ["--cvec", str(p_layer)])
+                self.assertNotIn("--cvec-scale", a_om)
+                a_un = modular_env.apply(base, asked("--cvec", str(p_layer), "--cvec-scale", "1.0"))["args"]
+                self.assertEqual(pair(a_un, "--cvec"), ["--cvec", str(p_layer)])
+                self.assertEqual(pair(a_un, "--cvec-scale"), ["--cvec-scale", "1.0"])
+
+            # Inkling visit scope accepts layers 1:47 and never builds --control-bank for additive GGUF.
+            ink_visit = modular_env.apply(
+                INKLING, asked("--cvec", str(p_visit), "--cvec-layers", "1:47")
+            )["args"]
+            self.assertEqual(pair(ink_visit, "--cvec"), ["--cvec", str(p_visit)])
+            self.assertEqual(pair(ink_visit, "--cvec-layers"), ["--cvec-layers", "1:47"])
+            self.assertNotIn("--control-bank", ink_visit)
+            self.assertNotIn("--cvec-scale", ink_visit)
+
+            # Inkling layer scope still enforces upper bound 23.
+            errs = refused(INKLING, "--cvec", str(p_layer), "--cvec-layers", "1:47")
+            self.assertTrue(errs and "23" in errs[0], errs)
+
     def test_dsv41(self):
         out = modular_env.apply(DSV41, asked("--tp", "2", "--offload", "nvme", "--specdec", "off", "--no-prompt-cache"))
         self.assertEqual((pair(out["args"], "--tp"), pair(out["args"], "--mmap-experts"), out["drafting"]), (["--tp", "2"], ["--mmap-experts", "on"], "off"))
@@ -533,6 +619,29 @@ class Server(unittest.TestCase):
                         server.main(["--engine", "strata", "--config", str(path), "--port", "0"])
                 self.assertEqual(caught.exception.code, 2, env)
                 self.assertIn(part, err.getvalue(), env)
+
+    def test_sampling_keys_forwards_cvec_overrides_for_all_four_families(self):
+        from serve import server
+        req = {
+            "temperature": 0.7,
+            "cvec": False,
+            "cvec_scale": 1.25,
+            "cvec_start": 32,
+            "cvec_gate": "always",
+            "cvec_deadline": 16,
+        }
+        expected_tokens = ["cvec=0", "cvec_scale=1.25", "cvec_start=32", "cvec_gate=always", "cvec_deadline=16"]
+        for kw in ({}, {"muse": True}, {"nemochonk": True}, {"inkling": True}):
+            out = server.StrataEngine.sampling_keys(req, **kw).split()
+            for tok in expected_tokens:
+                self.assertIn(tok, out, (kw, out))
+        # Hy4 receives none of the cvec keys; split accepts cvec=0 toggle but must NOT receive additive keys.
+        hy4_out = server.StrataEngine.sampling_keys(req, hy4=True).split()
+        for tok in expected_tokens:
+            self.assertNotIn(tok, hy4_out, ("hy4", hy4_out))
+        split_out = server.StrataEngine.sampling_keys(req, split=True).split()
+        for tok in expected_tokens[1:]:
+            self.assertNotIn(tok, split_out, ("split", split_out))
 
 
 if __name__ == "__main__":

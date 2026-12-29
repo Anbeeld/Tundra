@@ -182,6 +182,7 @@ bool parse_control_vec(std::string_view text, ControlVecSpec& out, std::string& 
                 return false;
             }
             spec.scale = static_cast<float>(scale);
+            spec.scale_explicit = true;
             path = head;
         }
     }
@@ -208,7 +209,8 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
     Setter set{config, result.errors};
 
     bool have_mode = false, have_tp = false, have_ep = false, have_offload = false, have_predictor = false;
-    bool have_cvec = false, have_specdec = false, have_router = false, have_looped = false, have_context = false;
+    bool have_cvec = false, have_cvec_start = false, have_cvec_gate = false, have_cvec_deadline = false;
+    bool have_specdec = false, have_router = false, have_looped = false, have_context = false;
     bool no_vision = false, no_prompt_cache = false, no_tools = false, no_thinking = false;
     std::string profile_save;
 
@@ -288,8 +290,45 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
                 set.fail("--cvec-scale", "it follows the --cvec it belongs to");
             else if (!parse_number(text, scale) || !std::isfinite(scale) || !std::isfinite(static_cast<float>(scale)))
                 set.fail("--cvec-scale", "a finite number is expected, got '" + std::string(text) + "'");
-            else
+            else {
                 config.control_vectors.back().scale = static_cast<float>(scale);
+                config.control_vectors.back().scale_explicit = true;
+            }
+        } else if (flag == "--cvec-start") {
+            if (!value(text)) continue;
+            have_cvec_start = true;
+            int n = 0;
+            if (!parse_int(text, n) || n < 0)
+                set.fail("--cvec-start", "a non-negative integer is expected, got '" + std::string(text) + "'");
+            else {
+                config.cvec_start = n;
+                config.cvec_start_explicit = true;
+            }
+        } else if (flag == "--cvec-gate") {
+            if (!value(text)) continue;
+            have_cvec_gate = true;
+            std::string low = detail::lower(trim(text));
+            if (low == "think" || low == "to=self" || low == "self" ||
+                low == "content_thinking" || low == "<|content_thinking|>" ||
+                low == "<think>" || low == "[think]") {
+                config.cvec_gate = "think";
+                config.cvec_gate_explicit = true;
+            } else if (low == "always") {
+                config.cvec_gate = "always";
+                config.cvec_gate_explicit = true;
+            } else {
+                set.fail("--cvec-gate", "think or always is expected, got '" + std::string(text) + "'");
+            }
+        } else if (flag == "--cvec-deadline") {
+            if (!value(text)) continue;
+            have_cvec_deadline = true;
+            int n = 0;
+            if (!parse_int(text, n) || n < 0)
+                set.fail("--cvec-deadline", "a non-negative integer is expected, got '" + std::string(text) + "'");
+            else {
+                config.cvec_deadline = n;
+                config.cvec_deadline_explicit = true;
+            }
         } else if (flag == "--cvec-layers") {
             if (!value(text)) continue;
             int first = 0, last = -1;
@@ -383,11 +422,69 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
                     if (!item.empty()) every_entry_read = set.control_vec(v->name, item) && every_entry_read;
                     rest = cut == std::string_view::npos ? std::string_view{} : rest.substr(cut + 1);
                 }
-                if (every_entry_read)
+                const auto scale_flags = read_env(env, "CVEC_SCALE_FLAG");
+                if (every_entry_read) {
+                    if (!scale_flags) {
+                        for (std::size_t idx = first_vector; idx < config.control_vectors.size(); ++idx) {
+                            if (config.control_vectors[idx].scale == 1.0f) {
+                                config.control_vectors[idx].scale_explicit = false;
+                            }
+                        }
+                    } else {
+                        std::string_view sf = scale_flags->value;
+                        std::size_t idx = first_vector;
+                        while (!sf.empty() && idx < config.control_vectors.size()) {
+                            const std::size_t cut = sf.find(';');
+                            const std::string_view item = trim(sf.substr(0, cut));
+                            if (item == "1") config.control_vectors[idx].scale_explicit = true;
+                            else if (item == "0") config.control_vectors[idx].scale_explicit = false;
+                            ++idx;
+                            sf = cut == std::string_view::npos ? std::string_view{} : sf.substr(cut + 1);
+                        }
+                    }
                     if (const auto layers = read_env(env, "CVEC_LAYERS"))
                         set.control_vec_layers(layers->name, layers->value, first_vector);
+                }
             } else if (const auto layers = read_env(env, "CVEC_LAYERS")) {
                 set.fail(layers->name, "it names layers of TUNDRA_CVEC, which is not set");
+            }
+        }
+        if (!have_cvec_start) {
+            if (const auto v = read_env(env, "CVEC_START")) {
+                int n = 0;
+                if (!parse_int(v->value, n) || n < 0)
+                    set.fail(v->name, "a non-negative integer is expected, got '" + v->value + "'");
+                else {
+                    config.cvec_start = n;
+                    config.cvec_start_explicit = true;
+                }
+            }
+        }
+        if (!have_cvec_gate) {
+            if (const auto v = read_env(env, "CVEC_GATE")) {
+                const std::string low = detail::lower(trim(v->value));
+                if (low == "think" || low == "to=self" || low == "self" ||
+                    low == "content_thinking" || low == "<|content_thinking|>" ||
+                    low == "<think>" || low == "[think]") {
+                    config.cvec_gate = "think";
+                    config.cvec_gate_explicit = true;
+                } else if (low == "always") {
+                    config.cvec_gate = "always";
+                    config.cvec_gate_explicit = true;
+                } else {
+                    set.fail(v->name, "think or always is expected, got '" + v->value + "'");
+                }
+            }
+        }
+        if (!have_cvec_deadline) {
+            if (const auto v = read_env(env, "CVEC_DEADLINE")) {
+                int n = 0;
+                if (!parse_int(v->value, n) || n < 0)
+                    set.fail(v->name, "a non-negative integer is expected, got '" + v->value + "'");
+                else {
+                    config.cvec_deadline = n;
+                    config.cvec_deadline_explicit = true;
+                }
             }
         }
         if (!have_context)
@@ -430,10 +527,16 @@ std::vector<std::string> to_argv(const ExecutionConfig& config) {
     if (config.offload_tier != OffloadTier::VRAM) add("--offload", std::string(to_string(config.offload_tier)));
     if (!config.expert_predictor_path.empty()) add("--expert-predictor", config.expert_predictor_path);
     for (const ControlVecSpec& vec : config.control_vectors) {
-        add("--cvec", vec.path + ":" + detail::format_float(vec.scale));
+        add("--cvec", vec.scale_explicit ? (vec.path + ":" + detail::format_float(vec.scale)) : vec.path);
         if (vec.layer_begin != 0 || vec.layer_end != -1)
             add("--cvec-layers", std::to_string(vec.layer_begin) + ":" + std::to_string(vec.layer_end));
     }
+    if (config.cvec_start_explicit || config.cvec_start != 1024)
+        add("--cvec-start", std::to_string(config.cvec_start));
+    if (config.cvec_gate_explicit || (!config.cvec_gate.empty() && config.cvec_gate != "think"))
+        add("--cvec-gate", config.cvec_gate);
+    if (config.cvec_deadline_explicit || config.cvec_deadline != 0)
+        add("--cvec-deadline", std::to_string(config.cvec_deadline));
     if (config.specdec_kind != SpecDecKind::Auto) add("--specdec", std::string(to_string(config.specdec_kind)));
     if (!config.router_plugin_spec.empty()) add("--router-plugin", config.router_plugin_spec);
     if (!config.looped_adapter_path.empty()) add("--looped-adapter", config.looped_adapter_path);
@@ -457,19 +560,29 @@ std::vector<std::pair<std::string, std::string>> to_environment(const ExecutionC
     if (config.offload_tier != OffloadTier::VRAM) add("OFFLOAD", std::string(to_string(config.offload_tier)));
     if (!config.expert_predictor_path.empty()) add("EXPERT_PREDICTOR", config.expert_predictor_path);
     if (!config.control_vectors.empty()) {
-        std::string joined, layers;
+        std::string joined, layers, scale_flags;
         bool ranged = false;
+        bool emit_scale_flags = false;
         for (const ControlVecSpec& vec : config.control_vectors) {
-            if (!joined.empty()) joined += ';', layers += ';';
+            if (!joined.empty()) joined += ';', layers += ';', scale_flags += ';';
             joined += vec.path + ":" + detail::format_float(vec.scale);
+            scale_flags += vec.scale_explicit ? '1' : '0';
+            if (vec.scale_explicit && vec.scale == 1.0f) emit_scale_flags = true;
             if (vec.layer_begin != 0 || vec.layer_end != -1) {
                 layers += std::to_string(vec.layer_begin) + ":" + std::to_string(vec.layer_end);
                 ranged = true;
             }
         }
         add("CVEC", std::move(joined));
+        if (emit_scale_flags) add("CVEC_SCALE_FLAG", std::move(scale_flags));
         if (ranged) add("CVEC_LAYERS", std::move(layers));
     }
+    if (config.cvec_start_explicit || config.cvec_start != 1024)
+        add("CVEC_START", std::to_string(config.cvec_start));
+    if (config.cvec_gate_explicit || (!config.cvec_gate.empty() && config.cvec_gate != "think"))
+        add("CVEC_GATE", config.cvec_gate);
+    if (config.cvec_deadline_explicit || config.cvec_deadline != 0)
+        add("CVEC_DEADLINE", std::to_string(config.cvec_deadline));
     if (config.specdec_kind != SpecDecKind::Auto) add("SPECDEC", std::string(to_string(config.specdec_kind)));
     if (!config.router_plugin_spec.empty()) add("ROUTER_PLUGIN", config.router_plugin_spec);
     if (!config.looped_adapter_path.empty()) add("LOOPED_ADAPTER", config.looped_adapter_path);
@@ -500,6 +613,9 @@ std::string_view unified_flags_help() noexcept {
            "                               a negative scale steers away from the direction\n"
            "  --cvec-scale SCALE           the scale of the --cvec before it\n"
            "  --cvec-layers FIRST:LAST     the layers of the --cvec before it (TUNDRA_CVEC_LAYERS)\n"
+           "  --cvec-start N               reasoning token offset to activate additive --cvec (TUNDRA_CVEC_START, default 1024)\n"
+           "  --cvec-gate think|always     conditional reasoning gate for additive --cvec (TUNDRA_CVEC_GATE, default think)\n"
+           "  --cvec-deadline N            hardened deadline exit threshold in remaining tokens (TUNDRA_CVEC_DEADLINE, default 0)\n"
            "  --specdec auto|dflash2|dfly|dspark|mtp|off\n"
            "                               speculative decoding (TUNDRA_SPECDEC, default auto)\n"
            "  --router-plugin NAME[:ARG]   a custom expert router hook (TUNDRA_ROUTER_PLUGIN)\n"

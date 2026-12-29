@@ -11,6 +11,7 @@
 #include "ink_batch.h"
 #include "ink_manifest.h"
 #include "../modular/adapters/inkling_dsv41/layer_hooks.hpp"
+#include <tundra/core/additive_cvec.hpp>
 
 namespace ink2 {
 
@@ -30,6 +31,17 @@ inline bool dormant_dspark_allowed() {
 struct BackendOpts {
     tundra::adapters::LayerHooks* layer_hooks = nullptr;
     std::string control_bank;
+    std::string cvec_path;
+    float cvec_scale = 2.5f;
+    bool cvec_scale_explicit = false;
+    int cvec_layer_first = -1;
+    int cvec_layer_last = -1;
+    int cvec_start = 1024;
+    bool cvec_start_explicit = false;
+    std::string cvec_gate = "think";
+    bool cvec_gate_explicit = false;
+    int cvec_deadline = 0;
+    bool cvec_deadline_explicit = false;
     int max_ctx = 262144;    // 256K target context; the planner lowers it with a line when a smaller card cannot hold it
     int parallel = 1;            // 1..64 concurrent slots
     int chunk = 512;             // prompt tokens per step; the CUDA backend picks a larger one by itself while chunk_auto (see strata/core/ink_chunk.hpp)
@@ -110,6 +122,10 @@ public:
     virtual void free_slot(int slot) = 0;
     virtual uint64_t control_digest() const { return 0; }
     virtual void control_slot(int, bool) {}
+    virtual bool additive_cvec_loaded() const { return false; }
+    virtual const tundra::core::AdditiveCvecData* additive_cvec_data() const { return nullptr; }
+    virtual void set_additive_cvec_row_scales(const float* scales, int count) { (void)scales; (void)count; }
+    virtual void set_additive_cvec_uniform_scale(float alpha) { (void)alpha; }
     virtual void reset_slot(int slot) = 0;
     // Speculative rollback: restore KV + ShortConv state to `keep_len` (requires snapshot taken before verify!)
     virtual void snapshot_slot(int slot) = 0;

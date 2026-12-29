@@ -927,6 +927,33 @@ inline int run_openai_http_server(NcEngine& eng,
         }
 #endif
         const bool has_images = !image_urls.empty() && eng.has_mmproj();
+        tundra::core::ReasoningGate cvec_gate;
+        if (const auto* cv = eng.additive_cvec_data()) {
+            const float eff_scale = opts.cvec_scale_explicit ? opts.cvec_scale : cv->resolved_default_scale();
+            const int eff_start = opts.cvec_start_explicit ? opts.cvec_start : cv->resolved_default_start();
+            const auto eff_gate = opts.cvec_gate_explicit ? opts.cvec_gate : cv->resolved_default_gate();
+            const int eff_deadline = opts.cvec_deadline_explicit ? opts.cvec_deadline : cv->resolved_default_deadline();
+            float alpha = 0.0f;
+            std::string aerr;
+            if (!cv->compute_effective_alpha(eff_scale, opts.cvec_scale_explicit, alpha, aerr)) {
+                send_json_response(cli, 400, "Bad Request",
+                                   "{\"error\":{\"message\":\"" + json_escape(aerr) + "\",\"type\":\"invalid_request_error\"}}",
+                                   cors_hdrs);
+                nc_close_sock(cli);
+                continue;
+            }
+            cvec_gate.configure(tundra::core::ReasoningDialect::MistralThink, eff_gate,
+                                eff_scale, alpha, eff_start, eff_deadline, true,
+                                cv->resolved_default_ramp());
+            cvec_gate.set_delimiters(TekkenTokenizer::ID_THINK, TekkenTokenizer::ID_THINK_END);
+            cvec_gate.apply_metadata_delimiters(*cv);
+            cvec_gate.reset(max_tokens);
+            cvec_gate.ingest_prompt(prompt_ids.data(), (int)prompt_ids.size());
+            eng.set_cvec_cache_key(cvec_gate.cache_key(cv->digest));
+            eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(true));
+        } else {
+            eng.set_cvec_cache_key(0ULL);
+        }
         // Pictures are not in prompt_ids, so a reused text prefix would skip them (the image path needs cache_n == 0): start a picture request fresh (#11017).
         const auto* cache = jreq.get("cache_prompt");
         const bool use_cache = scfg.prompt_cache && (!cache || cache->as_bool(cache->type == JVal::Num && cache->n != 0));
@@ -1142,6 +1169,10 @@ inline int run_openai_http_server(NcEngine& eng,
         };
 
         auto consume_token = [&](int tid) -> bool {
+            if (cvec_gate.enabled()) {
+                const auto tr = cvec_gate.on_generated_token(tid);
+                cvec_gate.log_transition("nemochonk", tr, tid);
+            }
             if (tid == TekkenTokenizer::ID_EOS) {
                 finish_reason = "stop";
                 return false;
@@ -1202,30 +1233,78 @@ inline int run_openai_http_server(NcEngine& eng,
             return gen_cnt < max_tokens;
         };
 
+        if (max_tokens > 0 && cvec_gate.enabled()) {
+            int32_t forced_tok = -1;
+            bool deadline_just_triggered = false;
+            if (cvec_gate.poll_deadline_token(forced_tok, deadline_just_triggered)) {
+                if (deadline_just_triggered) cvec_gate.log_deadline("nemochonk");
+                next_id = forced_tok;
+            }
+        }
         while (client_alive && gen_cnt < max_tokens) {
             if (!consume_token(next_id)) break;
-            if ((pl.mtp_loaded || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample)) {
+            int32_t forced_tok = -1;
+            bool deadline_just_triggered = false;
+            if (cvec_gate.enabled() && cvec_gate.poll_deadline_token(forced_tok, deadline_just_triggered)) {
+                if (deadline_just_triggered) cvec_gate.log_deadline("nemochonk");
+                eng.set_additive_cvec_uniform_scale(0.0f);
+                if (!eng.forward_tokens(&next_id, 1, false, nullptr, nullptr, err)) {
+                    std::fprintf(stderr, "[nc-http] deadline decode error: %s\n", err.c_str());
+                    break;
+                }
+                next_id = forced_tok;
+                continue;
+            }
+            int step_max_drafts = -1;
+            if (cvec_gate.enabled()) {
+                const int rem_dl = cvec_gate.max_tokens_before_deadline();
+                if (rem_dl >= 0) {
+                    step_max_drafts = (std::max)(0, rem_dl - 1);
+                }
+            }
+            if ((pl.mtp_loaded || opts.lookup_min_match > 0) &&
+                (temp <= 0.0f || opts.mtp_sample) &&
+                !cvec_gate.deadline_in_progress() &&
+                step_max_drafts != 0) {
                 std::vector<int> step_toks;
+                if (cvec_gate.enabled()) {
+                    eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(false));
+                }
                 const bool step_ok = temp <= 0.0f
-                    ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)
+                    ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err, step_max_drafts,
+                                          cvec_gate.enabled() ? &cvec_gate : nullptr)
                     : eng.step_mtp_sample(next_id, opts.mtp_depth, NcSamplingParams{temp, top_p, min_p, top_k}, rng,
-                                          step_toks, err);
+                                          step_toks, err, step_max_drafts,
+                                          cvec_gate.enabled() ? &cvec_gate : nullptr);
                 if (!step_ok) {
                     std::fprintf(stderr, "[nc-http] MTP step error: %s\n", err.c_str());
                     break;
                 }
+                if (cvec_gate.enabled()) {
+                    cvec_gate.note_decode_step(false);
+                }
                 bool keep_going = true;
                 for (size_t si = 0; si + 1 < step_toks.size() && client_alive; ++si) {
                     if (!consume_token(step_toks[si])) { keep_going = false; break; }
+                    if (cvec_gate.enabled()) {
+                        cvec_gate.note_decode_step(false);
+                    }
                 }
                 if (!keep_going || !client_alive || gen_cnt >= max_tokens) break;
                 next_id = step_toks.back();
             } else {
+                if (cvec_gate.enabled()) {
+                    eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(false));
+                    cvec_gate.note_decode_step(false);
+                }
                 if (!eng.forward_and_sample(&next_id, 1, temp, top_p, min_p, top_k, rng(), &next_id, err)) {
                     std::fprintf(stderr, "[nc-http] decode error: %s\n", err.c_str());
                     break;
                 }
             }
+        }
+        if (cvec_gate.enabled()) {
+            cvec_gate.log_summary("nemochonk");
         }
         if (client_alive && !hit_stop_seq) {
             if (!utf8_pending.empty()) {

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -215,6 +216,22 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
     double total_expert_vram_gib = pl.peer_expert_vram_gib;
     for (double g : pl.expert_vram_gib) total_expert_vram_gib += g;
     const int expert_cache_mib = (int)std::llround(total_expert_vram_gib * 1024.0);
+    if (const auto* cv = eng.additive_cvec_data()) {
+        tundra::core::ReasoningGate init_gate;
+        const float eff_scale = opts.cvec_scale_explicit ? opts.cvec_scale : cv->resolved_default_scale();
+        const int eff_start = opts.cvec_start_explicit ? opts.cvec_start : cv->resolved_default_start();
+        const auto eff_gate = opts.cvec_gate_explicit ? opts.cvec_gate : cv->resolved_default_gate();
+        const int eff_deadline = opts.cvec_deadline_explicit ? opts.cvec_deadline : cv->resolved_default_deadline();
+        float init_alpha = 0.0f;
+        std::string aerr;
+        (void)cv->compute_effective_alpha(eff_scale, opts.cvec_scale_explicit, init_alpha, aerr);
+        init_gate.configure(tundra::core::ReasoningDialect::MistralThink, eff_gate,
+                            eff_scale, init_alpha,
+                            eff_start, eff_deadline, true, cv->resolved_default_ramp());
+        init_gate.set_delimiters(TekkenTokenizer::ID_THINK, TekkenTokenizer::ID_THINK_END);
+        init_gate.apply_metadata_delimiters(*cv);
+        init_gate.log_loaded("nemochonk", *cv);
+    }
     std::printf("INFO engine=strata-nemochonk-serve-0 arch=nemochonk backend=cuda gpus=%d blocks=%d vocab=%d chunk=%d "
                 "vram_experts=%d/%d expert_slots=%d experts=%d expert_cache_mib=%d mtp=%d images=%d\n",
                 pl.num_gpus, cfg.num_blocks(), cfg.vocab_size, eng.max_chunk(),
@@ -320,6 +337,16 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
             bool has_seed = false;
             bool prefill_only = false;
             bool req_cache_prompt = true;
+            bool req_cvec_disable = false;
+            bool req_cvec_scale_set = false;
+            float req_cvec_scale = opts.cvec_scale;
+            bool req_cvec_start_set = false;
+            int req_cvec_start = opts.cvec_start;
+            bool req_cvec_gate_set = false;
+            tundra::core::CvecGateMode req_cvec_gate = opts.cvec_gate;
+            bool req_cvec_deadline_set = false;
+            int req_cvec_deadline = opts.cvec_deadline;
+            std::string req_cvec_err;
             std::vector<std::string> image_paths;
             std::string tok_csv;
             std::string tok;
@@ -349,6 +376,45 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                     } else if (k == "cache_prompt") {
                         int iv = 1;
                         if (parse_i32_safe(v, iv)) req_cache_prompt = (iv != 0);
+                    } else if (k == "cvec") {
+                        int iv = 1;
+                        if (parse_i32_safe(v, iv)) {
+                            req_cvec_disable = (iv == 0);
+                        } else if (v == "off" || v == "false" || v == "none") {
+                            req_cvec_disable = true;
+                        }
+                    } else if (k == "cvec_scale") {
+                        float fv = 0.0f;
+                        if (!tundra::core::parse_cvec_finite_float(v, fv)) {
+                            req_cvec_err = "invalid_cvec_scale";
+                        } else {
+                            req_cvec_scale = fv;
+                            req_cvec_scale_set = true;
+                        }
+                    } else if (k == "cvec_start") {
+                        int iv = 0;
+                        if (!tundra::core::parse_cvec_nonneg_int(v, iv)) {
+                            req_cvec_err = "invalid_cvec_start";
+                        } else {
+                            req_cvec_start = iv;
+                            req_cvec_start_set = true;
+                        }
+                    } else if (k == "cvec_gate") {
+                        tundra::core::CvecGateMode gm = tundra::core::CvecGateMode::Think;
+                        if (!tundra::core::parse_cvec_gate(v, gm)) {
+                            req_cvec_err = "invalid_cvec_gate";
+                        } else {
+                            req_cvec_gate = gm;
+                            req_cvec_gate_set = true;
+                        }
+                    } else if (k == "cvec_deadline") {
+                        int iv = 0;
+                        if (!tundra::core::parse_cvec_nonneg_int(v, iv)) {
+                            req_cvec_err = "invalid_cvec_deadline";
+                        } else {
+                            req_cvec_deadline = iv;
+                            req_cvec_deadline_set = true;
+                        }
                     } else if (k == "image") {
                         image_paths.push_back(nc_decode_serve_path(v));
                     } else if (k == "hold") {
@@ -358,6 +424,11 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                 } else {
                     tok_csv = tok;
                 }
+            }
+            if (!req_cvec_err.empty()) {
+                std::printf("ERR %s\n", req_cvec_err.c_str());
+                std::fflush(stdout);
+                continue;
             }
             if (prefill_only) max_new = 0;
 
@@ -390,6 +461,44 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
             int reused = 0;
             size_t effective_prompt_tokens = ids.size();
             double pp_ms = 0.0;
+
+            tundra::core::ReasoningGate cvec_gate;
+            if (const auto* cv = eng.additive_cvec_data()) {
+                const bool enabled = !req_cvec_disable;
+                const bool sc_explicit = req_cvec_scale_set || opts.cvec_scale_explicit;
+                const float eff_scale = req_cvec_scale_set
+                    ? req_cvec_scale
+                    : (opts.cvec_scale_explicit ? opts.cvec_scale : cv->resolved_default_scale());
+                const int eff_start = req_cvec_start_set
+                    ? req_cvec_start
+                    : (opts.cvec_start_explicit ? opts.cvec_start : cv->resolved_default_start());
+                const auto eff_gate = req_cvec_gate_set
+                    ? req_cvec_gate
+                    : (opts.cvec_gate_explicit ? opts.cvec_gate : cv->resolved_default_gate());
+                const int eff_deadline = req_cvec_deadline_set
+                    ? req_cvec_deadline
+                    : (opts.cvec_deadline_explicit ? opts.cvec_deadline : cv->resolved_default_deadline());
+                float alpha = 0.0f;
+                if (enabled) {
+                    std::string aerr;
+                    if (!cv->compute_effective_alpha(eff_scale, sc_explicit, alpha, aerr)) {
+                        std::printf("ERR invalid_cvec_scale\n");
+                        std::fflush(stdout);
+                        continue;
+                    }
+                }
+                cvec_gate.configure(tundra::core::ReasoningDialect::MistralThink, eff_gate,
+                                    eff_scale, alpha, eff_start, eff_deadline, enabled,
+                                    cv->resolved_default_ramp());
+                cvec_gate.set_delimiters(TekkenTokenizer::ID_THINK, TekkenTokenizer::ID_THINK_END);
+                cvec_gate.apply_metadata_delimiters(*cv);
+                cvec_gate.reset(max_new);
+                cvec_gate.ingest_prompt(ids.data(), (int)ids.size());
+                eng.set_cvec_cache_key(cvec_gate.cache_key(cv->digest));
+                eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(true));
+            } else {
+                eng.set_cvec_cache_key(0ULL);
+            }
 
             if (!image_paths.empty()) {
                 if (!eng.has_mmproj()) {
@@ -636,6 +745,14 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
             if (temp > 0.0f) {
                 next_id = sample_logits(logits, temp, top_p, min_p, top_k, rng);
             }
+            if (cvec_gate.enabled()) {
+                int32_t forced_tok = -1;
+                bool deadline_just_triggered = false;
+                if (cvec_gate.poll_deadline_token(forced_tok, deadline_just_triggered)) {
+                    if (deadline_just_triggered) cvec_gate.log_deadline("nemochonk");
+                    next_id = forced_tok;
+                }
+            }
             const NcSamplingParams sp{temp, top_p, min_p, top_k};
 
             auto hold = strata::core::slot_hold_from(hold_n, hold_id, hold_n > 0 && hold_id >= 0);
@@ -653,6 +770,10 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                 std::fflush(stdout);
                 gen_cnt++;
                 strata::core::slot_hold_emitted(hold, next_id);
+                if (cvec_gate.enabled()) {
+                    const auto tr = cvec_gate.on_generated_token(next_id);
+                    cvec_gate.log_transition("nemochonk", tr, next_id);
+                }
                 if (next_id == TekkenTokenizer::ID_EOS) {
                     finish = "stop";
                     break;
@@ -669,15 +790,45 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                     finish = "stopped";
                     break;
                 }
+                int32_t forced_tok = -1;
+                bool deadline_just_triggered = false;
+                if (cvec_gate.enabled() && cvec_gate.poll_deadline_token(forced_tok, deadline_just_triggered)) {
+                    if (deadline_just_triggered) cvec_gate.log_deadline("nemochonk");
+                    eng.set_additive_cvec_uniform_scale(0.0f);
+                    if (!eng.forward_tokens(&next_id, 1, false, nullptr, nullptr, err)) {
+                        std::printf("ERR %s\n", err.c_str());
+                        std::fflush(stdout);
+                        decode_err = true;
+                        break;
+                    }
+                    next_id = forced_tok;
+                    continue;
+                }
+                int step_max_drafts = hold.on
+                    ? nc_serve_max_drafts(gen_cnt, strata::core::slot_cap(max_new, hold))
+                    : -1;
+                if (cvec_gate.enabled()) {
+                    const int rem_dl = cvec_gate.max_tokens_before_deadline();
+                    if (rem_dl >= 0) {
+                        const int dl_drafts = (std::max)(0, rem_dl - 1);
+                        step_max_drafts = (step_max_drafts < 0)
+                            ? dl_drafts
+                            : (std::min)(step_max_drafts, dl_drafts);
+                    }
+                }
                 if ((pl.mtp_loaded || opts.lookup_min_match > 0) &&
-                    (temp <= 0.0f || opts.mtp_sample)) {
-                    const int step_max_drafts = hold.on
-                        ? nc_serve_max_drafts(gen_cnt, strata::core::slot_cap(max_new, hold))
-                        : -1;
+                    (temp <= 0.0f || opts.mtp_sample) &&
+                    !cvec_gate.deadline_in_progress() &&
+                    step_max_drafts != 0) {
                     std::vector<int> step_toks;
+                    if (cvec_gate.enabled()) {
+                        eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(false));
+                    }
                     const bool step_ok = temp <= 0.0f
-                        ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err, step_max_drafts)
-                        : eng.step_mtp_sample(next_id, opts.mtp_depth, sp, rng, step_toks, err, step_max_drafts);
+                        ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err, step_max_drafts,
+                                              cvec_gate.enabled() ? &cvec_gate : nullptr)
+                        : eng.step_mtp_sample(next_id, opts.mtp_depth, sp, rng, step_toks, err, step_max_drafts,
+                                              cvec_gate.enabled() ? &cvec_gate : nullptr);
                     if (!step_ok) {
                         std::printf("ERR %s\n", err.c_str());
                         std::fflush(stdout);
@@ -687,6 +838,9 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                     if (is_stopped()) {
                         finish = "stopped";
                         break;
+                    }
+                    if (cvec_gate.enabled()) {
+                        cvec_gate.note_decode_step(false);
                     }
                     bool stop_loop = false;
                     for (size_t si = 0; si < step_toks.size(); ++si) {
@@ -701,6 +855,11 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                             std::fflush(stdout);
                             gen_cnt++;
                             strata::core::slot_hold_emitted(hold, tid);
+                            if (cvec_gate.enabled()) {
+                                const auto tr = cvec_gate.on_generated_token(tid);
+                                cvec_gate.log_transition("nemochonk", tr, tid);
+                                cvec_gate.note_decode_step(false);
+                            }
                             if (tid == TekkenTokenizer::ID_EOS) {
                                 finish = "stop";
                                 stop_loop = true;
@@ -722,6 +881,10 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                     }
                     if (stop_loop) break;
                 } else {
+                    if (cvec_gate.enabled()) {
+                        eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(false));
+                        cvec_gate.note_decode_step(false);
+                    }
                     if (!eng.forward_and_sample(&next_id, 1, temp, top_p, min_p, top_k, rng(), &next_id, err)) {
                         std::printf("ERR %s\n", err.c_str());
                         std::fflush(stdout);
@@ -731,6 +894,9 @@ int run_serve(NcEngine& eng, const NcEngineOpts& opts, bool prompt_cache) {
                 }
             }
             if (decode_err) continue;
+            if (cvec_gate.enabled()) {
+                cvec_gate.log_summary("nemochonk");
+            }
 
             const double tg_ms = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - tg0).count();
@@ -838,6 +1004,55 @@ int main(int argc, char** argv) {
         else if (a == "--lookup") opts.lookup_min_match = std::atoi(nx().c_str());
         else if (a == "--lookup-max-t") opts.lookup_max_t = std::atoi(nx().c_str());
         else if (a == "--dump-taps") opts.dump_taps_dir = nx();
+        else if (a == "--cvec") opts.cvec_file = nx();
+        else if (a == "--cvec-scale") {
+            if (!tundra::core::parse_cvec_finite_float(nx(), opts.cvec_scale)) {
+                std::fprintf(stderr, "--cvec-scale expects a finite number\n");
+                return 2;
+            }
+            opts.cvec_scale_explicit = true;
+        }
+        else if (a == "--cvec-layers") {
+            auto index = [](const std::string& v, int& out) {
+                auto end = v.data() + v.size();
+                auto r = std::from_chars(v.data(), end, out);
+                return r.ec == std::errc{} && r.ptr == end && out >= 0;
+            };
+            const std::string first = nx();
+            const size_t colon = first.find(':');
+            bool ok_range = false;
+            if (colon != std::string::npos) {
+                ok_range = index(first.substr(0, colon), opts.cvec_first) &&
+                           index(first.substr(colon + 1), opts.cvec_last);
+            } else {
+                ok_range = index(first, opts.cvec_first) && index(nx(), opts.cvec_last);
+            }
+            if (!ok_range || opts.cvec_first > opts.cvec_last) {
+                std::fprintf(stderr, "--cvec-layers expects 0 <= A <= B (A:B or A B)\n");
+                return 2;
+            }
+        }
+        else if (a == "--cvec-start") {
+            if (!tundra::core::parse_cvec_nonneg_int(nx(), opts.cvec_start)) {
+                std::fprintf(stderr, "--cvec-start expects an integer >= 0\n");
+                return 2;
+            }
+            opts.cvec_start_explicit = true;
+        }
+        else if (a == "--cvec-gate") {
+            if (!tundra::core::parse_cvec_gate(nx(), opts.cvec_gate)) {
+                std::fprintf(stderr, "--cvec-gate expects 'think' or 'always'\n");
+                return 2;
+            }
+            opts.cvec_gate_explicit = true;
+        }
+        else if (a == "--cvec-deadline") {
+            if (!tundra::core::parse_cvec_nonneg_int(nx(), opts.cvec_deadline)) {
+                std::fprintf(stderr, "--cvec-deadline expects an integer >= 0\n");
+                return 2;
+            }
+            opts.cvec_deadline_explicit = true;
+        }
         else if (a == "--pp") pp_csv = nx();
         else if (a == "--tg") bench_tg = std::atoi(nx().c_str());
         else if (a == "--repeats") bench_repeats = std::atoi(nx().c_str());
@@ -917,6 +1132,7 @@ int main(int argc, char** argv) {
     NcEngine eng;
     if (!eng.load(opts, err)) {
         std::fprintf(stderr, "ERROR loading engine: %s\n", err.c_str());
+        if (err.rfind("cvec:", 0) == 0) return 2;
         return 1;
     }
 
@@ -1070,6 +1286,30 @@ int main(int argc, char** argv) {
     int next_id = 0;
     bool need_logits = (temp > 0.0f) || !opts.dump_taps_dir.empty();
 
+    tundra::core::ReasoningGate cvec_gate;
+    if (const auto* cv = eng.additive_cvec_data()) {
+        const float eff_scale = opts.cvec_scale_explicit ? opts.cvec_scale : cv->resolved_default_scale();
+        const int eff_start = opts.cvec_start_explicit ? opts.cvec_start : cv->resolved_default_start();
+        const auto eff_gate = opts.cvec_gate_explicit ? opts.cvec_gate : cv->resolved_default_gate();
+        const int eff_deadline = opts.cvec_deadline_explicit ? opts.cvec_deadline : cv->resolved_default_deadline();
+        float alpha = 0.0f;
+        std::string aerr;
+        if (!cv->compute_effective_alpha(eff_scale, opts.cvec_scale_explicit, alpha, aerr)) {
+            std::fprintf(stderr, "ERROR loading cvec: %s\n", aerr.c_str());
+            return 2;
+        }
+        cvec_gate.configure(tundra::core::ReasoningDialect::MistralThink, eff_gate,
+                            eff_scale, alpha, eff_start, eff_deadline, true,
+                            cv->resolved_default_ramp());
+        cvec_gate.set_delimiters(TekkenTokenizer::ID_THINK, TekkenTokenizer::ID_THINK_END);
+        cvec_gate.apply_metadata_delimiters(*cv);
+        cvec_gate.log_loaded("nemochonk", *cv);
+        cvec_gate.reset(gen_n);
+        cvec_gate.ingest_prompt(prompt_ids.data(), (int)prompt_ids.size());
+        eng.set_cvec_cache_key(cvec_gate.cache_key(cv->digest));
+        eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(true));
+    }
+
     auto t_pp0 = std::chrono::steady_clock::now();
     if (!image_path.empty()) {
         if (!eng.has_mmproj()) {
@@ -1130,6 +1370,14 @@ int main(int argc, char** argv) {
     }
 
     if (temp > 0.0f) next_id = sample_logits(logits, temp, top_p, min_p, top_k, rng);
+    if (gen_n > 0 && cvec_gate.enabled()) {
+        int32_t forced_tok = -1;
+        bool deadline_just_triggered = false;
+        if (cvec_gate.poll_deadline_token(forced_tok, deadline_just_triggered)) {
+            if (deadline_just_triggered) cvec_gate.log_deadline("nemochonk");
+            next_id = forced_tok;
+        }
+    }
 
     eng.reset_stats();
     auto t_tg0 = std::chrono::steady_clock::now();
@@ -1141,18 +1389,50 @@ int main(int argc, char** argv) {
         std::fwrite(piece.data(), 1, piece.size(), stdout);
         std::fflush(stdout);
         gen_cnt++;
+        if (cvec_gate.enabled()) {
+            const auto tr = cvec_gate.on_generated_token(next_id);
+            cvec_gate.log_transition("nemochonk", tr, next_id);
+        }
         if (next_id == TekkenTokenizer::ID_EOS) break;
         if (gen_cnt >= gen_n) break;
 
-        if ((opts.load_mtp || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample)) {
+        int32_t forced_tok = -1;
+        bool deadline_just_triggered = false;
+        if (cvec_gate.enabled() && cvec_gate.poll_deadline_token(forced_tok, deadline_just_triggered)) {
+            if (deadline_just_triggered) cvec_gate.log_deadline("nemochonk");
+            eng.set_additive_cvec_uniform_scale(0.0f);
+            if (!eng.forward_tokens(&next_id, 1, false, nullptr, nullptr, err)) {
+                std::fprintf(stderr, "\nERROR in deadline decode: %s\n", err.c_str());
+                return 1;
+            }
+            next_id = forced_tok;
+            continue;
+        }
+
+        int step_max_drafts = -1;
+        if (cvec_gate.enabled()) {
+            const int rem_dl = cvec_gate.max_tokens_before_deadline();
+            if (rem_dl >= 0) {
+                step_max_drafts = (std::max)(0, rem_dl - 1);
+            }
+        }
+        if ((opts.load_mtp || opts.lookup_min_match > 0) && (temp <= 0.0f || opts.mtp_sample) &&
+            !cvec_gate.deadline_in_progress() && step_max_drafts != 0) {
             std::vector<int> step_toks;
+            if (cvec_gate.enabled()) {
+                eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(false));
+            }
             const bool step_ok = temp <= 0.0f
-                ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)
+                ? eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err, step_max_drafts,
+                                      cvec_gate.enabled() ? &cvec_gate : nullptr)
                 : eng.step_mtp_sample(next_id, opts.mtp_depth, NcSamplingParams{temp, top_p, min_p, top_k}, rng,
-                                      step_toks, err);
+                                      step_toks, err, step_max_drafts, cvec_gate.enabled() ? &cvec_gate : nullptr);
             if (!step_ok) {
                 std::fprintf(stderr, "\nERROR in MTP decode: %s\n", err.c_str());
                 return 1;
+            }
+            if (cvec_gate.enabled()) {
+                cvec_gate.note_decode_step(false);
             }
             for (size_t si = 0; si + 1 < step_toks.size() && gen_cnt < gen_n; ++si) {
                 int tid = step_toks[si];
@@ -1161,16 +1441,28 @@ int main(int argc, char** argv) {
                 std::fwrite(sp.data(), 1, sp.size(), stdout);
                 std::fflush(stdout);
                 gen_cnt++;
+                if (cvec_gate.enabled()) {
+                    const auto tr = cvec_gate.on_generated_token(tid);
+                    cvec_gate.log_transition("nemochonk", tr, tid);
+                    cvec_gate.note_decode_step(false);
+                }
                 if (tid == TekkenTokenizer::ID_EOS) { next_id = tid; break; }
             }
             if (next_id == TekkenTokenizer::ID_EOS || gen_cnt >= gen_n) break;
             next_id = step_toks.back();
         } else {
+            if (cvec_gate.enabled()) {
+                eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(false));
+                cvec_gate.note_decode_step(false);
+            }
             if (!eng.forward_and_sample(&next_id, 1, temp, top_p, min_p, top_k, rng(), &next_id, err)) {
                 std::fprintf(stderr, "\nERROR in decode: %s\n", err.c_str());
                 return 1;
             }
         }
+    }
+    if (cvec_gate.enabled()) {
+        cvec_gate.log_summary("nemochonk");
     }
     auto t_tg1 = std::chrono::steady_clock::now();
     double tg_s = std::chrono::duration<double>(t_tg1 - t_tg0).count();

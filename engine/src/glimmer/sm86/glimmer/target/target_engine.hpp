@@ -12,6 +12,10 @@ struct Config {
     const float* directions=nullptr;
     float scale=1;
     int first=1,last=51;
+    const float* add_directions=nullptr;
+    const float* add_prefill_scale=nullptr;
+    const float* add_decode_scales=nullptr;
+    uint64_t add_layer_mask=0;
     bool no_row_quant=false,no_quant=false,fused=false,wide_a8=false;
     void* user=nullptr;
     bool (*residual)(void*,int,void*,int,void*)=nullptr;
@@ -66,7 +70,7 @@ public:
     // Caller supplies normalized embeddings in res. One shadow at a time.
     // Without output, 8-bit attention stops at the last keys and values:
     // taps are complete, but res and x are not, and there is no head.
-    void shadow(int rows,cudaStream_t,bool output=true);
+    void shadow(int rows,cudaStream_t,bool output=true,bool is_prefill=false);
     // k = accepted guesses, plus one implicit anchor. Device k for graph replay.
     void commit(const int *k,cudaStream_t);
     void commit(int k,cudaStream_t);

@@ -7,6 +7,7 @@
 
 #include "strata/kernels/control_bank.hpp"
 #include "strata/kernels/control_bank.cuh"
+#include <tundra/core/additive_cvec.hpp>
 #include "ink_attn.cuh"
 #include "ink_attn_shared.cuh"   // opt-in STRATA_INK_VERIFY_SHARED_KV: one KV read per verify step
 #include "ink_attn_tc.cuh"       // fast-only STRATA_INK_SM120_TC_ATTN: tensor-core split-K decode attention of the global visits
@@ -2961,7 +2962,114 @@ struct InkCudaModel {
 // InkCudaRunner: Full 48-Visit Forward, Continuous Batching (B=1..64), Tree-16, CUDA Graphs!
 // ============================================================================
 #include "../../../../downstream/inkling/control_state.cuh"
+__global__ void k_ink_cvec_add_f32(float* __restrict__ x,
+                                   const float* __restrict__ dir,
+                                   const float* __restrict__ row_scales,
+                                   float uniform_alpha,
+                                   int D, int scale_cap) {
+    const int row = static_cast<int>(blockIdx.x);
+    const float alpha = row_scales ? (row < scale_cap ? row_scales[row] : 0.0f) : uniform_alpha;
+    if (alpha == 0.0f) return;
+    float* r = x + static_cast<size_t>(row) * static_cast<size_t>(D);
+    for (int i = static_cast<int>(threadIdx.x); i < D; i += static_cast<int>(blockDim.x)) {
+        r[i] = fmaf(alpha, dir[i], r[i]);
+    }
+}
+
 struct InkCudaRunner : InkControlState {
+    static constexpr int kAddCvecInitScaleCap = 256;
+    bool add_cvec_loaded = false;
+    bool add_cvec_by_visit = false;
+    bool add_cvec_uniform = true;
+    float add_cvec_uniform_alpha = 0.0f;
+    int add_cvec_scale_cap = 0;
+    uint64_t add_cvec_mask = 0;
+    tundra::core::AdditiveCvecData add_cvec;
+    std::vector<float> add_cvec_uniform_tmp;
+    float* d_add_cvec_dir = nullptr;
+    float* d_add_cvec_row_scales = nullptr;
+
+    bool ensure_add_cvec_scale_cap(int need) {
+        if (need <= add_cvec_scale_cap && d_add_cvec_row_scales != nullptr) return true;
+        const int new_cap = (std::max)(need, (std::max)(kAddCvecInitScaleCap, add_cvec_scale_cap * 2));
+        INK_CK(cudaSetDevice(m.primary_gpu));
+        if (d_add_cvec_row_scales) {
+            if (st) INK_CK(cudaStreamSynchronize(st));
+            drop_all_graphs();
+            cudaFree(d_add_cvec_row_scales);
+            d_add_cvec_row_scales = nullptr;
+            add_cvec_scale_cap = 0;
+        }
+        const size_t sc_bytes = static_cast<size_t>(new_cap) * sizeof(float);
+        if (cudaMalloc(&d_add_cvec_row_scales, sc_bytes) != cudaSuccess ||
+            cudaMemset(d_add_cvec_row_scales, 0, sc_bytes) != cudaSuccess) {
+            if (d_add_cvec_row_scales) { cudaFree(d_add_cvec_row_scales); d_add_cvec_row_scales = nullptr; }
+            return false;
+        }
+        add_cvec_scale_cap = new_cap;
+        return true;
+    }
+
+    bool load_additive_cvec(const std::string& path, int layer_first, int layer_last, std::string& err) {
+        if (path.empty()) return true;
+        if (!tundra::core::load_additive_cvec_gguf(path, kInkHidden, kInkVisits, layer_first, layer_last, add_cvec, err)) {
+            return false;
+        }
+        const int n_phys = m.man.c.n_phys > 0 ? m.man.c.n_phys : 24;
+        if (!tundra::core::validate_cvec_family_compat(
+                add_cvec, tundra::core::ReasoningDialect::InklingChannel, n_phys, m.man.c.vocab_unpadded, err)) {
+            return false;
+        }
+        if (add_cvec.scope == tundra::core::CvecScope::Visit) {
+            add_cvec_by_visit = true;
+        } else if (add_cvec.scope == tundra::core::CvecScope::Layer) {
+            add_cvec_by_visit = false;
+        } else {
+            add_cvec_by_visit = (add_cvec.raw_max_layer >= n_phys) || (add_cvec.declared_layer_count > n_phys);
+        }
+        add_cvec_mask = 0;
+        for (int l = 0; l < kInkVisits && l < 64; ++l) {
+            if (add_cvec.has_layer[static_cast<size_t>(l)]) add_cvec_mask |= (1ULL << l);
+        }
+        const size_t dir_bytes = add_cvec.direction_f32.size() * sizeof(float);
+        const int init_cap = (std::max)(max_batch, kAddCvecInitScaleCap);
+        INK_CK(cudaSetDevice(m.primary_gpu));
+        if (d_add_cvec_dir) { cudaFree(d_add_cvec_dir); d_add_cvec_dir = nullptr; }
+        if (cudaMalloc(&d_add_cvec_dir, dir_bytes) != cudaSuccess ||
+            cudaMemcpy(d_add_cvec_dir, add_cvec.direction_f32.data(), dir_bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+            !ensure_add_cvec_scale_cap(init_cap)) {
+            if (d_add_cvec_dir) { cudaFree(d_add_cvec_dir); d_add_cvec_dir = nullptr; }
+            if (d_add_cvec_row_scales) { cudaFree(d_add_cvec_row_scales); d_add_cvec_row_scales = nullptr; add_cvec_scale_cap = 0; }
+            err = "Inkling additive cvec CUDA allocation failed";
+            return false;
+        }
+        add_cvec_uniform = false;
+        add_cvec_uniform_alpha = 0.0f;
+        add_cvec_loaded = true;
+        return true;
+    }
+
+    void set_additive_cvec_row_scales(const float* scales, int count) {
+        if (!add_cvec_loaded || !scales || count <= 0) return;
+        if (!ensure_add_cvec_scale_cap(count)) return;
+        add_cvec_uniform = false;
+        INK_CK(cudaSetDevice(m.primary_gpu));
+        INK_CK(cudaMemcpyAsync(d_add_cvec_row_scales, scales, static_cast<size_t>(count) * sizeof(float),
+                               cudaMemcpyHostToDevice, st));
+    }
+
+    void set_additive_cvec_uniform_scale(float alpha) {
+        if (!add_cvec_loaded) return;
+        const int n = (std::max)(1, (std::max)(max_batch, kAddCvecInitScaleCap));
+        if (!ensure_add_cvec_scale_cap(n)) return;
+        add_cvec_uniform = false;
+        add_cvec_uniform_alpha = alpha;
+        add_cvec_uniform_tmp.assign(static_cast<size_t>(n), alpha);
+        INK_CK(cudaSetDevice(m.primary_gpu));
+        INK_CK(cudaMemcpyAsync(d_add_cvec_row_scales, add_cvec_uniform_tmp.data(),
+                               static_cast<size_t>(n) * sizeof(float),
+                               cudaMemcpyHostToDevice, st));
+    }
     tundra::adapters::LayerHooks* layer_hooks = nullptr;
     InkCudaModel& m;
     cudaStream_t st = nullptr;
@@ -6497,6 +6605,14 @@ struct InkCudaRunner : InkControlState {
         dbg_hash(visit * 4 + 3, cur_moe_ws->r_logits, M, kInkExperts);
         project(pre_moe ? d_moe_conv : d_cur,moe_point);
         if (pre_moe) finish_write(d_moe_conv,mode==1 || bspec);
+        if (add_cvec_loaded && d_add_cvec_dir && d_add_cvec_row_scales && !m.ls_active) {
+            const int cidx = add_cvec_by_visit ? visit : ip;
+            if (cidx >= 0 && cidx < 64 && ((add_cvec_mask >> cidx) & 1ULL)) {
+                k_ink_cvec_add_f32<<<M, 256, 0, st>>>(
+                    d_cur, d_add_cvec_dir + static_cast<size_t>(cidx) * kInkHidden,
+                    d_add_cvec_row_scales, 0.0f, kInkHidden, add_cvec_scale_cap);
+            }
+        }
         if (layer_hooks) layer_hooks->after_layer(ip, visit, d_cur, M, kInkHidden, st);
         dbg_hash(visit * 4 + 2, d_cur, M, kInkHidden);
     }
@@ -6638,7 +6754,7 @@ struct InkCudaRunner : InkControlState {
     }
 
     bool can_layer_major_prefill() const noexcept {
-        if (layer_hooks) return false; // layer-major stages bypass run_visit's residual write
+        if (layer_hooks || add_cvec_loaded) return false; // layer-major stages bypass run_visit's residual write
         if (!ink_rtx5060ti_cfg(m.primary_gpu).prefill_lm || !sm120::available()) return false;
         if (m.ls_active || m.ep2_active || !m.hybrid.active || m.hybrid.ssd_only || m.hybrid.tier_on) return false;
         if (max_passes_override != 0 || m.n_host_experts == 0) return false;
@@ -6753,6 +6869,7 @@ struct InkCudaRunner : InkControlState {
     }
 
     bool can_allvram_macro_prefill() const noexcept {
+        if (add_cvec_loaded) return false;
         if (!ink_rtx5060ti_cfg(m.primary_gpu).prefill_lm || !sm120::available()) return false;
         if (!m.all_sf4_vram || m.ls_active || m.ep2_active || max_passes_override != 0 || (m.n_host_experts != 0 && !macro_host_pass_ok())) return false;
         return (d_pf_slab != nullptr && d_pf_slab_bytes >= (72ull << 20));
@@ -8159,6 +8276,13 @@ struct InkCudaRunner : InkControlState {
     void free_all() {
         if (bank_dirs) { cudaFree(bank_dirs); bank_dirs=nullptr; }
         if (bank_on) { cudaFree(bank_on); bank_on=nullptr; }
+        if (d_add_cvec_dir) { cudaFree(d_add_cvec_dir); d_add_cvec_dir = nullptr; }
+        if (d_add_cvec_row_scales) { cudaFree(d_add_cvec_row_scales); d_add_cvec_row_scales = nullptr; }
+        add_cvec_uniform_tmp.clear();
+        add_cvec_scale_cap = 0;
+        add_cvec_uniform = false;
+        add_cvec_uniform_alpha = 0.0f;
+        add_cvec_loaded = false;
         hs.free_all();
         if (d_cublas_ws_5090) {
             if (cublas) cublasSetWorkspace(cublas, nullptr, 0);

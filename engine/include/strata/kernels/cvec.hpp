@@ -31,6 +31,7 @@ struct Cvec {
     uint64_t profile = 0;         ///< bound at load, before graph capture
     int directions = 1;           ///< K independent directions per point
     int mode = 0;                 ///< 0 = project, 1 = add, 2 = stream_moe, 3 = writes_moe
+    bool additive_gated = false;  ///< true for tundra.controlvector.add with dynamic per-row device scales
     int first = 0, last = -1;     ///< the steered layers, inclusive
     int64_t n_embd = 0, hc = 0;
     bool loaded() const { return dir != nullptr; }
@@ -69,14 +70,22 @@ void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* b
 // Slot windows provide one bit per physical row (including repeated slots).
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL)
 void cvec_bind_digest(uint64_t profile);
+void cvec_set_additive_gated(bool on);
+void cvec_set_uniform_scale(float alpha, void* stream = nullptr);
+void cvec_set_row_scales(const float* scales, int count, void* stream = nullptr);
 // Project the FFN output before the hyper-connection residual write.
 void cvec_pre_moe(float* bo, int64_t layer, int64_t T, void* stream, const int* rows = nullptr);
 void cvec_verify(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* bo, int64_t bo_ld,
-                 const float* inj, int64_t inj_ld, bool write, void* stream, const int* rows);
+                 const float* inj, int64_t inj_ld, bool write, void* stream, const int* rows,
+                 int64_t row_offset = 0);
 #else
+inline void cvec_set_additive_gated(bool) {}
+inline void cvec_set_uniform_scale(float, void* = nullptr) {}
+inline void cvec_set_row_scales(const float*, int, void* = nullptr) {}
 inline void cvec_pre_moe(float*, int64_t, int64_t, void*, const int* = nullptr) {}
 inline void cvec_verify(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* bo, int64_t bo_ld,
-                        const float* inj, int64_t inj_ld, bool write, void* stream, const int*) {
+                        const float* inj, int64_t inj_ld, bool write, void* stream, const int*,
+                        int64_t = 0) {
     cvec_apply(R,layer,T,r_ld,bo,bo_ld,inj,inj_ld,write,stream);
 }
 #endif

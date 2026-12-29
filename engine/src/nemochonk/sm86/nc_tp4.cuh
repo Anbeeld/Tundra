@@ -207,6 +207,7 @@ struct NcEngine::Tp {
         auto& o=root.opts_;
         Cvec cvec;
         if(!cvec.read(o,root.cfg_,err))return false;
+        root.impl_->additive_cvec = cvec.additive;
         auto& ids=o.gpu_ids;
         bool peer=tp::probe(ids);
         for(int id:ids)if(nc_device_sm_version(id)<80){
@@ -434,19 +435,21 @@ struct NcEngine::Tp {
                 // A fused reader would cache stale BF16 activations and Q8 packs.
                 // Keep the collective write, then project before any reader, also
                 // when capturing the one-row decode or multi-row verify graph.
-                const bool fuse_read = !b.cvec_rank && !b.hooks.residual;
+                const bool fuse_read = !b.cvec_rank && !b.hooks.residual && (b.spec.ffn != FfnKind::NONE || !b.d_cvec_add);
+                const bool fuse_read_ffn = !b.cvec_rank && !b.hooks.residual && !b.d_cvec_add;
                 ready=mixer_read(n,moe,b.attn_conn,next,b.spec.ffn!=FfnKind::NONE,fuse_read);
                 b.project_streams(g.d_streams,n,H,3,s);
                 if(b.spec.ffn!=FfnKind::NONE){
                     if(!ready)nc_wide_read_rmsnorm(g.d_streams,b.ffn_conn.d_read_logit,b.ffn_norm,g.d_ffn_in,n,H,3,c.norm_eps,s,g.slot(Slot::Ffn,n));
-                    if(moe)ready=shared(b.moe,&b.ffn_conn,n,next,fuse_read);
+                    if(moe)ready=shared(b.moe,&b.ffn_conn,n,next,fuse_read_ffn);
                     else{
                         activated(g.d_ffn_in,b.dense.w1,g.d_dense_inter,n);
                         project(g.d_dense_inter,g.prepared(b.dense.w2,Slot::Relu,n),a.partial,n);
-                        ready=mixer_read(n,false,b.ffn_conn,next,false,fuse_read);
+                        ready=mixer_read(n,false,b.ffn_conn,next,false,fuse_read_ffn);
                     }
                     b.project_streams(g.d_streams,n,H,3,s);
                 }
+                b.add_streams(g.d_streams,n,H,3,s);
                 if(!taps.empty()){
                     char fn[64];std::snprintf(fn,sizeof(fn),"/rank%d_block_%02d_streams.bin",a.rank,b.spec.block_idx);
                     a.dump_f32_device(0,g.d_streams,n*3*H,taps+fn);

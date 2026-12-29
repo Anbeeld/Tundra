@@ -323,12 +323,11 @@ int main(int argc, char** argv) {
         else if (a == "--cvec") opts.cvec_file = nx();
         else if (a == "--cvec-scale") {
             auto value = nx();
-            char* end = nullptr;
-            opts.cvec_scale = std::strtof(value.c_str(), &end);
-            if (end == value.c_str() || *end || !std::isfinite(opts.cvec_scale)) {
+            if (!tundra::core::parse_cvec_finite_float(value, opts.cvec_scale)) {
                 std::fprintf(stderr, "--cvec-scale expects a finite number\n");
                 return 2;
             }
+            opts.cvec_scale_explicit = true;
         }
         else if (a == "--cvec-layers") {
             auto index = [](const std::string& v, int& out) {
@@ -336,11 +335,41 @@ int main(int argc, char** argv) {
                 auto r = std::from_chars(v.data(), end, out);
                 return r.ec == std::errc{} && r.ptr == end && out >= 0;
             };
-            if (!index(nx(), opts.cvec_first) || !index(nx(), opts.cvec_last) ||
-                opts.cvec_first > opts.cvec_last) {
-                std::fprintf(stderr, "--cvec-layers expects 0 <= A <= B\n");
+            const std::string first = nx();
+            const size_t colon = first.find(':');
+            bool ok_range = false;
+            if (colon != std::string::npos) {
+                const std::string a_str = first.substr(0, colon);
+                const std::string b_str = first.substr(colon + 1);
+                ok_range = index(a_str, opts.cvec_first) && index(b_str, opts.cvec_last);
+            } else {
+                ok_range = index(first, opts.cvec_first) && index(nx(), opts.cvec_last);
+            }
+            if (!ok_range || opts.cvec_first > opts.cvec_last) {
+                std::fprintf(stderr, "--cvec-layers expects 0 <= A <= B (A:B or A B)\n");
                 return 2;
             }
+        }
+        else if (a == "--cvec-start") {
+            if (!tundra::core::parse_cvec_nonneg_int(nx(), opts.cvec_start)) {
+                std::fprintf(stderr, "--cvec-start expects an integer >= 0\n");
+                return 2;
+            }
+            opts.cvec_start_explicit = true;
+        }
+        else if (a == "--cvec-gate") {
+            if (!tundra::core::parse_cvec_gate(nx(), opts.cvec_gate)) {
+                std::fprintf(stderr, "--cvec-gate expects 'think' or 'always'\n");
+                return 2;
+            }
+            opts.cvec_gate_explicit = true;
+        }
+        else if (a == "--cvec-deadline") {
+            if (!tundra::core::parse_cvec_nonneg_int(nx(), opts.cvec_deadline)) {
+                std::fprintf(stderr, "--cvec-deadline expects an integer >= 0\n");
+                return 2;
+            }
+            opts.cvec_deadline_explicit = true;
         }
         else if (a == "--pp") pp_csv = nx();
         else if (a == "--tg") bench_tg = std::atoi(nx().c_str());
@@ -383,21 +412,33 @@ int main(int argc, char** argv) {
                          free_bytes >> 20, opts.max_ctx, nc_kv_type_name(opts.kv_type));
         }
     }
+    if (!opts.cvec_file.empty() && opts.cvec_file.ends_with(".gguf")) {
+        std::string peek_arch, peek_err;
+        auto kind = tundra::core::peek_cvec_gguf_kind(opts.cvec_file, peek_arch, peek_err);
+        if (kind == tundra::core::CvecGgufKind::Invalid) {
+            std::fprintf(stderr, "ERROR loading cvec: %s\n", peek_err.c_str());
+            return 2;
+        }
+        if (kind == tundra::core::CvecGgufKind::LegacyProjection) {
 #if defined(TUNDRA_NATIVE_ENTRY) && defined(SM_GN_GPU_PLUGINS)
-    // NCV1 is native. GGUF projections share the adapter's per-rank bank;
-    // both callbacks must outlive the engine, including captured graphs.
-    if (opts.cvec_file.ends_with(".gguf")) {
-        tundra::core::ExecutionConfig c;
-        c.device_ids = opts.gpu_ids;
-        c.control_vectors.push_back({opts.cvec_file, opts.cvec_scale, opts.cvec_first, opts.cvec_last});
-        hooks.steering = std::make_unique<tundra::adapters::detail::Residual>(nullptr, c, 40, 3072);
-        opts.cvec_file.clear();
-        opts.hooks.user = &hooks;
-        opts.hooks.residual = [](void* u, int layer, void* hidden, int rows, void* stream) {
-            return static_cast<Hooks*>(u)->steering->apply(layer, hidden, rows, stream);
-        };
-    }
+            // Legacy GGUF projections share the adapter's per-rank bank;
+            // both callbacks must outlive the engine, including captured graphs.
+            tundra::core::ExecutionConfig c;
+            c.device_ids = opts.gpu_ids;
+            c.control_vectors.push_back({opts.cvec_file, opts.cvec_scale, opts.cvec_first, opts.cvec_last});
+            hooks.steering = std::make_unique<tundra::adapters::detail::Residual>(nullptr, c, 40, 3072);
+            opts.cvec_file.clear();
+            opts.hooks.user = &hooks;
+            opts.hooks.residual = [](void* u, int layer, void* hidden, int rows, void* stream) {
+                return static_cast<Hooks*>(u)->steering->apply(layer, hidden, rows, stream);
+            };
+#else
+            std::fprintf(stderr, "ERROR: legacy GGUF projection cvec requires modular plugin entry\n");
+            return 2;
 #endif
+        }
+        // CvecGgufKind::Additive stays in opts.cvec_file for native NcEngine loading.
+    }
 
     // Load tokenizer when needed
     TekkenTokenizer tok;
@@ -415,6 +456,7 @@ int main(int argc, char** argv) {
     NcEngine eng;
     if (!eng.load(opts, err)) {
         std::fprintf(stderr, "ERROR loading engine: %s\n", err.c_str());
+        if (err.rfind("cvec:", 0) == 0) return 2;
         return 1;
     }
 
@@ -545,6 +587,30 @@ int main(int argc, char** argv) {
     int next_id = 0;
     bool need_logits = (temp > 0.0f) || !opts.dump_taps_dir.empty();
 
+    tundra::core::ReasoningGate cvec_gate;
+    if (const auto* cv = eng.additive_cvec_data()) {
+        const float eff_scale = opts.cvec_scale_explicit ? opts.cvec_scale : cv->resolved_default_scale();
+        const int eff_start = opts.cvec_start_explicit ? opts.cvec_start : cv->resolved_default_start();
+        const auto eff_gate = opts.cvec_gate_explicit ? opts.cvec_gate : cv->resolved_default_gate();
+        const int eff_deadline = opts.cvec_deadline_explicit ? opts.cvec_deadline : cv->resolved_default_deadline();
+        float alpha = 0.0f;
+        std::string aerr;
+        if (!cv->compute_effective_alpha(eff_scale, opts.cvec_scale_explicit, alpha, aerr)) {
+            std::fprintf(stderr, "ERROR loading cvec: %s\n", aerr.c_str());
+            return 2;
+        }
+        cvec_gate.configure(tundra::core::ReasoningDialect::MistralThink, eff_gate,
+                            eff_scale, alpha, eff_start, eff_deadline, true,
+                            cv->resolved_default_ramp());
+        cvec_gate.set_delimiters(TekkenTokenizer::ID_THINK, TekkenTokenizer::ID_THINK_END);
+        cvec_gate.apply_metadata_delimiters(*cv);
+        cvec_gate.log_loaded("nemochonk", *cv);
+        cvec_gate.reset(gen_n);
+        cvec_gate.ingest_prompt(prompt_ids.data(), (int)prompt_ids.size());
+        eng.set_cvec_cache_key(cvec_gate.cache_key(cv->digest));
+        eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(true));
+    }
+
     auto t_pp0 = std::chrono::steady_clock::now();
     if (!eng.forward_tokens(prompt_ids.data(), (int)prompt_ids.size(), need_logits,
                             need_logits ? &logits : nullptr, &next_id, err)) {
@@ -571,6 +637,14 @@ int main(int argc, char** argv) {
     }
 
     if (temp > 0.0f) next_id = sample_logits(logits, temp, top_p, min_p, top_k, rng);
+    if (gen_n > 0 && cvec_gate.enabled()) {
+        int32_t forced_tok = -1;
+        bool deadline_just_triggered = false;
+        if (cvec_gate.poll_deadline_token(forced_tok, deadline_just_triggered)) {
+            if (deadline_just_triggered) cvec_gate.log_deadline("nemochonk");
+            next_id = forced_tok;
+        }
+    }
 
     eng.reset_stats();
     auto t_tg0 = std::chrono::steady_clock::now();
@@ -582,14 +656,45 @@ int main(int argc, char** argv) {
         std::fwrite(piece.data(), 1, piece.size(), stdout);
         std::fflush(stdout);
         gen_cnt++;
+        if (cvec_gate.enabled()) {
+            const auto tr = cvec_gate.on_generated_token(next_id);
+            cvec_gate.log_transition("nemochonk", tr, next_id);
+        }
         if (next_id == TekkenTokenizer::ID_EOS) break;
         if (gen_cnt >= gen_n) break;
 
-        if (opts.load_mtp && temp <= 0.0f) {
+        int32_t forced_tok = -1;
+        bool deadline_just_triggered = false;
+        if (cvec_gate.enabled() && cvec_gate.poll_deadline_token(forced_tok, deadline_just_triggered)) {
+            if (deadline_just_triggered) cvec_gate.log_deadline("nemochonk");
+            eng.set_additive_cvec_uniform_scale(0.0f);
+            if (!eng.forward_tokens(&next_id, 1, false, nullptr, nullptr, err)) {
+                std::fprintf(stderr, "\nERROR in deadline decode: %s\n", err.c_str());
+                return 1;
+            }
+            next_id = forced_tok;
+            continue;
+        }
+
+        int step_max_drafts = -1;
+        if (cvec_gate.enabled()) {
+            const int rem_dl = cvec_gate.max_tokens_before_deadline();
+            if (rem_dl >= 0) {
+                step_max_drafts = (std::max)(0, rem_dl - 1);
+            }
+        }
+        if (opts.load_mtp && temp <= 0.0f && !cvec_gate.deadline_in_progress() && step_max_drafts != 0) {
             std::vector<int> step_toks;
-            if (!eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err)) {
+            if (cvec_gate.enabled()) {
+                eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(false));
+            }
+            if (!eng.step_mtp_greedy(next_id, opts.mtp_depth, step_toks, err, step_max_drafts,
+                                     cvec_gate.enabled() ? &cvec_gate : nullptr)) {
                 std::fprintf(stderr, "\nERROR in MTP decode: %s\n", err.c_str());
                 return 1;
+            }
+            if (cvec_gate.enabled()) {
+                cvec_gate.note_decode_step(false);
             }
             for (size_t si = 0; si + 1 < step_toks.size() && gen_cnt < gen_n; ++si) {
                 int tid = step_toks[si];
@@ -598,11 +703,20 @@ int main(int argc, char** argv) {
                 std::fwrite(sp.data(), 1, sp.size(), stdout);
                 std::fflush(stdout);
                 gen_cnt++;
+                if (cvec_gate.enabled()) {
+                    const auto tr = cvec_gate.on_generated_token(tid);
+                    cvec_gate.log_transition("nemochonk", tr, tid);
+                    cvec_gate.note_decode_step(false);
+                }
                 if (tid == TekkenTokenizer::ID_EOS) { next_id = tid; break; }
             }
             if (next_id == TekkenTokenizer::ID_EOS || gen_cnt >= gen_n) break;
             next_id = step_toks.back();
         } else {
+            if (cvec_gate.enabled()) {
+                eng.set_additive_cvec_uniform_scale(cvec_gate.current_scale(false));
+                cvec_gate.note_decode_step(false);
+            }
             if (!eng.forward_tokens(&next_id, 1, temp > 0.0f,
                                     temp > 0.0f ? &logits : nullptr, &next_id, err)) {
                 std::fprintf(stderr, "\nERROR in decode: %s\n", err.c_str());
@@ -610,6 +724,9 @@ int main(int argc, char** argv) {
             }
             if (temp > 0.0f) next_id = sample_logits(logits, temp, top_p, min_p, top_k, rng);
         }
+    }
+    if (cvec_gate.enabled()) {
+        cvec_gate.log_summary("nemochonk");
     }
     auto t_tg1 = std::chrono::steady_clock::now();
     double tg_s = std::chrono::duration<double>(t_tg1 - t_tg0).count();

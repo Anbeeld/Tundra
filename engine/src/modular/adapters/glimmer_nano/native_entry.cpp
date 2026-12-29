@@ -288,16 +288,21 @@ void translate(Options& o, ExecutionConfig& c, bool spec, [[maybe_unused]] bool 
     if (!c.expert_profile_path.empty() && !o.has("--profile-readonly")) o.args.push_back("--profile-readonly");
 #endif
     if (!c.control_vectors.empty()) {
-#if defined(SM_RUN_SM86)
+#if defined(SM_RUN_glimmer) || defined(SM_RUN_nano)
         const auto& v = c.control_vectors.front();
         o.set("--cvec", v.path);
-        o.set("--cvec-scale", strength(v.scale));
+        if (v.scale_explicit) o.set("--cvec-scale", strength(v.scale));
+        if (v.layer_begin != 0 || v.layer_end != -1) {
 #ifdef SM_RUN_glimmer
-        o.set("--cvec-layers", std::to_string(std::max(1,v.layer_begin)) + ":" + std::to_string(v.layer_end < 0 ? 51 : v.layer_end));
+            o.set("--cvec-layers", std::to_string((std::max)(1, v.layer_begin)) + ":" + std::to_string(v.layer_end < 0 ? 51 : v.layer_end));
 #else
-        o.set("--cvec-layers", std::to_string(v.layer_begin));
-        o.args.push_back(std::to_string(v.layer_end < 0 ? 39 : v.layer_end));
+            o.set("--cvec-layers", std::to_string(v.layer_begin));
+            o.args.push_back(std::to_string(v.layer_end < 0 ? 39 : v.layer_end));
 #endif
+        }
+        if (c.cvec_start_explicit || c.cvec_start != 1024) o.set("--cvec-start", std::to_string(c.cvec_start));
+        if (c.cvec_gate_explicit || c.cvec_gate != "think") o.set("--cvec-gate", c.cvec_gate);
+        if (c.cvec_deadline_explicit || c.cvec_deadline != 0) o.set("--cvec-deadline", std::to_string(c.cvec_deadline));
 #elif defined(SM_RUN_inkling)
         require(!o.has("--control-bank") && !o.has("--cpu") && c.ep_degree == 1,
                 "--cvec requires one GPU and no separate --control-bank");

@@ -39,4 +39,11 @@ if(TUNDRA_CORE_BUILD_TESTS AND NOT TARGET core_cli_test)
     $<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive->)
   add_test(NAME core_cli_test COMMAND core_cli_test)
   set_tests_properties(core_cli_test PROPERTIES TIMEOUT 60)
+  add_executable(additive_cvec_test "${_tundra_engine_root}/tests/modular/additive_cvec_test.cpp")
+  target_link_libraries(additive_cvec_test PRIVATE tundra_core Threads::Threads)
+  target_compile_options(additive_cvec_test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic>
+    $<$<CXX_COMPILER_ID:MSVC>:/W4;/permissive->)
+  add_test(NAME additive_cvec_test COMMAND additive_cvec_test)
+  set_tests_properties(additive_cvec_test PROPERTIES TIMEOUT 60)
 endif()

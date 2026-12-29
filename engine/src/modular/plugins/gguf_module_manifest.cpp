@@ -555,7 +555,7 @@ private:
             return false;
 
         const std::string& arch = out_.architecture;
-        const bool is_cvec_file = arch == "controlvector";
+        const bool is_cvec_file = arch == "controlvector" || arch == "tundra.controlvector.add";
         const bool is_model_file = !arch.empty() && out_.find(arch + ".block_count") != nullptr;
 
         if (!out_.kind_tagged) {
@@ -580,7 +580,9 @@ private:
                     return fail(ManifestError::Malformed, "controlvector.layers must be first:last");
             }
             if (out_.cvec_mode == "project" || out_.cvec_mode == "refusal") out_.cvec_mode = "ablate";
-            if (out_.cvec_mode.empty()) {
+            if (arch == "tundra.controlvector.add") {
+                out_.cvec_mode = "add";
+            } else if (out_.cvec_mode.empty()) {
                 // Qwen4 NHT uses an integer count, not a layer interval.
                 const bool nht = out_.cvec_model_hint == "qwen4exp" && layers && layers->is_integer() &&
                     out_.name.find("refusal") == std::string::npos && !out_.find("maya.ablate.scope") &&
@@ -942,11 +944,13 @@ private:
         for (const ManifestTensor& tensor : module_.tensors) {
             const bool packed = tensor.name == "directions";
             if (!packed && tensor.name.rfind("direction.", 0) != 0) continue;
-            if (tensor.type != kTensorF32 || (packed ? tensor.n_dims != 3 || tensor.dims[2] > 256 :
-                                              tensor.n_dims < 1 || tensor.n_dims > 2) ||
+            const bool ok_type = tensor.type == kTensorF32 ||
+                                 (module_.cvec_mode == "add" && tensor.type == kTensorBF16);
+            if (!ok_type || (packed ? tensor.n_dims != 3 || tensor.dims[2] > 256 :
+                                      tensor.n_dims < 1 || tensor.n_dims > 2) ||
                 (module_.cvec_mode == "ablate" && tensor.dims[1] > 64) ||
                 tensor.dims[0] != static_cast<std::uint64_t>(base_.hidden_dim)) {
-                fail(CompatCode::InvalidTensor, "tensor '" + tensor.name + "' must be F32 with " +
+                fail(CompatCode::InvalidTensor, "tensor '" + tensor.name + "' must be F32/BF16 with " +
                                                     number(base_.hidden_dim) + " values per row");
                 return;
             }

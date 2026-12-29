@@ -60,6 +60,11 @@ constexpr int NC_CVEC_MAX_RANK = 16;
 void nc_cvec_project(float* streams, const float* basis, const float* scales,
                      int rank, int T, int H, int R, cudaStream_t stream);
 
+// Strictly-additive post-FFN hook: x[t, r, h] += row_scales[t] * dir[h].
+// Reads per-row scale from device memory so CUDA Graphs never need recapture.
+void nc_cvec_add(float* streams, const float* dir, const float* row_scales,
+                 int scale_cap, int T, int H, int R, cudaStream_t stream);
+
 // ---- Norms, Activations, Elementwise & Fused Projection Splitters ----
 void nc_rmsnorm_bf16(const __nv_bfloat16* in, const __nv_bfloat16* w,
                      __nv_bfloat16* out, int T, int H, float eps, cudaStream_t stream, int8_t* pack = nullptr);

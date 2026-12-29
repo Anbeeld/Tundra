@@ -202,6 +202,47 @@ __global__ void advance_serial(d::State *s,const int *target,d::RoundOutput *out
     s->committed_count=1;
     out->count=1;out->emitted_ids[0]=v;out->pos=s->pos;out->stop_flag=s->stopped;
 }
+__global__ void fill_glimmer_row_scales(const tundra::core::ReasoningGateSnapshot* g,
+                                        const int* ids,int m,float* out_scales){
+    tundra::core::ReasoningGateSnapshot s=*g;
+    if(!s.enabled||s.active_alpha==0.f){
+        for(int r=0;r<m;++r)out_scales[r]=0.f;
+        return;
+    }
+    if(s.gate_mode==static_cast<int>(tundra::core::CvecGateMode::Always)){
+        for(int r=0;r<m;++r)out_scales[r]=s.active_alpha;
+        return;
+    }
+    auto eval_scale = [](const tundra::core::ReasoningGateSnapshot& st) -> float {
+        if (!st.in_reasoning) return 0.f;
+        if (st.t_ramp <= 0) return (st.t_think >= st.t_start) ? st.active_alpha : 0.f;
+        if (st.t_think <= st.t_start) return 0.f;
+        const int dt = st.t_think - st.t_start;
+        const float rf = (dt >= st.t_ramp) ? 1.f : (static_cast<float>(dt) / static_cast<float>(st.t_ramp));
+        return st.active_alpha * rf;
+    };
+    out_scales[0]=eval_scale(s);
+    for(int r=1;r<m;++r){
+        const int tok=ids[r];
+        if(tok==tundra::core::kMuseStartId){
+            s.in_header=1;s.hdr_prev=-1;s.hdr_cur=-1;s.in_reasoning=0;
+        }else if(tok==tundra::core::kMuseMessageId){
+            if(s.in_header){
+                s.in_reasoning=((s.hdr_prev==tundra::core::kMuseSpaceToId||
+                                 s.hdr_prev==tundra::core::kMuseToId)&&
+                                s.hdr_cur==tundra::core::kMuseEqSelfId)?1:0;
+                s.in_header=0;
+            }
+        }else if(tok==s.close_id||tok==tundra::core::kMuseEomId||tok==tundra::core::kMuseEotId){
+            s.in_reasoning=0;s.in_header=0;
+        }else if(s.in_header){
+            s.hdr_prev=s.hdr_cur;s.hdr_cur=tok;
+        }else if(s.in_reasoning){
+            ++s.t_think;
+        }
+        out_scales[r]=eval_scale(s);
+    }
+}
 __device__ d::Candidate win(d::Candidate x,d::Candidate y){
     return (x.score>y.score||(x.score==y.score&&x.id<y.id))?x:y;
 }
@@ -454,6 +495,8 @@ struct Rank: t::Linear {
     d::RoundOutput *out=nullptr,*host=nullptr;
     B *concat;
     float *sum,*tmp,*logits;
+    tundra::core::ReasoningGateSnapshot *d_cvec_gate=nullptr;
+    float *d_cvec_prefill_scale=nullptr,*d_cvec_decode_scales=nullptr;
     d::Candidate *hits;
     int *prompt,*halves;
     size_t size;
@@ -518,7 +561,18 @@ struct Rank: t::Linear {
         dp=n==1?1:env("GLIMMER_DRAFT_TP",1);
         require(dp==1||dp==2,"invalid draft TP");
         if(dp==2)draft_group=n==2?full:mesh.pairs[id/2][id%2];
-        if(!control.directions.empty()){
+        if(control.additive&&!control.directions.empty()){
+            cfg.add_directions=mem.alloc<float>(control.directions.size(),control.directions.data());
+            cfg.add_layer_mask=control.layer_mask;
+            d_cvec_gate=mem.alloc<tundra::core::ReasoningGateSnapshot>(1);
+            d_cvec_prefill_scale=mem.alloc<float>(1);
+            d_cvec_decode_scales=mem.alloc<float>(16);
+            CU(cudaMemset(d_cvec_gate,0,sizeof(*d_cvec_gate)));
+            CU(cudaMemset(d_cvec_prefill_scale,0,sizeof(float)));
+            CU(cudaMemset(d_cvec_decode_scales,0,16*sizeof(float)));
+            cfg.add_prefill_scale=d_cvec_prefill_scale;
+            cfg.add_decode_scales=d_cvec_decode_scales;
+        }else if(!control.directions.empty()){
             cfg.directions=mem.alloc<float>(control.directions.size(),control.directions.data());
             cfg.first=control.first;
             cfg.last=control.last;
@@ -742,7 +796,7 @@ struct Rank: t::Linear {
     bool fused(int m)const{return m==16&&fuse_sum&&wire==c::Wire::BF16;}
     bool sum_norm(t::Op op,int m,t::Workspace& z,const B* post,const B* pre,
                   t::Quant quant,bool final,cudaStream_t st)override{
-        if((m==1||m==16)&&n==1&&mem.native&&head.l.ggml&&!sim&&!quant.a&&!quant.amax&&!cfg.directions&&!cfg.residual){
+        if((m==1||m==16)&&n==1&&mem.native&&head.l.ggml&&!sim&&!quant.a&&!quant.amax&&!cfg.directions&&!cfg.add_directions&&!cfg.residual){
             mem.native->norm(m,z.res,z.branch,post,pre,z.x,final,scratch,st);
             return true;
         }
@@ -936,6 +990,8 @@ struct Rank: t::Linear {
     static cudaError_t verify(void *u,const d::State*,const int *ids,int*,B*,cudaStream_t st){
         auto& r=*(Rank*)u;
         launch_embed_lookup(r.embedding,r.mem.host_embed,ids,r.w.res,nullptr,16,st);
+        if(r.cfg.add_directions&&r.d_cvec_gate&&r.d_cvec_decode_scales)
+            fill_glimmer_row_scales<<<1,1,0,st>>>(r.d_cvec_gate,ids,16,r.d_cvec_decode_scales);
         r.engine->shadow(16,st);return cudaGetLastError();
     }
     static cudaError_t publish(void *u,const d::State *s,cudaStream_t st){
@@ -946,7 +1002,7 @@ struct Rank: t::Linear {
         if(image)scatter_image<<<rows,512,0,stream>>>(prompt,w.state,image,w.res);
         skip_head=!last||directed;
         head_rows=rows-pad;
-        engine->shadow(rows,stream,last);engine->commit(rows-pad-1,stream);
+        engine->shadow(rows,stream,last,/*is_prefill=*/true);engine->commit(rows-pad-1,stream);
         head_rows=0;
         skip_head=false;
         if(directed&&last)teacher_ids<<<1,16,0,stream>>>(state,prompt,buf->target);
@@ -962,6 +1018,8 @@ struct Rank: t::Linear {
         mark(serial?"verify":"draft");
         if(serial){
             launch_embed_lookup(embedding,mem.host_embed,&state->anchor,w.res,nullptr,1,stream);
+            if(cfg.add_directions&&d_cvec_gate&&d_cvec_decode_scales)
+                fill_glimmer_row_scales<<<1,1,0,stream>>>(d_cvec_gate,&state->anchor,1,d_cvec_decode_scales);
             engine->shadow(1,stream);engine->commit(0,stream);
             advance_serial<<<1,1,0,stream>>>(state,buf->target,out);
         }else{
@@ -1052,9 +1110,11 @@ struct Case {
 };
 struct Session final : TokenStream {
     Mesh mesh;
+    Control control_cfg;
     vector<std::unique_ptr<Rank>> ranks;
     Session(int n,int attention,const Weights& wt,const Weights& dr,int cap,const Control& control,
-            const vector<int>& devices={},KvChoice requested_kv=KvChoice::Auto):mesh(n,attention,devices){
+            const vector<int>& devices={},KvChoice requested_kv=KvChoice::Auto)
+        :mesh(n,attention,devices),control_cfg(control){
         for(int r=0;r<n;r++)ranks.emplace_back(std::make_unique<Rank>(mesh,r,wt,dr,cap,control,requested_kv));
     }
     template<class F> void each(F fn){
@@ -1156,12 +1216,54 @@ struct Session final : TokenStream {
     }
     vector<int> previous;
     vector<uint16_t> previous_image;
+    uint64_t previous_cvec_key=0;
+    tundra::core::ReasoningGate stream_gate;
     int position=0;
     bool stopped=true;
+    void sync_gate_device(const tundra::core::ReasoningGate& gate){
+        if(!control_cfg.additive)return;
+        const auto snap=gate.snapshot();
+        const float pf_scale=gate.current_scale(true);
+        each([&](Rank& r){
+            if(r.d_cvec_gate)CU(cudaMemcpyAsync(r.d_cvec_gate,&snap,sizeof(snap),cudaMemcpyHostToDevice,r.stream));
+            if(r.d_cvec_prefill_scale)CU(cudaMemcpyAsync(r.d_cvec_prefill_scale,&pf_scale,sizeof(float),cudaMemcpyHostToDevice,r.stream));
+        });
+    }
+    void configure_gate(tundra::core::ReasoningGate& gate,const Options* options,int max_new_tokens,
+                        const vector<int>& prompt_ids,int prompt_len){
+        if(!control_cfg.additive)return;
+        bool on=true;
+        float t_scale=control_cfg.target_scale;
+        int t_start=control_cfg.t_start;
+        tundra::core::CvecGateMode gmode=control_cfg.gate;
+        int dline=control_cfg.deadline;
+        if(options){
+            if(options->has_cvec_enabled)on=options->cvec_enabled;
+            if(options->has_cvec_scale)t_scale=options->cvec_scale;
+            if(options->has_cvec_start)t_start=options->cvec_start;
+            if(options->has_cvec_gate)tundra::core::parse_cvec_gate(options->cvec_gate,gmode);
+            if(options->has_cvec_deadline)dline=options->cvec_deadline;
+        }
+        const bool sc_explicit=(options&&options->has_cvec_scale)||control_cfg.scale_explicit;
+        float alpha=0.f;
+        if(on){
+            std::string aerr;
+            if(!control_cfg.additive_data.compute_effective_alpha(t_scale,sc_explicit,alpha,aerr)){
+                throw std::runtime_error(aerr);
+            }
+        }
+        gate.configure(tundra::core::ReasoningDialect::MuseAtem,gmode,t_scale,alpha,t_start,dline,on,control_cfg.t_ramp);
+        gate.apply_metadata_delimiters(control_cfg.additive_data);
+        gate.reset(max_new_tokens);
+        const auto tr=gate.ingest_prompt(prompt_ids.data(),size_t(prompt_len));
+        gate.log_transition("muse-glimmer-sm86",tr,-1);
+        sync_gate_device(gate);
+    }
     void clear() override {
         stopped=true;
         previous.clear();
         previous_image.clear();
+        previous_cvec_key=0;
     }
     int start(const vector<int>& ids,bool reuse) override {
         const int room=ranks.front()->allocation-int(ids.size())-16;
@@ -1218,10 +1320,21 @@ struct Session final : TokenStream {
         }
         sync();
         auto& a=result();
+        if(control_cfg.additive){
+            for(int k=0;k<a.count;++k){
+                stream_gate.note_decode_step(false);
+                const auto tr=stream_gate.on_generated_token(a.emitted_ids[k]);
+                stream_gate.log_transition("muse-glimmer-sm86",tr,a.emitted_ids[k]);
+            }
+            sync_gate_device(stream_gate);
+        }
         position+=a.count;
         stopped=a.stop_flag;
         ids.assign(a.emitted_ids,a.emitted_ids+a.count);
-        if(stopped)mesh.verify();
+        if(stopped){
+            if(control_cfg.additive)stream_gate.log_summary("muse-glimmer-sm86");
+            mesh.verify();
+        }
         return true;
     }
     void run(const Case& test,Options* options=nullptr,int* first_out=nullptr){
@@ -1229,8 +1342,15 @@ struct Session final : TokenStream {
         const bool drafts=ranks[0]->cache!=nullptr;
         bool sampling=resident&&options->temperature>0;
         const char* audit=resident?getenv("GLIMMER_STDIO_LOGITS"):nullptr;
+        bool directed=ranks.front()->directed;
+        int p=int(test.ids.size())-(directed?test.tokens:0);
+        tundra::core::ReasoningGate local_gate;
+        tundra::core::ReasoningGate& gate=first_out?stream_gate:local_gate;
+        configure_gate(gate,options,test.tokens,test.ids,p);
+        const uint64_t req_cvec_key=control_cfg.additive?gate.cache_key(control_cfg.digest)
+                                                        :(control_cfg.directions.empty()?0ULL:1ULL);
         int cached=0;
-        if(resident&&options->reuse){
+        if(resident&&options->reuse&&previous_cvec_key==req_cvec_key){
             int limit=std::min(previous.size(),test.ids.size()-1);
             while(cached<limit&&previous[cached]==test.ids[cached]){
                 int token=test.ids[cached];
@@ -1241,14 +1361,13 @@ struct Session final : TokenStream {
                 ++cached;
             }
         }
-        bool directed=ranks.front()->directed;
         require(!directed||(mesh.nr==1&&test.mode=="graph"&&!getenv("GLIMMER_TEACHER")&&
                 int(test.ids.size())>test.tokens),"invalid acceptance replay");
         if(getenv("GLIMMER_TEACHER"))return force(test);
         require(!env("GLIMMER_PROFILE",0)||!env("GLIMMER_PP_PROFILE",0),"select one profiler");
         const bool cpu_embed=cpu_embed_mode();
         bool serial=test.mode=="serial",graph=(test.mode!="eager")&&!cpu_embed;
-        int p=int(test.ids.size())-(directed?test.tokens:0),batch=ranks[0]->batch;
+        int batch=ranks[0]->batch;
         if(!directed)batch=std::min(batch,test.width?test.width:env("GLIMMER_PP_LIMIT",batch));
         if(!test.pp_method.empty())each([&](Rank& r){
             require(batch>128,"method override needs wide batch");
@@ -1387,14 +1506,24 @@ struct Session final : TokenStream {
             snapshot(p);
             previous=test.ids;
             previous_image=std::move(options->image);
+            previous_cvec_key=req_cvec_key;
         }else if(resident){
             previous.clear();
             previous_image.clear();
+            previous_cvec_key=0;
         }
         int first=ranks[0]->anchor();
         each([&](Rank& r){require(r.anchor()==first,"TP anchor disagreement");});
         mesh.verify();
-        if(first_out){*first_out=first;return;}
+        if(first_out){
+            if(control_cfg.additive){
+                const auto tr=gate.on_generated_token(first);
+                gate.log_transition("muse-glimmer-sm86",tr,first);
+                sync_gate_device(gate);
+            }
+            *first_out=first;
+            return;
+        }
         double started=now();
         std::string path;
         if(const char *dir=ranks[0]->save){
@@ -1441,18 +1570,41 @@ struct Session final : TokenStream {
             string reply;
             return std::getline(std::cin,reply)&&reply=="next";
         };
+        auto set_anchor=[&](int forced){
+            each([&](Rank& r){
+                CU(cudaMemcpyAsync(&r.state->anchor,&forced,sizeof(int),cudaMemcpyHostToDevice,r.stream));
+                r.sync();
+            });
+        };
         first=select(std::min(16,last)-1,first);
+        if(control_cfg.additive){
+            int forced_tok=-1;
+            bool just_trig=false;
+            if(gate.poll_deadline_token(forced_tok,just_trig)){
+                if(just_trig)gate.log_deadline("muse-glimmer-sm86");
+                first=forced_tok;
+                set_anchor(first);
+            }
+            const auto tr=gate.on_generated_token(first);
+            gate.log_transition("muse-glimmer-sm86",tr,first);
+            sync_gate_device(gate);
+        }
         vector<int> ids{first};int rounds=0;
         bool proceed=emit(&first,1);
         while(proceed&&int(ids.size())<test.tokens&&ids.back()!=200001&&ids.back()!=200008){
-            int need=p+int(ids.size())-1+(serial?1:16);
+            const bool near_deadline=control_cfg.additive&&gate.near_deadline(16);
+            const bool step_serial=serial||near_deadline;
+            int need=p+int(ids.size())-1+(step_serial?1:16);
             if(need>live){
                 live=bucket(need);
                 require(live>=need,"decode capacity");
                 if(graph)each(capture_decode);
                 else each([&](Rank& r){set_bucket(r,live);});
             }
-            each([&](Rank& r){if(graph)CU(r.decode->replay(r.stream));else r.round(serial);});
+            each([&](Rank& r){
+                if(graph&&!near_deadline)CU(r.decode->replay(r.stream));
+                else r.round(step_serial);
+            });
             sync();
             if(!rounds&&!path.empty()&&!serial&&!env("GLIMMER_PP_NO_KV",0)){
                 for(auto& r:ranks){
@@ -1471,10 +1623,30 @@ struct Session final : TokenStream {
             if(!ranks[0]->trace.empty())ranks[0]->stages();
             auto& a=result();
             if(sampling)a.emitted_ids[0]=select(0,a.emitted_ids[0]);
+            if(control_cfg.additive){
+                if(step_serial){
+                    int forced_tok=-1;
+                    bool just_trig=false;
+                    if(gate.poll_deadline_token(forced_tok,just_trig)){
+                        if(just_trig)gate.log_deadline("muse-glimmer-sm86");
+                        a.emitted_ids[0]=forced_tok;
+                        a.count=1;
+                        a.stop_flag=(int(ids.size())+1>=test.tokens||forced_tok==200001||forced_tok==200008);
+                        set_anchor(forced_tok);
+                    }
+                }
+                for(int k=0;k<a.count;++k){
+                    gate.note_decode_step(false);
+                    const auto tr=gate.on_generated_token(a.emitted_ids[k]);
+                    gate.log_transition("muse-glimmer-sm86",tr,a.emitted_ids[k]);
+                }
+                sync_gate_device(gate);
+            }
             ids.insert(ids.end(),a.emitted_ids,a.emitted_ids+a.count);
             proceed=emit(a.emitted_ids,a.count);
-            ++rounds;if(!sampling&&a.stop_flag)break;
+            ++rounds;if(!sampling&&!near_deadline&&a.stop_flag)break;
         }
+        if(control_cfg.additive)gate.log_summary("muse-glimmer-sm86");
         double end=now();
         each([&](Rank& r){r.validate(p+ids.size()-1);});mesh.verify();
         if(directed){
@@ -1657,6 +1829,14 @@ int glimmer::runner_main(int argc,char** argv){
         };
         string path=setting("GLIMMER_CVEC",""),scale=setting("GLIMMER_CVEC_SCALE","1.0");
         string layers=setting("GLIMMER_CVEC_LAYERS","1:51");
+        string cvec_start=setting("GLIMMER_CVEC_START","1024");
+        string cvec_gate=setting("GLIMMER_CVEC_GATE","think");
+        string cvec_deadline=setting("GLIMMER_CVEC_DEADLINE","0");
+        bool scale_explicit=(getenv("GLIMMER_CVEC_SCALE")!=nullptr);
+        bool layers_explicit=(getenv("GLIMMER_CVEC_LAYERS")!=nullptr);
+        bool start_explicit=(getenv("GLIMMER_CVEC_START")!=nullptr);
+        bool gate_explicit=(getenv("GLIMMER_CVEC_GATE")!=nullptr);
+        bool deadline_explicit=(getenv("GLIMMER_CVEC_DEADLINE")!=nullptr);
         string gguf_path,draft_path,cli_kv,cli_kv_flag="--kv-type";
         bool has_cli_kv=false;
         bool serve=false,no_draft=false,vision=true,reuse=true,explicit_devices=false,explicit_capacity=false;
@@ -1725,9 +1905,15 @@ int glimmer::runner_main(int argc,char** argv){
                     capacity=value;
                     explicit_capacity=true;
                 }
-            }else if(key=="--cvec"||key=="--cvec-scale"||key=="--cvec-layers"){
-                require(++i<argc && *argv[i],"missing "+key+" value");
-                (key=="--cvec"?path:key=="--cvec-scale"?scale:layers)=argv[i];
+            }else if(key=="--cvec"||key=="--cvec-scale"||key=="--cvec-layers"||
+                     key=="--cvec-start"||key=="--cvec-gate"||key=="--cvec-deadline"){
+                if(++i>=argc || !*argv[i])throw InvalidArgExit2("missing "+key+" value");
+                if(key=="--cvec")path=argv[i];
+                else if(key=="--cvec-scale"){scale=argv[i];scale_explicit=true;}
+                else if(key=="--cvec-layers"){layers=argv[i];layers_explicit=true;}
+                else if(key=="--cvec-start"){cvec_start=argv[i];start_explicit=true;}
+                else if(key=="--cvec-gate"){cvec_gate=argv[i];gate_explicit=true;}
+                else if(key=="--cvec-deadline"){cvec_deadline=argv[i];deadline_explicit=true;}
             }else argv[pos++]=argv[i];
         }
         argc=pos;
@@ -1741,12 +1927,17 @@ int glimmer::runner_main(int argc,char** argv){
                                   "'; supported: "+string(kKvSupportedList));
         }
         Control control;
-        control.load(path,scale,layers);
+        try {
+            control.load(path,scale,scale_explicit,layers,layers_explicit,
+                         cvec_start,start_explicit,cvec_gate,cvec_deadline,deadline_explicit,gate_explicit);
+        } catch(const std::exception& e) {
+            throw InvalidArgExit2(e.what());
+        }
         if(serve?argc!=2:(argc!=3&&argc!=8)){
             cerr<<"strata-glimmer-sm86 MODEL_ROOT PLAN.txt | MODEL_ROOT 1|2|4|hybrid serial|graph|eager a8|mix|qad|a16 fp32|bf16 TOKENS IDS.json\n"
                 <<"strata-glimmer-sm86 MODEL_ROOT --serve-stdio [--gpus 1|2|4] [--capacity N]\n"
                 <<"GGUF: --gguf FILE [--draft-gguf FILE | --no-draft] [--max-ctx N] [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4] [--vram-budget 12G] [--ubatch 16|64|128|256|512]\n"
-                <<"Options: [--cvec FILE.gguf] [--cvec-scale S] [--cvec-layers FIRST:LAST]\n";
+                <<"Options: [--cvec FILE.gguf] [--cvec-scale S] [--cvec-layers FIRST:LAST] [--cvec-start N] [--cvec-gate think|always] [--cvec-deadline N]\n";
             return 2;
         }
         vector<Case> tests;int cap=32;

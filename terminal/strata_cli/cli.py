@@ -1009,6 +1009,7 @@ def _replace_cli_flag(args: list[str], names: tuple[str, ...], flag: str, value:
 _GLIMMER_SM86_VALUE_FLAGS = frozenset({
     "--model-dir", "--gguf", "--draft-gguf", "--capacity", "--max-context",
     "--vision-device", "--cvec", "--cvec-scale", "--cvec-layers",
+    "--cvec-start", "--cvec-gate", "--cvec-deadline",
     "--kv-type", "--kv", "--vram-budget", "--ubatch", "--gpus",
 })
 #: The KV formats a profile's own arguments may name on the frontend and runner of before. A build whose two programs take
@@ -1083,10 +1084,17 @@ def _validate_glimmer_sm86_args(words: list[str], kv: str | None = None, kv_word
             if not max(1, first) <= last <= 51:
                 raise ProfileError("--cvec-layers needs a nonempty range within layers 1..51", 2)
             words[i + 1] = f"{max(1, first)}:{last}"
+        elif flag in ("--cvec-start", "--cvec-deadline"):
+            if not re.fullmatch(r"[0-9]{1,9}", val):
+                raise ProfileError(f"{flag} must be a non-negative integer", 2)
+        elif flag == "--cvec-gate":
+            if val.lower() not in ("think", "always"):
+                raise ProfileError("--cvec-gate must be think or always", 2)
+            words[i + 1] = val.lower()
         i += 2
     if "--model-dir" not in seen:
         raise ProfileError("Glimmer SM86 requires --model-dir", 2)
-    if seen.intersection(("--cvec-layers", "--cvec-scale")) and "--cvec" not in seen:
+    if seen.intersection(("--cvec-layers", "--cvec-scale", "--cvec-start", "--cvec-gate", "--cvec-deadline")) and "--cvec" not in seen:
         raise ProfileError("Glimmer SM86 control vector options require --cvec", 2)
 
 

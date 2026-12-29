@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "qwen4_adapter.hpp"
 #include "strata/artifact/gguf_reader.hpp"
+#include "tundra/core/additive_cvec.hpp"
 #ifdef TUNDRA_QWEN4_REGISTRY
 #include "tundra/core/adapter_registry.hpp"
 TUNDRA_REGISTER_ADAPTER(qwen4, tundra::adapters::Qwen4Adapter)
@@ -263,19 +264,42 @@ std::vector<std::string> qwen4_native_args(const Qwen4Plan& p, std::vector<std::
           c.specdec_max_draft > 0 ? std::max(2, c.specdec_max_draft) : c.specdec_kind == Kind::MTP ? 2 : 8));
     if (!c.control_vectors.empty()) {
         const auto& first = c.control_vectors.front();
-        std::ostringstream specs;
-        specs.imbue(std::locale::classic());
-        for (const auto& v : c.control_vectors) {
-            if (v.layer_begin != first.layer_begin || v.layer_end != first.layer_end ||
-                v.path.find(',') != std::string::npos)
-                throw std::invalid_argument("use the in-process ControlBank for independent vector ranges");
-            if (&v != &first) specs << ',';
-            specs << v.path << ':' << std::setprecision(9) << v.scale;
+        bool is_additive = false;
+        if (c.control_vectors.size() == 1) {
+            std::string arch, perr;
+            is_additive = (core::peek_cvec_gguf_kind(first.path, arch, perr) == core::CvecGgufKind::Additive);
         }
-        put("--control-vector-scaled", specs.str());
-        if (!has("--control-vector-layer-range"))
+        if (c.control_vectors.size() == 1 && (is_additive || (!first.scale_explicit && first.scale == 1.0f))) {
+            if (first.path.find(',') != std::string::npos)
+                throw std::invalid_argument("use the in-process ControlBank for independent vector ranges");
+            put("--cvec", first.path);
+            if (first.scale_explicit) {
+                std::ostringstream sc;
+                sc.imbue(std::locale::classic());
+                sc << std::setprecision(9) << first.scale;
+                put("--cvec-scale", sc.str());
+            }
+        } else {
+            std::ostringstream specs;
+            specs.imbue(std::locale::classic());
+            for (const auto& v : c.control_vectors) {
+                if (v.layer_begin != first.layer_begin || v.layer_end != first.layer_end ||
+                    v.path.find(',') != std::string::npos)
+                    throw std::invalid_argument("use the in-process ControlBank for independent vector ranges");
+                if (&v != &first) specs << ',';
+                specs << v.path << ':' << std::setprecision(9) << v.scale;
+            }
+            put("--control-vector-scaled", specs.str());
+        }
+        if (!has("--control-vector-layer-range") && (first.layer_begin > 0 || first.layer_end >= 0))
             a.insert(a.end(), {"--control-vector-layer-range", std::to_string(first.layer_begin),
                 std::to_string(first.layer_end < 0 ? p.shards.front().layers - 1 : first.layer_end)});
+        if (c.cvec_start_explicit || c.cvec_start != 1024)
+            put("--cvec-start", std::to_string(c.cvec_start));
+        if (c.cvec_gate_explicit || (!c.cvec_gate.empty() && c.cvec_gate != "think"))
+            put("--cvec-gate", c.cvec_gate);
+        if (c.cvec_deadline_explicit || c.cvec_deadline != 0)
+            put("--cvec-deadline", std::to_string(c.cvec_deadline));
     }
     return a;
 }

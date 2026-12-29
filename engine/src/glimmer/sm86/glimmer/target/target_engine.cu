@@ -69,7 +69,34 @@ __global__ void project_row(B* res,const float* direction,float scale,
     }
     emit(x,hidden,out,z);
 }
-void Engine::shadow(int m,cudaStream_t s,bool output) {
+// Strictly-additive post-FFN residual step (`r_l <- BF16(r_l + BF16(alpha * v_l))`)
+// with CUDA-graph-safe runtime device scale. Zero writes when alpha == 0.0f.
+__global__ void add_row(B* res,const float* direction,const float* scales,bool broadcast,
+                        const B* gain,B* out,Quant z,bool final) {
+    const float alpha=broadcast?scales[0]:scales[blockIdx.x];
+    if(alpha==0.f) return;
+    constexpr int n=hidden/512;
+    B x[n];
+    float sum=0.f;
+    const int t=threadIdx.x;
+    B* row=res+size_t(blockIdx.x)*hidden;
+    #pragma unroll
+    for(int j=0;j<n;j++){
+        const int k=t+j*512;
+        const B delta=B(alpha*direction[k]);
+        x[j]=B(float(row[k])+float(delta));
+        row[k]=x[j];
+        sum+=float(x[j])*float(x[j]);
+    }
+    const float inv=1.f/sqrtf(reduce<false>(sum)/hidden+1e-5f);
+    #pragma unroll
+    for(int j=0;j<n;j++){
+        const float g=float(B(float(gain[t+j*512])+(final?0.f:1.f)));
+        x[j]=B(float(x[j])*inv*g);
+    }
+    emit(x,hidden,out,z);
+}
+void Engine::shadow(int m,cudaStream_t s,bool output,bool is_prefill) {
     begin(w.state,m,c.bucket,s);
     w.z.phase=0;
     Quant none{};
@@ -131,6 +158,12 @@ void Engine::shadow(int m,cudaStream_t s,bool output) {
         if(c.directions && i>=c.first && i<=c.last)
             project_row<<<m,512,0,s>>>(w.res,c.directions+(i-1)*hidden,c.scale,
                                        gain,w.x,c.no_quant?none:w.z,last);
+        if(c.add_directions && ((c.add_layer_mask >> i) & 1ULL)) {
+            const float* scales = is_prefill ? c.add_prefill_scale : c.add_decode_scales;
+            if(scales)
+                add_row<<<m,512,0,s>>>(w.res,c.add_directions+size_t(i)*hidden,
+                                       scales,is_prefill,gain,w.x,c.no_quant?none:w.z,last);
+        }
         // The next reader and DFlash taps must see the same steered row.
         if(c.residual && c.residual(c.user,i,w.res,m,s))
             norm(m,w.res,nullptr,nullptr,gain,w.x,c.no_quant?none:w.z,last,s);
