@@ -991,6 +991,77 @@ __global__ void __launch_bounds__(32, 16) k_gdp_scan_strided(
 
 // Zero-barrier, zero-SMEM 4-warp/block gated RMSNorm reading gate directly from d_gdp_fused[t, G_OFF + h*64 + d].
 // Matches nc_gdp_o_norm_gated bit-for-bit: g = x * silu(gate), out = g * rsqrt(mean(g^2) + eps) * w.
+// FTZ fast-math helpers matching nemochonk_core's --use_fast_math SASS (mul/add/fma.rn.ftz.f32,
+// ex2/rcp/rsqrt.approx.ftz.f32) so strided prefill/verify gated RMSNorm matches T=1 decode to 0 ULP.
+__device__ __forceinline__ float fm_mul_ftz(float a, float b) {
+#if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH__)
+    float r;
+    asm("mul.rn.ftz.f32 %0, %1, %2;" : "=f"(r) : "f"(a), "f"(b));
+    return r;
+#else
+    return a * b;
+#endif
+}
+__device__ __forceinline__ float fm_add_ftz(float a, float b) {
+#if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH__)
+    float r;
+    asm("add.rn.ftz.f32 %0, %1, %2;" : "=f"(r) : "f"(a), "f"(b));
+    return r;
+#else
+    return a + b;
+#endif
+}
+__device__ __forceinline__ float fm_fma_ftz(float a, float b, float c) {
+#if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH__)
+    float r;
+    asm("fma.rn.ftz.f32 %0, %1, %2, %3;" : "=f"(r) : "f"(a), "f"(b), "f"(c));
+    return r;
+#else
+    return fmaf(a, b, c);
+#endif
+}
+__device__ __forceinline__ float fm_rcp_ftz(float x) {
+#if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH__)
+    float r;
+    asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x));
+    return r;
+#else
+    return 1.0f / x;
+#endif
+}
+__device__ __forceinline__ float fm_exp_neg_ftz(float x) {
+#if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH__)
+    float r;
+    asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(fm_mul_ftz(x, -1.4426950408889634f)));
+    return r;
+#else
+    return expf(-x);
+#endif
+}
+__device__ __forceinline__ float fm_rsqrt_ftz(float x) {
+#if !defined(STRATA_USE_HIP) && defined(__CUDA_ARCH__)
+    float r;
+    asm("rsqrt.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x));
+    return r;
+#else
+    return rsqrtf(x);
+#endif
+}
+__device__ __forceinline__ float fm_silu_ftz(float x) {
+    return fm_mul_ftz(x, fm_rcp_ftz(fm_add_ftz(1.0f, fm_exp_neg_ftz(x))));
+}
+__device__ __forceinline__ float wsum32_ftz(float v) {
+#if defined(STRATA_USE_HIP)
+    return wsum32(v);
+#else
+    #pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+        v = fm_add_ftz(v, __shfl_xor_sync(0xffffffffu, v, off));
+    }
+    return v;
+#endif
+}
+
 __global__ void __launch_bounds__(128) k_gdp_onorm_gated_strided(
     const __nv_bfloat16* __restrict__ x,
     const __nv_bfloat16* __restrict__ fused,
@@ -1002,19 +1073,20 @@ __global__ void __launch_bounds__(128) k_gdp_onorm_gated_strided(
     const int t = th / H;
     const int h = th - t * H;
     const int lane = threadIdx.x & 31;
-    const int d0 = lane * 2;
-    const size_t x_off = (size_t)th * 64 + d0;
-    const size_t g_off = (size_t)t * FUSED_STRIDE + G_OFF + h * 64 + d0;
-    const size_t w_off = (size_t)h * 64 + d0;
+    const size_t x_base = (size_t)th * 64;
+    const size_t g_base = (size_t)t * FUSED_STRIDE + G_OFF + (size_t)h * 64;
+    const size_t w_base = (size_t)h * 64;
 
-    const float x0 = bf2f_u(x[x_off]), x1 = bf2f_u(x[x_off + 1]);
-    const float z0 = bf2f_u(fused[g_off]), z1 = bf2f_u(fused[g_off + 1]);
-    const float w0 = bf2f_u(w[w_off]), w1 = bf2f_u(w[w_off + 1]);
-    const float g0 = x0 * silu_f(z0);
-    const float g1 = x1 * silu_f(z1);
-    const float inv_rms = rsqrtf(wsum32(g0 * g0 + g1 * g1) * (1.0f / 64.0f) + eps);
-    out[x_off] = f2bf_u(g0 * inv_rms * w0);
-    out[x_off + 1] = f2bf_u(g1 * inv_rms * w1);
+    const float x0 = bf2f_u(x[x_base + lane]), x1 = bf2f_u(x[x_base + 32 + lane]);
+    const float z0 = bf2f_u(fused[g_base + lane]), z1 = bf2f_u(fused[g_base + 32 + lane]);
+    const float w0 = bf2f_u(w[w_base + lane]), w1 = bf2f_u(w[w_base + 32 + lane]);
+    const float g0 = fm_mul_ftz(x0, fm_silu_ftz(z0));
+    const float g1 = fm_mul_ftz(x1, fm_silu_ftz(z1));
+    const float s0 = wsum32_ftz(fm_mul_ftz(g0, g0));
+    const float s1 = wsum32_ftz(fm_mul_ftz(g1, g1));
+    const float inv_rms = fm_rsqrt_ftz(fm_fma_ftz(fm_add_ftz(s0, s1), 1.0f / 64.0f, eps));
+    out[x_base + lane] = f2bf_u(fm_mul_ftz(fm_mul_ftz(g0, inv_rms), w0));
+    out[x_base + 32 + lane] = f2bf_u(fm_mul_ftz(fm_mul_ftz(g1, inv_rms), w1));
 }
 
 #if defined(STRATA_USE_HIP)
@@ -1405,13 +1477,13 @@ __global__ void __launch_bounds__(64, 8) k_gdp_onorm_gated_strided_exact(
     const size_t x_off = (size_t)th * 64 + tid;
     const float xv = bf2f_u(x[x_off]);
     const float zv = bf2f_u(fused[(size_t)t * FUSED_STRIDE + G_OFF + h * 64 + tid]);
-    const float g = xv * fm_silu(zv);
-    const float sq = wsum32(g * g);
+    const float g = fm_mul_ftz(xv, fm_silu_ftz(zv));
+    const float sq = wsum32_ftz(fm_mul_ftz(g, g));
     if ((tid & 31) == 0) s_w[tid >> 5] = sq;
     __syncthreads();
-    const float inv_rms = fm_rsqrtf(fm_divf(s_w[0] + s_w[1], 64.0f) + eps);
+    const float inv_rms = fm_rsqrt_ftz(fm_fma_ftz(fm_add_ftz(s_w[0], s_w[1]), 1.0f / 64.0f, eps));
     const float wv = bf2f_u(w[(size_t)h * 64 + tid]);
-    out[x_off] = f2bf_u(g * inv_rms * wv);
+    out[x_off] = f2bf_u(fm_mul_ftz(fm_mul_ftz(g, inv_rms), wv));
 }
 
 static void launch_gdp_verify_ro_impl(const ncx::GdpCommitDesc& desc, const __nv_bfloat16* o_norm_w,

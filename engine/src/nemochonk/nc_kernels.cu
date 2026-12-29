@@ -2332,7 +2332,9 @@ __global__ void k_gdp_o_norm_gated(const __nv_bfloat16* __restrict__ x,
     }
 }
 
-// Zero-barrier, zero-shared-mem 4-warps/block bf162 gated RMSNorm for prefill (dv == 64, T >= 16).
+// Zero-barrier, zero-shared-mem 4-warps/block gated RMSNorm for prefill (dv == 64, T >= 16).
+// Uses two 32-element half-row reductions ([0..31] and [32..63]) so the floating-point reduction
+// tree matches k_gdp_o_norm_gated (T=1..15) bit-for-bit (0 ULP).
 __global__ void k_gdp_o_norm_gated_warp64(const __nv_bfloat16* __restrict__ x,
                                           const __nv_bfloat16* __restrict__ z,
                                           const __nv_bfloat16* __restrict__ w,
@@ -2344,13 +2346,15 @@ __global__ void k_gdp_o_norm_gated_warp64(const __nv_bfloat16* __restrict__ x,
     const int lane = threadIdx.x & 31;
     const int64_t base = (int64_t)th * 64;
     const int64_t wbase = (int64_t)h * 64;
-    const float2 xv = nc_bf162_to_f32x2_dev(reinterpret_cast<const uint32_t*>(x + base)[lane]);
-    const float2 zv = nc_bf162_to_f32x2_dev(reinterpret_cast<const uint32_t*>(z + base)[lane]);
-    const float2 wv = nc_bf162_to_f32x2_dev(reinterpret_cast<const uint32_t*>(w + wbase)[lane]);
-    const float g0 = xv.x * d_silu(zv.x);
-    const float g1 = xv.y * d_silu(zv.y);
-    const float inv_rms = rsqrtf(warp_reduce_sum(g0 * g0 + g1 * g1) * (1.0f / 64.0f) + eps);
-    reinterpret_cast<uint32_t*>(out + base)[lane] = nc_f32x2_to_bf162_bits(g0 * inv_rms * wv.x, g1 * inv_rms * wv.y);
+    const float g0 = nc_bf16_to_f32_dev(x[base + lane]) * d_silu(nc_bf16_to_f32_dev(z[base + lane]));
+    const float g1 = nc_bf16_to_f32_dev(x[base + 32 + lane]) * d_silu(nc_bf16_to_f32_dev(z[base + 32 + lane]));
+    const float s0 = warp_reduce_sum(g0 * g0);
+    const float s1 = warp_reduce_sum(g1 * g1);
+    const float inv_rms = rsqrtf((s0 + s1) * (1.0f / 64.0f) + eps);
+    const float w0 = nc_bf16_to_f32_dev(w[wbase + lane]);
+    const float w1 = nc_bf16_to_f32_dev(w[wbase + 32 + lane]);
+    out[base + lane] = nc_f32_to_bf16_dev(g0 * inv_rms * w0);
+    out[base + 32 + lane] = nc_f32_to_bf16_dev(g1 * inv_rms * w1);
 }
 
 void nc_gdp_o_norm_gated(const __nv_bfloat16* x, const __nv_bfloat16* z,

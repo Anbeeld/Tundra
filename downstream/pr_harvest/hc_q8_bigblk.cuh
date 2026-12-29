@@ -29,7 +29,7 @@ template <int T> struct HcBigUp {
     const float *w_norm, *part, *ssg;
     const uint8_t* w;
     float eps;
-    bool apply, has_inj;
+    bool apply, has_inj, write_q8;
 };
 
 template <int T>
@@ -91,11 +91,9 @@ __global__ void __launch_bounds__(HCB_THREADS, 1) gr_down_q8_bigblk_kernel(const
                 r.z = fmaf(bb[k].z, gw, r.z); r.w = fmaf(bb[k].w, gw, r.w);
             }
             if (rg == 0) {
-#if __CUDACC_VER_MAJOR__ > 13 || (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 2)
-                ssp[k] = fmaf(r.w, r.w, fmaf(r.z, r.z, fmaf(r.x, r.x, __fmul_rn(r.y, r.y))));
-#else
-                ssp[k] += r.x * r.x + r.y * r.y + r.z * r.z + r.w * r.w;
-#endif
+                // Lock FP32 sum-of-squares contraction order (x-first, matching T=1 decode SASS on sm_86)
+                // so NVVM cannot flip x-first (T=1) vs y-first (T=2..8) across token widths or toolkits.
+                ssp[k] = fmaf(r.w, r.w, fmaf(r.z, r.z, fmaf(r.y, r.y, __fmul_rn(r.x, r.x))));
             }
             *reinterpret_cast<float4*>(&xs[k][4 * t]) = make_float4(r.x * gn.x, r.y * gn.y, r.z * gn.z, r.w * gn.w);
         }
@@ -161,7 +159,7 @@ template <int T>
 __global__ void __launch_bounds__(HCB_THREADS, 1) gr_up_q8_bigblk_kernel(const HcBigUp<T> m) {
 #if STRATA_GR_Q8_TC_SM80
     constexpr int NB = LR / 32, ROW = NB * Q8B, STREAM_U4 = HCB_COLS * ROW / 16, NU4 = HC * STREAM_U4, WPT = (NU4 + 255) / 256;
-    static_assert(NB == 8, "a reducing warp a block of 32 of lo");
+    static_assert(T > 0 && NB == 8, "a reducing warp a block of 32 of lo");
     __shared__ alignas(16) uint4 s_w[NU4];
     __shared__ alignas(16) int8_t lo_q[T][LR];
     __shared__ float lo_d[T][NB];
@@ -301,6 +299,7 @@ __global__ void __launch_bounds__(HCB_THREADS, 1) gr_up_q8_bigblk_kernel(const H
     }
     const float xi = sum / (float) HC;
     m.mixed[tk][col] = xi;
+    if (!m.write_q8) return;
     // the q8_1 image, as gr_q8_tail_n
     float amax = fabsf(xi), qs = xi;
 #pragma unroll
@@ -318,31 +317,36 @@ __global__ void __launch_bounds__(HCB_THREADS, 1) gr_up_q8_bigblk_kernel(const H
 
 static std::atomic<long long> g_hc_q8_bigblk_reads{ 0 };   // reads launched (or captured into a graph) by launch_hc_q8_bigblk
 // STRATA_HC_Q8_BIGBLK=1 on an sm_86 card with 64 SMs or more (read on every call: a verify window's reads are captured once)
+template <bool BigBlkGeom = (N == 2048 && HC == 4 && LR == 256 && Q8_KC == 1024)>
 static bool hc_q8_bigblk_on() {
-    static std::atomic<int> ok[64]{};
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return false; }
-    int cur = ok[dev].load(std::memory_order_acquire);
-    if (cur == 0) {
-        int ma = 0, mi = 0, sm = 0;
-        cudaFuncAttributes fa{};
-        cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
-        const bool swapped = cudaThreadExchangeStreamCaptureMode(&mode) == cudaSuccess;
-        const bool tc_bin = cudaFuncGetAttributes(&fa, gr_up_q8_bigblk_kernel<1>) == cudaSuccess &&
-                            fa.binaryVersion >= 80 && fa.ptxVersion >= 80;
-        if (swapped) cudaThreadExchangeStreamCaptureMode(&mode);
-        const bool good = tc_bin && cudaDeviceGetAttribute(&ma, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
-                          cudaDeviceGetAttribute(&mi, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess &&
-                          cudaDeviceGetAttribute(&sm, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess && ma == 8 && mi == 6 && sm >= HCB_RG * Q8_NKC;
-        if (!good) (void) cudaGetLastError();
-        cur = good ? 1 : -1;
-        ok[dev].store(cur, std::memory_order_release);
+    if constexpr (!BigBlkGeom) {
+        return false;
+    } else {
+        static std::atomic<int> ok[64]{};
+        int dev = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return false; }
+        int cur = ok[dev].load(std::memory_order_acquire);
+        if (cur == 0) {
+            int ma = 0, mi = 0, sm = 0;
+            cudaFuncAttributes fa{};
+            cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+            const bool swapped = cudaThreadExchangeStreamCaptureMode(&mode) == cudaSuccess;
+            const bool tc_bin = cudaFuncGetAttributes(&fa, gr_up_q8_bigblk_kernel<1>) == cudaSuccess &&
+                                fa.binaryVersion >= 80 && fa.ptxVersion >= 80;
+            if (swapped) cudaThreadExchangeStreamCaptureMode(&mode);
+            const bool good = tc_bin && cudaDeviceGetAttribute(&ma, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+                              cudaDeviceGetAttribute(&mi, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess &&
+                              cudaDeviceGetAttribute(&sm, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess && ma == 8 && mi == 6 && sm >= HCB_RG * Q8_NKC;
+            if (!good) (void) cudaGetLastError();
+            cur = good ? 1 : -1;
+            ok[dev].store(cur, std::memory_order_release);
+        }
+        return cur > 0;
     }
-    return cur > 0;
 }
 // Only called for windows accepted by the host guard in hc_q8_bigblk.hpp.
-template <int T> static void launch_hc_q8_bigblk(const GrMulti& m, float* part, float* ssg, cudaStream_t st, unsigned long long* stamp_buf, int stamp_i0) {
-    if constexpr (N == 2048 && HC == 4 && LR == 256 && Q8_KC == 1024) {
+template <int T> static void launch_hc_q8_bigblk(const GrMulti& m, float* part, float* ssg, cudaStream_t st, unsigned long long* stamp_buf, int stamp_i0, bool write_q8 = true) {
+    if constexpr (T > 0 && N == 2048 && HC == 4 && LR == 256 && Q8_KC == 1024) {
         HcBigDown<T> d{};
         HcBigUp<T> u{};
         for (int t = 0; t < T; ++t) {
@@ -353,7 +357,7 @@ template <int T> static void launch_hc_q8_bigblk(const GrMulti& m, float* part, 
         const FusedGrArgs& a = m.a[0];
         d.w_norm = u.w_norm = a.w_norm; d.w = a.q8_down; u.w = a.q8_up; d.inj_q8 = a.q8_inject != nullptr;
         d.w_inj = d.inj_q8 ? (const void*) a.q8_inject : a.w_inject; u.has_inj = d.w_inj != nullptr;
-        d.part = part; d.ssg = ssg; u.part = part; u.ssg = ssg; d.apply = u.apply = a.apply; u.eps = a.eps;
+        d.part = part; d.ssg = ssg; u.part = part; u.ssg = ssg; d.apply = u.apply = a.apply; u.write_q8 = write_q8; u.eps = a.eps;
         if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0, (void*) st);
         gr_down_q8_bigblk_kernel<T><<<dim3(HCB_RG, Q8_NKC), HCB_THREADS, 0, st>>>(d);
         if (stamp_buf) gpu_stamp(stamp_buf, stamp_i0 + 1, (void*) st);

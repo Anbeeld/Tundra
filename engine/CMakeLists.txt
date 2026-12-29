@@ -1466,5 +1466,48 @@ if(STRATA_BUILD_DSV41 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/dsv41/CMakeLis
   add_subdirectory(src/dsv41 dsv41)
 endif()
 
+# ---- rmsnorm_batch_invariance_test: 0-ULP row-wise RMSNorm invariance across verify widths T=1..16 ----
+if(STRATA_BUILD_TESTS)
+  if(STRATA_ENABLE_CUDA AND NOT STRATA_ENABLE_HIP AND NOT STRATA_HIP_GFX906 AND TARGET strata_kernels)
+    add_executable(rmsnorm_batch_invariance_test tests/cuda/rmsnorm_batch_invariance_test.cu)
+    target_include_directories(rmsnorm_batch_invariance_test PRIVATE
+      include
+      src/glimmer
+      src/inkling2/cuda
+      src/inkling2
+      ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+    )
+    target_compile_features(rmsnorm_batch_invariance_test PRIVATE cxx_std_20 cuda_std_17)
+    target_compile_options(rmsnorm_batch_invariance_test PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
+    target_link_libraries(rmsnorm_batch_invariance_test PRIVATE strata_kernels CUDA::cudart)
+    if(STRATA_HAVE_HC_BIGBLK)
+      target_compile_definitions(rmsnorm_batch_invariance_test PRIVATE STRATA_BUILD_HC_BIGBLK=1)
+      target_include_directories(rmsnorm_batch_invariance_test PRIVATE ../downstream/pr_harvest)
+    endif()
+    if(TARGET strata_prefill)
+      target_compile_definitions(rmsnorm_batch_invariance_test PRIVATE STRATA_RMSNORM_TEST_HAS_PREFILL=1)
+      target_link_libraries(rmsnorm_batch_invariance_test PRIVATE strata_prefill)
+    endif()
+    if(TARGET glimmer86)
+      target_compile_definitions(rmsnorm_batch_invariance_test PRIVATE STRATA_RMSNORM_TEST_HAS_GLIMMER86=1)
+      target_link_libraries(rmsnorm_batch_invariance_test PRIVATE glimmer86)
+    endif()
+    if(TARGET nemochonk_core)
+      target_compile_definitions(rmsnorm_batch_invariance_test PRIVATE STRATA_RMSNORM_TEST_HAS_NEMOCHONK=1)
+      target_include_directories(rmsnorm_batch_invariance_test PRIVATE src/nemochonk src/nemochonk/ncx)
+      target_link_libraries(rmsnorm_batch_invariance_test PRIVATE nemochonk_core)
+    endif()
+    if(MSVC)
+      set_target_properties(rmsnorm_batch_invariance_test PROPERTIES CUDA_RUNTIME_LIBRARY Shared)
+    endif()
+    add_test(NAME rmsnorm_batch_invariance_test COMMAND rmsnorm_batch_invariance_test)
+    set_tests_properties(rmsnorm_batch_invariance_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+  else()
+    add_executable(rmsnorm_batch_invariance_test tests/core/rmsnorm_batch_invariance_host_test.cpp)
+    target_compile_features(rmsnorm_batch_invariance_test PRIVATE cxx_std_17)
+    add_test(NAME rmsnorm_batch_invariance_test COMMAND rmsnorm_batch_invariance_test)
+  endif()
+endif()
+
 # ---- Tundra v2: the modular subsystems (src/modular), each built only when its directory is present ----
 include(cmake/ModularTundra.cmake OPTIONAL)
