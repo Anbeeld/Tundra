@@ -27,6 +27,7 @@ cudaError_t Round::capture(const Model& m,const Ops& o,State* s,B* taps,Cache* c
         if(!rc)rc=draft16(m,o,s,c,w,st);
         if(!rc)rc=o.verify(o.user,s,w->ids,w->target,taps,st);
         if(!rc){commit(s,w->ids,w->target,out,st);rc=cudaGetLastError();}
+        // publish reads commit_k on this stream before sealing target groups.
         if(!rc)rc=o.publish(o.user,s,st);
         if(!rc && host)rc=cudaMemcpyAsync(host,out,sizeof(*out),cudaMemcpyDeviceToHost,st);
         return rc;

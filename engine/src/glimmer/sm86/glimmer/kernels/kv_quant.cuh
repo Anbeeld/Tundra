@@ -2,6 +2,26 @@
 #include "attn_prep.cuh"
 
 namespace glimmer::target {
+struct ExtendedIO {
+    const B *q,*gate;
+    B* out;
+    __device__ float exact(const void* p,int i) const { return float(static_cast<const B*>(p)[i]); }
+    __device__ void store(int i,float x) const {
+        B sig=B(1.f/(1.f+expf(-float(gate[i]))));
+        out[i]=B(float(B(x))*float(sig));
+    }
+    __device__ float standard(const ExtendedLayer& a,int side,int t,int h,int i) const {
+        using Config=strata::glimmer::GlimmerKvExtConfig;
+        int idx=t%a.standard_cap*2+h;
+        auto p=a.tiles[side];
+        if(a.cfg.standard==Config::Fp8)
+            return float(reinterpret_cast<KV128Fp8*>(p)[idx].get(i));
+        int block=idx*4+i/32;
+        if(a.cfg.standard==Config::Q8)
+            return float(reinterpret_cast<KV32x8*>(p)[block].get(i%32));
+        return float(reinterpret_cast<KV32*>(p)[block].get(i%32));
+    }
+};
 // Eight consecutive columns of global KV group idx as BF16. Retain FP32
 // offset + scale arithmetic before the conversion (fractional offsets).
 template<KvFormat Fmt>

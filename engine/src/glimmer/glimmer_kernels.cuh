@@ -9582,3 +9582,25 @@ inline void launch_gather_embed_one_f32(
 }
 
 } // namespace strata::glimmer::kernels
+
+#ifdef GLIMMER_KV_EXT
+#include "glimmer_kv_ext.hpp"
+namespace strata::glimmer::kernels {
+struct ExtIO {
+    const float* q;
+    float* out;
+    __device__ float exact(const void* p,int i) const { return float(static_cast<const half*>(p)[i]); }
+    __device__ void store(int i,float x) const { out[i]=x; }
+    __device__ float standard(const GlimmerLayerKvExt& a,int side,int t,int h,int i) const {
+        const int idx=h*128+i, slot=t%a.standard_cap;
+        auto p=a.tiles[side];
+        if (a.cfg.standard==GlimmerKvExtConfig::Q4)
+            return kvq_ld_elem(p+size_t(slot)*144+(idx/32)*18,idx%32,false);
+        p+=size_t(slot)*272;
+        const float scale=float(reinterpret_cast<const half*>(p+256)[idx/32]);
+        return scale*(a.cfg.standard==GlimmerKvExtConfig::Fp8
+                      ? glimmer_fp8_e4m3_to_f32(p[idx]) : float(int8_t(p[idx])));
+    }
+};
+}
+#endif

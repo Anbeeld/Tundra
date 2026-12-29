@@ -14,6 +14,7 @@
 #include "session.hpp"
 #include "request.hpp"
 #include "kv_policy.hpp"
+#include "../../glimmer_kv_ext_attn.cuh"
 #include <iostream>
 #include <cstring>
 #include <algorithm>
@@ -316,6 +317,11 @@ struct Rank: t::Linear {
     }
     bool skip_head=false,rsag=false,tune=false,canonical=true;
     int batch=16,dp=1,allocation=0;
+    t::ExtendedLayer layers_ext[52];
+    const char* kv_name() const {
+        const auto& cfg=layers_ext[0].cfg;
+        return cfg.k ? strata::core::kv_type::kKvarnNames[cfg.k-2][cfg.v-2] : kv_choice_name(kv_choice);
+    }
     KvChoice kv_choice=KvChoice::Q8;
     size_t kv_bytes=0,kv_global_bytes=0,kv_local_bytes=0;
     bool fast_draft=env("GLIMMER_FAST_DRAFT",1);
@@ -390,7 +396,7 @@ struct Rank: t::Linear {
     }
     ~Rank(){cudaSetDevice(device);clear_trace();cudaStreamDestroy(stream);cudaFreeHost(host);}
     Rank(Mesh& mesh,int i,const Weights& wt,const Weights& dr,int capacity,const Control& control,
-         KvChoice requested_kv=KvChoice::Auto)
+         KvChoice requested_kv=KvChoice::Auto,ExtConfig ext={})
         :device(mesh.devices[i]),id(i),n(mesh.nr),na(mesh.na){
         use();CU(cudaStreamCreateWithFlags(&stream,cudaStreamNonBlocking));
         CU(cudaHostAlloc(&host,sizeof(*host),cudaHostAllocDefault));
@@ -427,8 +433,19 @@ struct Rank: t::Linear {
         // Concrete KV choice is resolved once by the caller (runner_main / fit_memory / open_stream).
         // Never re-read env here so explicit --kv-type auto overrides env consistently for both GGUF and packed INT4.
         kv_choice=(requested_kv==KvChoice::Auto)?kv_default_concrete(tiles):requested_kv;
-        const bool use_split8=kv_uses_split8(kv_choice,tiles);
-        w.kv_fmt=to_target_kv_format(kv_choice);
+        const bool use_split8=!ext.active()&&kv_uses_split8(kv_choice,tiles);
+        float* partial_ext=nullptr;
+        uint8_t* preview[2]{};
+        if(ext.active()){
+            require(n==1&&na==1&&!sim,"extended KV requires a single rank");
+            partial_ext=mem.alloc<float>(strata::glimmer::ext::partial_floats);
+            if(ext.k){
+                CU(strata::glimmer::init_ext_encoder());
+                for(int side=0;side<2;++side)
+                    preview[side]=mem.alloc<uint8_t>(8*strata::core::kvarn_slice_bytes(side?ext.v:ext.k));
+            }
+        }
+        w.kv_fmt=ext.active()?t::KvFormat::Extended:to_target_kv_format(kv_choice);
         w.wide_kv=(kv_choice==KvChoice::Q8);
         if(use_split8){
             w.packed=(kv_choice==KvChoice::Q4);
@@ -438,7 +455,7 @@ struct Rank: t::Linear {
             w.packed=false;
             w.split8=0;
         }
-        if(batch>128&&capacity<=32768&&!w.split8&&!tiles&&w.kv_fmt!=t::KvFormat::Bf16){
+        if(!ext.active()&&batch>128&&capacity<=32768&&!w.split8&&!tiles&&w.kv_fmt!=t::KvFormat::Bf16){
             w.decoded_k=mem.alloc<B>(size_t(capacity)*kv);
             w.decoded_v=mem.alloc<B>(size_t(capacity)*kv);
         }
@@ -475,6 +492,28 @@ struct Rank: t::Linear {
             a.u=proj("mlp.up",id*ff,ff,0,H);
             auto norm=[&](string p){return mem.tensor(wt,root+p+"_layernorm.weight");};
             cfg.layers[j]={norm("input"),norm("post_attention"),norm("pre_feedforward"),norm("post_feedforward")};
+            if(ext.active()){
+                auto& a=layers_ext[j];
+                a.init(ext,j%4!=3,capacity,batch);
+                a.partial=partial_ext;
+                size_t start=mem.bytes;
+                for(int side=0;side<2;++side){
+                    a.exact[side]=mem.alloc<B>(size_t(a.ring)*256);
+                    if(a.groups){
+                        a.tiles[side]=mem.alloc<uint8_t>(size_t(a.groups)*2*
+                            strata::core::kvarn_slice_bytes(side?ext.v:ext.k));
+                        a.preview[side]=preview[side];
+                    }else if(!a.native_exact&&!ext.k){
+                        size_t bytes=t::kv_global_head_bytes(to_target_kv_format(kv_choice));
+                        a.tiles[side]=mem.alloc<uint8_t>(size_t(a.standard_cap)*2*bytes);
+                    }
+                }
+                w.keys[j]=&a;
+                w.values[j]=nullptr;
+                kv_bytes+=mem.bytes-start;
+                (a.local?kv_local_bytes:kv_global_bytes)+=mem.bytes-start;
+                continue;
+            }
             if(w.split8){
                 int positions=j%4==3?(capacity+63)/64*64:t::ring8;
                 size_t blocks=size_t(positions/32)*(kv/128);
@@ -542,7 +581,7 @@ struct Rank: t::Linear {
         const int kv_mib=int(double(kv_bytes)/1048576.0+0.5);
         const int gkv_mib=int(double(kv_global_bytes)/1048576.0+0.5);
         const int lkv_mib=int(double(kv_local_bytes)/1048576.0+0.5);
-        cerr<<"rank "<<id<<" kv_type="<<kv_choice_name(kv_choice)
+        cerr<<"rank "<<id<<" kv_type="<<kv_name()
             <<" capacity="<<capacity
             <<" kv_vram_mib="<<kv_mib<<" (global="<<gkv_mib<<" local="<<lkv_mib<<")"
             <<" device bytes "<<mem.bytes<<"\n";
@@ -939,8 +978,8 @@ struct Session final : TokenStream {
     Mesh mesh;
     vector<std::unique_ptr<Rank>> ranks;
     Session(int n,int attention,const Weights& wt,const Weights& dr,int cap,const Control& control,
-            const vector<int>& devices={},KvChoice requested_kv=KvChoice::Auto):mesh(n,attention,devices){
-        for(int r=0;r<n;r++)ranks.emplace_back(std::make_unique<Rank>(mesh,r,wt,dr,cap,control,requested_kv));
+            const vector<int>& devices={},KvChoice requested_kv=KvChoice::Auto,ExtConfig ext={}):mesh(n,attention,devices){
+        for(int r=0;r<n;r++)ranks.emplace_back(std::make_unique<Rank>(mesh,r,wt,dr,cap,control,requested_kv,ext));
     }
     template<class F> void each(F fn){
         if(mesh.nr==1){ranks[0]->use();fn(*ranks[0]);return;}
@@ -1079,6 +1118,9 @@ struct Session final : TokenStream {
     }
     void run(const Case& test,Options* options=nullptr,int* first_out=nullptr){
         bool resident=options!=nullptr;
+        // Legacy snapshots omit the exact global suffix. Replay instead of
+        // restoring only part of an extended cache.
+        if(resident&&ranks[0]->layers_ext[0].cfg.active())options->reuse=false;
         const bool drafts=ranks[0]->cache!=nullptr;
         bool sampling=resident&&options->temperature>0;
         const char* audit=resident?getenv("GLIMMER_STDIO_LOGITS"):nullptr;
@@ -1480,11 +1522,14 @@ std::unique_ptr<glimmer::TokenStream> glimmer::open_stream(const string& model,c
     require(!getenv("GLIMMER_TEACHER")&&!getenv("GLIMMER_AUDIT")&&!getenv("GLIMMER_PP_SAVE")
             &&!env("GLIMMER_REPLAY_ACCEPTANCE",0),"disable diagnostics for modular sessions");
     auto kv_res=resolve_kv_choice(nullptr,getenv("TUNDRA_KV_TYPE"),getenv("STRATA_KV_TYPE"),getenv("GLIMMER_KV"));
-    require(kv_res.ok,"invalid "+kv_res.source+" value '"+kv_res.bad_value+"'; supported: "+string(kKvSupportedList));
+    ExtConfig ext;
+    require(resolve_extended(kv_res,ext,strata::core::kv_type::tail_environment(
+                getenv("TUNDRA_KV_TAIL"),getenv("STRATA_KV_TAIL")),n),
+            "invalid KV type or unsupported precision tail");
     Weights wt(model,false);
     Weights dr=draft.empty()?Weights{}:Weights(draft,true);
     int cap=capacity>0?std::min(capacity,262144):262144;
-    auto session=std::make_unique<Session>(n,attention,wt,dr,cap,control,devices,kv_res.choice);
+    auto session=std::make_unique<Session>(n,attention,wt,dr,cap,control,devices,kv_res.choice,ext);
     for(auto& rank:session->ranks){rank->cfg.user=user;rank->cfg.residual=residual;}
     return session;
 }
@@ -1498,6 +1543,8 @@ int glimmer::runner_main(int argc,char** argv){
         string layers=setting("GLIMMER_CVEC_LAYERS","1:51");
         string gguf_path,draft_path,cli_kv,cli_kv_flag="--kv-type";
         bool has_cli_kv=false;
+        ExtConfig ext;
+        string tail=strata::core::kv_type::tail_environment(getenv("TUNDRA_KV_TAIL"),getenv("STRATA_KV_TAIL"));
         bool serve=false,no_draft=false,vision=true,reuse=true,explicit_devices=false,explicit_capacity=false;
         double budget=0; // MiB for the whole process on each GPU
         int devices=1,capacity=262144;
@@ -1510,6 +1557,11 @@ int glimmer::runner_main(int argc,char** argv){
             else if(key=="--prompt-cache"){
                 require(++i<argc,"missing --prompt-cache value");
                 reuse=std::stoi(argv[i])!=0;
+            }else if(strata::core::kv_type::is_tail_option(key)){
+                if(++i>=argc)throw InvalidArgExit2("missing KV tail length");
+                tail=argv[i];
+            }else if(key.rfind("--kv-tail=",0)==0||key.rfind("--kv-pt=",0)==0){
+                tail=key.substr(key.find('=')+1);
             }else if(key=="--kv-type"||key=="--kv"){
                 if(++i>=argc)throw InvalidArgExit2("missing "+key+" value; supported: "+string(kKvSupportedList));
                 cli_kv_flag=key;
@@ -1558,21 +1610,29 @@ int glimmer::runner_main(int argc,char** argv){
             }else argv[pos++]=argv[i];
         }
         argc=pos;
-        const auto kv_res=resolve_kv_choice(has_cli_kv?cli_kv.c_str():nullptr,
+        auto kv_res=resolve_kv_choice(has_cli_kv?cli_kv.c_str():nullptr,
                                             getenv("TUNDRA_KV_TYPE"),
                                             getenv("STRATA_KV_TYPE"),
                                             getenv("GLIMMER_KV"),
                                             cli_kv_flag.c_str());
-        if(!kv_res.ok){
-            throw InvalidArgExit2("unknown "+kv_res.source+" value '"+kv_res.bad_value+
-                                  "'; supported: "+string(kKvSupportedList));
+        if(!resolve_extended(kv_res,ext,tail,devices)){
+            if(ext.k&&!strata::core::kv_ext_kvarn_pair_compiled(ext.k,ext.v))
+                throw InvalidArgExit2(string("unsupported KVarN pair in compiled set ")+
+                                      strata::core::kv_ext_kvarn_pair_set_name());
+            if(!kv_res.ok)throw InvalidArgExit2("unknown "+kv_res.source+" value '"+
+                kv_res.bad_value+"'; supported: "+string(kKvSupportedList));
+            throw InvalidArgExit2("invalid tail or unsupported extended KV configuration");
+        }
+        if(ext.active()){
+            if(budget>0||env("GLIMMER_SIM_TP",0))
+                throw InvalidArgExit2("extended KV requires fixed capacity and a single rank");
         }
         Control control;
         control.load(path,scale,layers);
         if(serve?argc!=2:(argc!=3&&argc!=8)){
             cerr<<"strata-glimmer-sm86 MODEL_ROOT PLAN.txt | MODEL_ROOT 1|2|4|hybrid serial|graph|eager a8|mix|qad|a16 fp32|bf16 TOKENS IDS.json\n"
                 <<"strata-glimmer-sm86 MODEL_ROOT --serve-stdio [--gpus 1|2|4] [--capacity N]\n"
-                <<"GGUF: --gguf FILE [--draft-gguf FILE | --no-draft] [--max-ctx N] [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4] [--vram-budget 12G]\n"
+                <<"GGUF: --gguf FILE [--draft-gguf FILE | --no-draft] [--max-ctx N] [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4|kvarnN|kvarn_kNvM] [--kv-tail N] [--vram-budget 12G]\n"
                 <<"Options: [--cvec FILE.gguf] [--cvec-scale S] [--cvec-layers FIRST:LAST]\n";
             return 2;
         }
@@ -1599,6 +1659,7 @@ int glimmer::runner_main(int argc,char** argv){
         for(auto& t:tests){
             if(no_draft)t.mode="serial";
             if(explicit_devices)t.topology=std::to_string(devices);
+            if(ext.active()&&t.topology!="1")throw InvalidArgExit2("extended KV requires a single rank");
             t.load();cap=std::max(cap,int(t.ids.size())+t.tokens+16);
         }
         double started=now();
@@ -1621,11 +1682,11 @@ int glimmer::runner_main(int argc,char** argv){
         }
 #endif
         if(serve){
-            Session session(devices,devices,wt,dr,capacity,control,{},active_kv);
+            Session session(devices,devices,wt,dr,capacity,control,{},active_kv,ext);
             const auto& r0=*session.ranks[0];
             const int kv_mib=int(double(r0.kv_bytes)/1048576.0+0.5);
             cout<<"{\"ready\":true,\"capacity\":"<<capacity
-                <<",\"kv_type\":\""<<kv_choice_name(r0.kv_choice)
+                <<",\"kv_type\":\""<<r0.kv_name()
                 <<"\",\"kv_vram_mib\":"<<kv_mib<<"}"<<std::endl;
             string line;
             while(std::getline(std::cin,line)){
@@ -1661,7 +1722,7 @@ int glimmer::runner_main(int argc,char** argv){
                 active.reset();double load=now();
                 bool hybrid=t.topology=="hybrid";
                 const int n=hybrid?4:std::stoi(t.topology);
-                active=std::make_unique<Session>(n,hybrid?2:n,wt,dr,cap,control,vector<int>{},active_kv);
+                active=std::make_unique<Session>(n,hybrid?2:n,wt,dr,cap,control,vector<int>{},active_kv,ext);
                 cerr<<"load "<<now()-load<<" s\n";prev=t.topology;
             }
             if(env("GLIMMER_PP_BENCH",0)){bench_wide(*active->ranks[0]);return 0;}

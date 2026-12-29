@@ -4,11 +4,13 @@ find_package(OpenMP REQUIRED COMPONENTS CXX)
 add_library(glimmer86 STATIC
   glimmer/weights/loader.cpp glimmer/weights/repack.cpp glimmer/weights/gguf.cpp
   glimmer/weights/gguf_tile.cpp runner/control.cpp runner/request.cpp
+  glimmer/kernels/kv_kvarn_enc.cu
   glimmer/kernels/linear.cu glimmer/kernels/attn_prep.cu glimmer/kernels/attn_int8.cu
   glimmer/kernels/attn_sm86.cu glimmer/kernels/norm_quant_sm86.cu glimmer/kernels/gguf.cu
   glimmer/prefill/attention.cu glimmer/prefill/linear.cu glimmer/prefill/transport.cu
   glimmer/target/target_engine.cu glimmer/draft/dflash_engine.cu glimmer/draft/spec_commit.cu
   glimmer/selector/selector_sm86.cu glimmer/tp/tp_collectives.cu)
+set_source_files_properties(glimmer/kernels/kv_kvarn_enc.cu PROPERTIES COMPILE_OPTIONS "--fmad=false")
 target_include_directories(glimmer86 PUBLIC . third_party ../../../include)
 target_compile_definitions(glimmer86 PUBLIC GLIMMER_GGUF)
 target_compile_features(glimmer86 PUBLIC cxx_std_20 cuda_std_17)
@@ -36,7 +38,7 @@ if(STRATA_BUILD_TESTS)
   add_executable(glimmer86_layout tests/reference/layout.cpp)
   target_link_libraries(glimmer86_layout PRIVATE glimmer86)
   add_executable(glimmer86_kv_policy tests/test_kv_policy.cpp)
-  target_include_directories(glimmer86_kv_policy PRIVATE .)
+  target_include_directories(glimmer86_kv_policy PRIVATE . ../../../include)
   target_compile_features(glimmer86_kv_policy PRIVATE cxx_std_20)
   add_test(NAME glimmer86_requests COMMAND glimmer86_requests)
   add_test(NAME glimmer86_layout COMMAND glimmer86_layout)

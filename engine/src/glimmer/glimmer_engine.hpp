@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "glimmer_kv_ext.hpp"
+
 namespace strata::glimmer {
 
 struct SampleOptions {
@@ -65,6 +67,7 @@ struct GlimmerEngineOptions {
     std::string draft_gguf;
     int gpus = 1;
     int max_context = 131072;
+    GlimmerKvExtConfig kv_ext;
     KvMode kv_mode = KvMode::Auto;          // Global layer KV format (Auto picks optimal per VRAM/arch)
     KvMode swa_kv_mode = KvMode::Auto;      // Local SWA layer KV format (Auto = FP16, or Q8_0 on high-C pressure)
     bool elastic = false;

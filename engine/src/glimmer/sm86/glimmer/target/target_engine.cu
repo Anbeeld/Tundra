@@ -85,6 +85,8 @@ void Engine::shadow(int m,cudaStream_t s,bool output) {
         Cache kv{w.keys[i],w.values[i],&w.state->pos,c.bucket,c.heads,i%4==3,&w.state->error,w.wide_kv,w.cells};
         kv.fine=w.fine;
         kv.fmt=w.kv_fmt;
+        if(kv.fmt==KvFormat::Extended)
+            static_cast<ExtendedLayer*>(kv.k)->accepted=&w.state->accepted;
         linear.project(Op::qkvg,i,m,hidden,w,s);
         linear.mark("attn");
         bool tp=c.heads<32;
@@ -98,7 +100,9 @@ void Engine::shadow(int m,cudaStream_t s,bool output) {
                        [&](const Means& p){return linear.gather(m,w,p,s);});
         else if(m>128)prefill_attention(kv,m,c.chunk,w,z,s);
         else{
-            prepare(kv,m,w.q,w.k,w.v,s);
+            if(kv.fmt==KvFormat::Extended)
+                prepare_extended(kv,*static_cast<ExtendedLayer*>(kv.k),m,w.q,w.k,w.v,s);
+            else prepare(kv,m,w.q,w.k,w.v,s);
             attention(kv,m,c.chunk,w.q,w.gate,w.x,w.partial,z,s);
         }
         linear.mark("verify");
@@ -142,7 +146,22 @@ void Engine::shadow(int m,cudaStream_t s,bool output) {
     }
     linear.project(Op::head,52,m,hidden,w,s);
 }
-void Engine::commit(const int *k,cudaStream_t s) {finish(w.state,0,k,false,s);}
-void Engine::commit(int k,cudaStream_t s) {finish(w.state,k,nullptr,false,s);}
+static void publish(Workspace& w,cudaStream_t s) {
+    if(w.kv_fmt!=KvFormat::Extended)return;
+    for(auto ptr:w.keys){
+        auto a=*static_cast<ExtendedLayer*>(ptr);
+        a.accepted=&w.state->accepted;
+        a.error=&w.state->error;
+        commit_extended(a,&w.state->pos,s);
+    }
+}
+void Engine::commit(const int *k,cudaStream_t s) {
+    finish(w.state,0,k,false,s);
+    publish(w,s);
+}
+void Engine::commit(int k,cudaStream_t s) {
+    finish(w.state,k,nullptr,false,s);
+    publish(w,s);
+}
 void Engine::rollback(cudaStream_t s) {finish(w.state,0,nullptr,true,s);}
 }

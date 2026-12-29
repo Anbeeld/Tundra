@@ -3,6 +3,7 @@
 // deterministic per-rank VRAM budget planner for Muse-Glimmer 1.5 SM86.
 
 #include "../glimmer/kernels/kv_fp8_codec.cuh"
+#include "../../glimmer_kv_ext.hpp"
 
 #include <algorithm>
 #include <array>
@@ -102,6 +103,22 @@ inline KvResolution resolve_kv_choice(
         return KvResolution{true, *parsed, *parsed != KvChoice::Auto, e.src, ""};
     }
     return KvResolution{true, KvChoice::Auto, false, "default", ""};
+}
+
+using ExtConfig = strata::glimmer::GlimmerKvExtConfig;
+inline bool resolve_extended(KvResolution& kv,ExtConfig& ext,std::string_view tail,int devices) {
+    if(!ext.set_tail(tail))return false;
+    if(!kv.ok){
+        if(!ext.set_pair(kv.bad_value))return false;
+        kv.ok=true;
+        kv.explicit_source=true;
+        kv.choice=KvChoice::Bf16;
+    }
+    if(!ext.active())return true;
+    if(kv.choice==KvChoice::Q4)ext.standard=ExtConfig::Q4;
+    if(kv.choice==KvChoice::Q8)ext.standard=ExtConfig::Q8;
+    if(kv.choice==KvChoice::Fp8)ext.standard=ExtConfig::Fp8;
+    return ext.supported(1,devices);
 }
 
 // Default concrete KV choice when Auto is not decided by fit_memory().

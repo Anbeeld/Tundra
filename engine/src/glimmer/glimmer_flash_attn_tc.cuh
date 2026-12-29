@@ -23,6 +23,10 @@
 #include <cstddef>
 #include <cstdint>
 
+#ifdef GLIMMER_KV_EXT
+#include "glimmer_kv_ext_attn.cuh"
+#endif
+
 namespace strata::glimmer::fatc {
 
 // KV cache format IDs matching strata::glimmer::kernels::KvCacheFmt.

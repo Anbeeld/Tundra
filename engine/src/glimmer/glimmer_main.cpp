@@ -1325,7 +1325,7 @@ bool write_tf_bin(const std::filesystem::path& path, int32_t P, int32_t K,
     return true;
 }
 
-int run_jobs_mode(GlimmerEngine& engine, const std::string& jobs_path, const std::string& out_dir) {
+int run_jobs_mode(GlimmerEngine& engine, const std::string& jobs_path, const std::string& out_dir, bool full) {
     if (out_dir.empty()) {
         std::cerr << "FAIL --jobs requires --jobs-out <dir>\n";
         return 2;
@@ -1342,7 +1342,7 @@ int run_jobs_mode(GlimmerEngine& engine, const std::string& jobs_path, const std
         return 1;
     }
 
-    const int32_t kTopK = 64;
+    const int32_t kTopK = full ? engine.config().vocab_size : 64;
     SampleOptions greedy;
     greedy.temperature = 0.0f;
 
@@ -1601,6 +1601,7 @@ void print_usage() {
               << "  strata-glimmer --model MODEL.gguf [--draft DRAFT.gguf] [--mmproj PATH]\n"
               << "                 [--gpus 1|2] [--capacity|--ctx N] [--split-layer N]\n"
 #if STRATA_GLIMMER_CUDA_KV_EXT
+              << "                 [--kv-type kvarn2..kvarn8|kvarn_kNvM] [--kv-tail N|--kv-pt N] [--jobs-full-logits]\n"
               << "                 [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4|q5_0|q4_1|nvfp4]\n"
               << "                 [--kv-swa auto|fp16|bf16|fp8|q8] [--elastic 0|1] [--kv-init N]\n"
 #else
@@ -1642,7 +1643,16 @@ int main(int argc, char** argv) {
 
         GlimmerEngineOptions opts;
         opts.max_context = 262144;
-        bool kv_cli_set = false;
+        bool kv_cli_set = false, jobs_full = false;
+        std::string tail = strata::core::kv_type::tail_environment(
+            std::getenv("TUNDRA_KV_TAIL"), std::getenv("STRATA_KV_TAIL"));
+        auto parse_target = [&](const std::string& v) {
+            if (opts.kv_ext.set_pair(v)) {
+                opts.kv_mode = KvMode::Fp16;
+                return true;
+            }
+            return parse_kv_mode(v, opts.kv_mode, false);
+        };
         int max_tokens = 128;
         std::string ids_arg;
         SampleOptions cli_opts;
@@ -1691,12 +1701,19 @@ int main(int argc, char** argv) {
                 opts.max_context = std::stoi(argv[++i]);
             } else if (a == "--split-layer" && i + 1 < argc) {
                 opts.split_layer = std::max(0, std::stoi(argv[++i]));
+            } else if (a == "--jobs-full-logits") {
+                jobs_full = true;
+            } else if (strata::core::kv_type::is_tail_option(a)) {
+                if (++i >= argc) return 2;
+                tail = argv[i];
+            } else if (a.rfind("--kv-tail=",0)==0 || a.rfind("--kv-pt=",0)==0) {
+                tail = a.substr(a.find('=')+1);
             } else if (a == "--kv" || a == "--kv-type") {
                 if (a == "--kv" && info_mode && (i + 1 >= argc || argv[i + 1][0] == '-')) {
                     info_kv = true;
                 } else if (i + 1 < argc) {
                     const std::string v = argv[++i];
-                    if (!parse_kv_mode(v, opts.kv_mode, false)) {
+                    if (!parse_target(v)) {
                         std::cerr << "Unknown " << a << " value: " << v
                                   << " (supported: " << kSupportedKvModes << ")\n";
                         return 2;
@@ -1709,7 +1726,7 @@ int main(int argc, char** argv) {
             } else if (a.rfind("--kv=", 0) == 0 || a.rfind("--kv-type=", 0) == 0) {
                 const size_t eq = a.find('=');
                 const std::string v = a.substr(eq + 1);
-                if (!parse_kv_mode(v, opts.kv_mode, false)) {
+                if (!parse_target(v)) {
                     std::cerr << "Unknown " << a.substr(0, eq) << " value: " << v
                               << " (supported: " << kSupportedKvModes << ")\n";
                     return 2;
@@ -1827,7 +1844,7 @@ int main(int argc, char** argv) {
             for (const char* env_name : kKvEnvNames) {
                 const char* env_val = std::getenv(env_name);
                 if (!env_val || !*env_val) continue;
-                if (!parse_kv_mode(env_val, opts.kv_mode, false)) {
+                if (!parse_target(env_val)) {
                     std::cerr << "Unknown " << env_name << " value: " << env_val
                               << " (supported: " << kSupportedKvModes << ")\n";
                     return 2;
@@ -1836,6 +1853,31 @@ int main(int argc, char** argv) {
             }
         }
 
+        auto& ext = opts.kv_ext;
+        if (!ext.set_tail(tail)) {
+            std::cerr << "Invalid --kv-tail\n";
+            return 2;
+        }
+        if (ext.active()) {
+#ifdef GLIMMER_KV_EXT
+            if (opts.kv_mode == KvMode::Q8_0) ext.standard = GlimmerKvExtConfig::Q8;
+            if (opts.kv_mode == KvMode::Q4_0) ext.standard = GlimmerKvExtConfig::Q4;
+            if (opts.kv_mode == KvMode::Fp8) ext.standard = GlimmerKvExtConfig::Fp8;
+            if (ext.k && !strata::core::kv_ext_kvarn_pair_compiled(ext.k,ext.v)) {
+                std::cerr << "Unsupported KVarN pair in compiled set "
+                          << strata::core::kv_ext_kvarn_pair_set_name() << "\n";
+                return 2;
+            }
+            if (!ext.supported(std::max(opts.parallel_slots,bench_batch),opts.gpus) ||
+                opts.swa_kv_mode != KvMode::Auto || opts.elastic || info_mode) {
+                std::cerr << "Unsupported Glimmer KVarN pair or Precision Tail mode (single GPU, solo, fixed KV only)\n";
+                return 2;
+            }
+#else
+            std::cerr << "Glimmer extended KV requires CUDA\n";
+            return 2;
+#endif
+        }
         if (info_mode) {
             if (info_path.empty()) {
                 std::cerr << "--info requires a model.gguf path\n";
@@ -1876,7 +1918,7 @@ int main(int argc, char** argv) {
         }
 
         if (!jobs_path.empty()) {
-            return run_jobs_mode(engine, jobs_path, jobs_out_dir);
+            return run_jobs_mode(engine, jobs_path, jobs_out_dir, jobs_full);
         }
 
         if (bench_batch > 0) {
