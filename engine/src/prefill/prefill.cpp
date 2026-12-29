@@ -107,6 +107,10 @@
 #endif
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/core/layer.hpp"
+#ifdef STRATA_QSA_EXT
+#include "strata/core/kv_ext_rollback.hpp"
+#endif
+
 #include "strata/core/native_dense.hpp"
 #include "strata/core/native_head.hpp"
 #include "strata/kernels/verify_kernels.hpp"
@@ -5454,7 +5458,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #ifdef STRATA_WITH_LOOP
             !loop_on &&
 #endif
-            ss.qsa_states && ss.qsa_alloc==10 && (ss.qsa_states[9].kv_int8 || wide_terminal) && ss.qsa_states[9].kv_mode==0 && !ss.qsa_states[9].kv_rot &&
+            ss.qsa_states && ss.qsa_alloc==10 && !ss.qsa_states[9].ext && (ss.qsa_states[9].kv_int8 || wide_terminal) && ss.qsa_states[9].kv_mode==0 && !ss.qsa_states[9].kv_rot &&
             !ss.qsa_states[9].kv_hybrid && !std::getenv("STRATA_PROMPT_ATTN_OLD");
         const int64_t ignored = terminal_ok ? std::clamp<int64_t>(bound->first-p0,0,T) : 0;
         const bool prune_all = ignored==T && bound->prune;
@@ -6870,7 +6874,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     pt.mark(kPfQsa, cs);
                     bool kv_cat_done = false;
 #if defined(STRATA_USE_HIP)
-                    if (!m.f16_io && m.mixed_bf && qsa_fuse_nr() && !st.kv_rot && !st.kv_hybrid && !st.kv_q4 &&
+                    if (!st.ext && !m.f16_io && m.mixed_bf && qsa_fuse_nr() && !st.kv_rot && !st.kv_hybrid && !st.kv_q4 &&
                         m.Vc == m.Kc + (size_t) m.T * kKvW &&
 #ifdef STRATA_WITH_LOOP
                         !loop_on &&
@@ -6961,7 +6965,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         if (st.kv_q4)
                             strata::kernels::kv_append_q4(st.k_q4, st.v_q4, st.page_table, p0, T, m.Kc, m.Vc, s, m.cs,
                                                           host_w, staged ? &m.stage : nullptr);
-                        else
+                        else if (!st.is_kvarn_codec())
                             kv_append(m.Kc, kv_cat_done ? (m.Kc + kKvW) : m.Vc, T, p0, st.page_table, s.page_size,
                                       st.kv_int8 ? nullptr : st.k_pool, st.kv_int8 ? nullptr : st.v_pool,
                                       st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs,
@@ -7349,7 +7353,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         strata::dispatch::Stats::get().note("terminal_prune_suffix");
                     }
                     if (!gated && !pruned_rows) {
-                        gated = !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
+                        gated = !st.ext && !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
                                 strata::kernels::qsa_prompt_attn_batch_gated(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s, m.Qf,
                                                                              m.attn_h, ld_a > 0 ? ld_a : ZV, T, m.cs, qsa_o_bf16_ptr);
                     }
@@ -7364,6 +7368,15 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // STRATA_PATTN_SM60=1 (qsa_pattn.hpp, sm_6x, int8 K/V): the decode kernels' output bit for bit from a
                     // score kernel and a value kernel that merges as it folds (no partials, no merge kernel), ~100
                     // queries a batch in the same scratch; any refusal or launch failure runs the loop below
+                    #ifdef STRATA_QSA_EXT
+                    if (st.ext) {
+                        if (!core::qsa_ext_prompt(m.q,m.Kc,m.Vc,pools,m.sel_ids,m.steps_dev,m.cap,s.page_size,
+                                                   m.attn_scratch,m.attn,p0,T,m.attn_batch,m.cs)) {
+                            err="extended QSA prompt failed";
+                            return false;
+                        }
+                    } else
+                    #endif
                     if (!gated && !pruned_rows && (old_attn || !strata::kernels::qsa_prompt_attn_batch(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s,
                                                                                         m.attn, T, m.cs)))
 #if !defined(STRATA_GPU_METAL)   // qsa_pattn.cu is in the CUDA / HIP kernel library only
@@ -11874,7 +11887,7 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
                         if (st.kv_q4)
                             strata::kernels::kv_append_q4(st.k_q4, st.v_q4, st.page_table, sl.pos0, sl.n, m.Kc, m.Vc, s, cs,
                                                           host_w, staged ? &m.stage : nullptr);
-                        else
+                        else if (!st.is_kvarn_codec())
                             kv_append(m.Kc, m.Vc, sl.n, sl.pos0, st.page_table, s.page_size,
                                       st.kv_int8 ? nullptr : st.k_pool, st.kv_int8 ? nullptr : st.v_pool,
                                       st.k_q, st.v_q, st.k_scale, st.v_scale, cs, host_w, staged ? &m.stage : nullptr, 0, st.storage);
@@ -11929,9 +11942,18 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
                     }
                     const strata::kernels::QsaAttnPools pools = staged ? pools_of(m.stage, m.ident_table, st.storage) : core::qsa_attn_pools(st);
                     const int64_t ld_a = pf_pad() && sl.n >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
-                    const bool gated = !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
+                    const bool gated = !st.ext && !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
                                        strata::kernels::qsa_prompt_attn_batch_gated(m.q, pools, m.sel_ids, steps_s_dev, m.cap, s,
                                                                                     m.Qf, m.attn_h, ld_a > 0 ? ld_a : ZV, sl.n, cs);
+                    #ifdef STRATA_QSA_EXT
+                    if (st.ext) {
+                        if (!core::qsa_ext_prompt(m.q,m.Kc,m.Vc,pools,m.sel_ids,steps_s_dev,m.cap,s.page_size,
+                                                   m.attn_scratch,m.attn,sl.pos0,sl.n,m.attn_batch,cs)) {
+                            err="extended QSA prompt failed";
+                            return false;
+                        }
+                    } else
+                    #endif
                     if (!gated && (old_attn || !strata::kernels::qsa_prompt_attn_batch(m.q, pools, m.sel_ids, steps_s_dev, m.cap, s, m.attn, sl.n, cs))) {
                         for (int64_t t0 = 0; t0 < sl.n; t0 += m.attn_batch) {
                             const int64_t nb = std::min(m.attn_batch, sl.n - t0);
@@ -13234,7 +13256,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                             if (st.kv_q4)
                                 strata::kernels::kv_append_q4(st.k_q4, st.v_q4, st.page_table, p0, T, m.Kc, m.Vc, s, cs,
                                                               host_w, staged ? &m.stage : nullptr);
-                            else
+                            else if (!st.is_kvarn_codec())
                                 kv_append(m.Kc, m.Vc, T, p0, st.page_table, s.page_size, st.kv_int8 ? nullptr : st.k_pool,
                                           st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, cs,
                                           host_w, staged ? &m.stage : nullptr, 0, st.storage);
@@ -13317,9 +13339,18 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                         pt.mark(kPfQsaAttn, cs);
                         static const bool old_attn = std::getenv("STRATA_PROMPT_ATTN_OLD") != nullptr;
                         bool qsa_o_bf16 = false;
-                        const bool gated = !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
+                        const bool gated = !st.ext && !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
                                            strata::kernels::qsa_prompt_attn_batch_gated(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s,
                                                                                         m.Qf, m.attn_h, ZV, T, cs, &qsa_o_bf16);
+                        #ifdef STRATA_QSA_EXT
+                        if (st.ext) {
+                            if (!core::qsa_ext_prompt(m.q,m.Kc,m.Vc,pools,m.sel_ids,m.steps_dev,m.cap,s.page_size,
+                                                       m.attn_scratch,m.attn,p0,T,m.attn_batch,cs)) {
+                                err="extended QSA prompt failed";
+                                return false;
+                            }
+                        } else
+                        #endif
                         if (!gated && (old_attn || !strata::kernels::qsa_prompt_attn_batch(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s,
                                                                                             m.attn, T, cs)))
                             for (int64_t q0 = 0; q0 < T; q0 += m.attn_batch) {

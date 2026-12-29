@@ -771,6 +771,9 @@ bool MtpDrafter::load(const std::string& rt_dir, const ModelGeometry& g, Session
     if (strata::core::halo_q4_fast() && window <= 0 && max_cells > 4096) window = 4096;
     const bool slim = strata::core::mtp_slim_enabled();
     int64_t ring = strata::core::mtp_slim_ring_arg(slim, window, max_cells, max_t);
+    // The dense drafter owns its original window. Only the main sparse
+    // verifier publishes accepted rows into the extended cache.
+    if (ss.qsa_states[ss.qsa_primary()].ext && ring==0) ring=-1;
     // K8V4 never applies to the drafter: its own attention paths (below, and verify.cpp) handle whole formats
     // only, whatever ring shape it takes (0, a window, or the -1 fully-resident fallback).
     const bool kv_hybrid_was = qsa_kv_hybrid();

@@ -2,6 +2,11 @@
 
 // src/core/layer.cpp - the GDN layer, composed.  See the header for the operation order and its traps.
 #include "strata/core/layer.hpp"
+#ifdef STRATA_QSA_EXT
+#include "strata/core/kv_ext_rollback.hpp"
+#include "strata/core/kv_kvarn.hpp"
+#endif
+
 #include "strata/core/hip_ttm_budget.hpp"
 #include "strata/core/host_ranges.hpp"
 #include "strata/core/kv_lazy.hpp"
@@ -1309,6 +1314,14 @@ bool qsa_kv_rot_configured() {
     return g_kv_q4 || (g_kv_int8 && !g_kv_q4 && g_kv_int8_rot);
 }
 
+bool QsaState::is_kvarn_codec() const {
+#ifdef STRATA_QSA_EXT
+    return ext && ext->config.is_kvarn_codec();
+#else
+    return false;
+#endif
+}
+
 uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope, int64_t ring_cells,
                          bool external_kv_pool, bool with_page_table, bool external_idx_pool, bool with_indexer) {
     const QsaShapes s = qsa_shapes(g);
@@ -1326,6 +1339,12 @@ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_ro
         if (g_kv_hybrid && ring_cells <= 0 && ring_cells != strata::core::kQsaRingNoIndexer) n += scale_bytes + 32;
         else if (!g_kv_q4 && g_kv_int8) n += 2 * scale_bytes + 64;
     } else if (!external_kv_pool && !(g_kv_elastic && p.mode == 0)) {   // the elastic/shared K/V's pools live externally
+#ifdef STRATA_QSA_EXT
+        if (qsa_ext_config.is_kvarn_codec() && p.mode==0 && with_indexer && !ring_cells) {
+            n += (max_cells/128)*4*(kvarn_slice_bytes(qsa_ext_config.k_bits)+
+                                   kvarn_slice_bytes(qsa_ext_config.v_bits))+4*16;
+        } else
+#endif
         n += kv_pool_bytes(s, p.slots, g_kv_hybrid && ring_cells <= 0 && ring_cells != strata::core::kQsaRingNoIndexer,
                            g_kv_int8 || g_kv_hybrid) + 4 * 16;   // K/V pools (the VRAM slots)
     }
@@ -1375,6 +1394,16 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     }
     st.kv_rot = st.kv_q4 || (st.kv_int8 && g_kv_int8_rot);   // K8V4 rotates only V (below)
     st.kv_mode = p.mode;
+#ifdef STRATA_QSA_EXT
+    if (qsa_ext_config.is_extended_kv() && p.mode != 0) {
+        std::fprintf(stderr, "qsa_state_init: extended KV cannot use storage mode %d\n", int(p.mode));
+        return 0;
+    }
+    if (qsa_ext_config.is_extended_kv() && with_indexer && !ring_cells) {
+        st.ext=kv_ext_create(qsa_ext_config,max_cells,strata::kernels::kWindowMaxT,!shared_arena);
+        if (!st.ext) return 0;
+    }
+#endif
     st.n_slots = p.slots;
     st.shared_kv.reset();
     st.shared_kv_layer_idx = -1;
@@ -1401,6 +1430,13 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         else if (st.kv_q4) per = {slot_rows * q4_row, slot_rows * q4_row};
         else if (st.kv_int8) per = {slot_rows * s.head_dim, slot_rows * s.head_dim};
         else per = {slot_rows * s.head_dim * 2, slot_rows * s.head_dim * 2};
+#ifdef STRATA_QSA_EXT
+        if (st.is_kvarn_codec()) {
+            // A sealed group consumes exactly 128 cells of the virtual range.
+            per = {uint64_t(s.page_size)*4*kvarn_slice_bytes(st.ext->config.k_bits)/128,
+                   uint64_t(s.page_size)*4*kvarn_slice_bytes(st.ext->config.v_bits)/128};
+        }
+#endif
         auto pool = std::make_unique<ElasticPool>();
         pool->slot_mode = true;
         pool->n_slots = p.slots;
@@ -1462,6 +1498,13 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         else if (st.kv_q4) per = {slot_rows * q4_row, slot_rows * q4_row};
         else if (st.kv_int8) per = {slot_rows * s.head_dim, slot_rows * s.head_dim, slot_rows * scale_row, slot_rows * scale_row};
         else per = {slot_rows * s.head_dim * 2, slot_rows * s.head_dim * 2};
+#ifdef STRATA_QSA_EXT
+        if (st.is_kvarn_codec()) {
+            // A sealed group consumes exactly 128 cells of the virtual range.
+            per = {uint64_t(s.page_size)*4*kvarn_slice_bytes(st.ext->config.k_bits)/128,
+                   uint64_t(s.page_size)*4*kvarn_slice_bytes(st.ext->config.v_bits)/128};
+        }
+#endif
         auto pool = std::make_unique<ElasticPool>();
         const uint64_t G = strata::core::vmm_granularity();
         uint64_t at = 0;
@@ -1502,8 +1545,16 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         st.k_scale = c.hot<uint16_t>(rows * (s.head_dim / strata::kernels::KV_Q8_GROUP));
         st.v_scale = c.hot<uint16_t>(rows * (s.head_dim / strata::kernels::KV_Q8_GROUP));
     } else {
-        st.k_pool = c.hot<uint16_t>(rows * s.head_dim);
-        st.v_pool = c.hot<uint16_t>(rows * s.head_dim);
+#ifdef STRATA_QSA_EXT
+        if (st.is_kvarn_codec()) {
+            st.ext->keys=c.hot<uint8_t>((max_cells/128)*4*kvarn_slice_bytes(st.ext->config.k_bits));
+            st.ext->values=c.hot<uint8_t>((max_cells/128)*4*kvarn_slice_bytes(st.ext->config.v_bits));
+        } else
+#endif
+        {
+            st.k_pool = c.hot<uint16_t>(rows * s.head_dim);
+            st.v_pool = c.hot<uint16_t>(rows * s.head_dim);
+        }
     }
     if (use_shared && shared_binding != nullptr && *shared_binding != nullptr) {
         st.page_table = (*shared_binding)->dev_page_table;
@@ -1521,6 +1572,13 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
             if (shared_binding != nullptr) *shared_binding = b;
         }
     }
+#ifdef STRATA_QSA_EXT
+    if (st.is_kvarn_codec() && st.kv_elastic>=0) {
+        st.ext->keys=reinterpret_cast<uint8_t*>(st.k_pool);
+        st.ext->values=reinterpret_cast<uint8_t*>(st.v_pool);
+        st.k_pool=st.v_pool=nullptr;
+    }
+#endif
     st.n_pages = pages;
     st.max_cells = max_cells;
     st.map = strata::kernels::KvStreamMap{};
@@ -1759,6 +1817,9 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
 }
 
 void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
+#ifdef STRATA_QSA_EXT
+    if (st.ext) kv_ext_reset(*st.ext);
+#endif
     const QsaShapes s = qsa_shapes(g);
     const size_t e12_row_b = strata::kernels::e12_decode::e12_decode_shadow_row_bytes(
         strata::kernels::e12_decode::e12_decode_mode());
@@ -1824,7 +1885,7 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
         }
     } else {
         const size_t rows = (size_t) st.n_slots * s.n_head_kv * s.page_size;
-        if (rows > 0) {
+        if (rows > 0 && !st.is_kvarn_codec()) {
             cudaMemsetAsync(st.k_pool, 0, rows * s.head_dim * 2, cs);
             cudaMemsetAsync(st.v_pool, 0, rows * s.head_dim * 2, cs);
         }
@@ -1859,6 +1920,7 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
 strata::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st) {
     strata::kernels::QsaAttnPools pools;
     pools.storage=st.storage;
+    pools.ext=st.ext.get();
     pools.page_table = st.page_table;
     if (st.kv_hybrid) { pools.k_q = st.k_q; pools.k_scale = st.k_scale; pools.v_q4 = st.v_q4; }
     else if (st.kv_q4) { pools.k_q4 = st.k_q4; pools.v_q4 = st.v_q4; }
@@ -2106,7 +2168,7 @@ if (st.kv_rot) {   // rotated K and V (kv_q4.hpp): Q4_0, and INT8 with STRATA_KV
 }
 if (st.kv_q4) {
     strata::kernels::kv_append_q4_step(st.k_q4, st.v_q4, st.page_table, st.step, b.kcur, b.vcur, s, stream, &st.host);
-} else if (st.kv_int8) kv_append_q8_step(st.k_q, st.v_q, st.k_scale, st.v_scale, st.page_table, st.step, b.kcur, b.vcur, s, stream, &st.host);    else kv_append_step(st.k_pool, st.v_pool, st.page_table, st.step, b.kcur, b.vcur, s, stream, &st.host, st.storage); } /* not K8V4 */    {        const uint64_t nvk = (uint64_t) g.n_head_kv * g.head_dim;        const uint64_t base = (uint64_t) 2 * g.n_embd + 2 * g.hc + (uint64_t) g.n_head * g.head_dim + 2 * nvk + 8;        if (!st.kv_int8 && !st.kv_hybrid) dump_slot(dump, g, layer, (const float*) st.k_pool, base, nvk / 2, stream);        if (!st.kv_int8 && !st.kv_hybrid) dump_slot(dump, g, layer, (const float*) st.v_pool, base + nvk / 2, nvk / 2, stream);        dump_slot(dump, g, layer, b.vcur, base + nvk, nvk, stream);        dump_slot(dump, g, layer, b.kcur, base + 2 * nvk, nvk, stream);    }    {        const QsaIndexerBuffers ib{st.idx_tail, st.idx_dead, st.idx_pooled, st.idx_block_pos,
+} else if (st.kv_int8) kv_append_q8_step(st.k_q, st.v_q, st.k_scale, st.v_scale, st.page_table, st.step, b.kcur, b.vcur, s, stream, &st.host);    else if (!st.is_kvarn_codec()) kv_append_step(st.k_pool, st.v_pool, st.page_table, st.step, b.kcur, b.vcur, s, stream, &st.host, st.storage); } /* not K8V4 */    {        const uint64_t nvk = (uint64_t) g.n_head_kv * g.head_dim;        const uint64_t base = (uint64_t) 2 * g.n_embd + 2 * g.hc + (uint64_t) g.n_head * g.head_dim + 2 * nvk + 8;        if (!st.kv_int8 && !st.kv_hybrid) dump_slot(dump, g, layer, (const float*) st.k_pool, base, nvk / 2, stream);        if (!st.kv_int8 && !st.kv_hybrid) dump_slot(dump, g, layer, (const float*) st.v_pool, base + nvk / 2, nvk / 2, stream);        dump_slot(dump, g, layer, b.vcur, base + nvk, nvk, stream);        dump_slot(dump, g, layer, b.kcur, base + 2 * nvk, nvk, stream);    }    {        const QsaIndexerBuffers ib{st.idx_tail, st.idx_dead, st.idx_pooled, st.idx_block_pos,
                                    st.idx_pooled_shared ? st.page_table : nullptr,
                                    (st.idx_pooled_shared && st.shared_kv && st.shared_kv->arena)
                                        ? st.shared_kv->arena->total_pages : 0};        if (native_qsa_indexer_enabled()) {
@@ -2157,6 +2219,15 @@ int64_t max_blocks = (st.max_cells / s.idx_block) + 2;
     // KV streaming: every block the selection names is made resident before anything reads it
     qsa_kv_resolve(st, g, b.ids, st.step, 1, cap, stream);
     if (st.kv_rot) strata::kernels::fwht256_inplace_cuda(b.qcur, g.n_head, stream);   // <Hq, Hk> = <q, k>
+#ifdef STRATA_QSA_EXT
+    if (st.ext) {
+        if (!kv_ext_append_steps(*st.ext,b.kcur,b.vcur,st.step,1,stream) ||
+            !qsa_ext_decode(b.qcur,qsa_attn_pools(st),b.ids,st.step,cap,s.page_size,b.attn_scratch,b.attn,1,stream)) {
+            err="extended QSA decode failed";
+            return false;
+        }
+    } else
+#endif
     if (g_fast_attn && !native_flash_attn_short && dump == nullptr) {
         const strata::kernels::QsaAttnPools pools = qsa_attn_pools(st);
         strata::kernels::qsa_decode_attn_step(b.qcur, pools, b.ids, st.step, cap, s, b.attn_scratch, b.attn, stream);

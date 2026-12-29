@@ -18,6 +18,10 @@
 #include "strata/core/doorbell_res.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/core/verify.hpp"
+#ifdef STRATA_QSA_EXT
+#include "strata/core/kv_ext_rollback.hpp"
+#endif
+
 #include "strata/core/r9700_q4.hpp"
 #include "strata/core/kqp_parallel.hpp"
 #include "strata/core/r9700_q4_draft.hpp"
@@ -4245,7 +4249,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     else if (st.kv_int8)
                         kv_append_q8_steps(st.k_q, st.v_q, st.k_scale, st.v_scale, st.page_table, step_b, kStepCount,
                                            kc_b, vc_b, (int) (NKV * HD), n, s, cs, &st.host);
-                    else
+                    else if (!st.is_kvarn_codec())
                         kv_append_steps(st.k_pool, st.v_pool, st.page_table, step_b, kStepCount, kc_b, vc_b,
                                         (int) (NKV * HD), n, s, cs, &st.host, st.storage);
                 } else
@@ -4280,7 +4284,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                             kv_append_q8_steps(st.k_q, st.v_q, st.k_scale, st.v_scale, st.page_table, step_t, kStepCount, kc,
                                                vc, (int) (NKV * HD), m, s, cs, &st.host);
                         else kv_append_q8_step(st.k_q, st.v_q, st.k_scale, st.v_scale, st.page_table, step_t, kc, vc, s, cs, &st.host);
-                    } else {
+                    } else if (!st.is_kvarn_codec()) {
                         if (m > 1)
                             kv_append_steps(st.k_pool, st.v_pool, st.page_table, step_t, kStepCount, kc, vc,
                                             (int) (NKV * HD), m, s, cs, &st.host, st.storage);
@@ -4546,6 +4550,16 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                                    qfull_ + tb * NH * 2 * HD, xq_, n, cs);
                     il_ready = false;
                     qsa_fused_gq = true;
+                } else
+#endif
+#ifdef STRATA_QSA_EXT
+                if (st.ext) {
+                    if (!kv_ext_append_steps(*st.ext,kcur_+tb*NKV*HD,vcur_+tb*NKV*HD,attn_step,n,cs) ||
+                        !qsa_ext_decode(qcur_+tb*NH*HD,pools,sel_+size_t(tb)*cap_,attn_step,cap_,s.page_size,
+                                        attn_scratch_+size_t(tb)*attn_scratch_floats_,attn_+tb*NH*HD,n,cs,step_)) {
+                        err="verify: extended QSA launch failed";
+                        return false;
+                    }
                 } else
 #endif
                 if (can_fuse_qsa_q8 && qsa_decode_attn_split_gated_q8(qcur_ + tb * NH * HD, pools, sel_ + (size_t) tb * cap_,
@@ -8235,12 +8249,16 @@ bool Verifier::commit(int n_keep, std::string& err) {
 #endif
     const OnDevice on_device(device_);
     if (n_keep < 1 || n_keep > last_t_) { err = "verify: commit count out of range"; return false; }
+
     if (!capture_commit(err)) return false;
     const Clock::time_point t0 = Clock::now();
     h_commit_[0] = n_keep;
     h_commit_[1] = n_keep - 1;
     for (int t = 0; t < max_t_; ++t) h_commit_[2 + t] = t < n_keep ? (int32_t) (last_pos0_ + t) : -1;
     if (last_t_ == 1 && !always_publish_ && one_token_self_commit() && !STRATA_QFUSE_BLOCKS_SELF_COMMIT()) {
+#ifdef STRATA_QSA_EXT
+    if (!kv_ext_accept(*ss_,last_pos0_,last_t_,n_keep,cs_,err)) return false;
+#endif
         // a one-token window has advanced the state itself (record_window): no commit graph. (Not with STRATA_QFUSE: its windows
         // do not self-commit, see `self_commit` there - skipping the commit here left the GDN state and the indexer tail one token behind.)
     } else {
@@ -8268,6 +8286,9 @@ bool Verifier::commit(int n_keep, std::string& err) {
         const cudaError_t le = cudaGraphLaunch(commit_exec_, cs_);
         if (ct.on) { cudaEventRecord(ct.e, cs_); ct.pending = true; }
         if (le != cudaSuccess) { err = std::string("verify: commit launch: ") + cudaGetErrorString(le); return false; }
+#ifdef STRATA_QSA_EXT
+    if (!kv_ext_accept(*ss_,last_pos0_,last_t_,n_keep,cs_,err)) return false;
+#endif
         // set_commit_async: no wait here - the next window runs on the same stream after it, and the drafter (its own
         // stream) reads only this window's final rows and its own K/V. h_commit_ is next written after the next window's
         // results are read, i.e. after this graph has run.  Everything else waits on commit_done_ (wait_commit).
@@ -11061,6 +11082,7 @@ bool Verifier::pl_finish(int32_t* out, std::string& err) {
 bool Verifier::pl_commit_async(int n_keep, std::string& err) {
     const OnDevice on_device(device_);
     if (n_keep < 1 || n_keep > last_t_) { err = "verify: commit count out of range"; return false; }
+
     if (commit_exec_ == nullptr || ev_commit_ == nullptr) { err = "verify: pipelined commit not prepared"; return false; }
     const Clock::time_point t0 = Clock::now();
     if (commit_live_) {   // its graph reads the words below when it starts: the previous one has (a window ago)
@@ -11074,6 +11096,9 @@ bool Verifier::pl_commit_async(int n_keep, std::string& err) {
     std::atomic_thread_fence(std::memory_order_seq_cst);
     const cudaError_t le = cudaGraphLaunch(commit_exec_, cs_);
     if (le != cudaSuccess) { err = std::string("verify: commit launch: ") + cudaGetErrorString(le); return false; }
+#ifdef STRATA_QSA_EXT
+    if (!kv_ext_accept(*ss_,last_pos0_,last_t_,n_keep,cs_,err)) return false;
+#endif
     if (cudaEventRecord(ev_commit_, cs_) != cudaSuccess) { err = "verify: event record failed"; return false; }
     (void) cudaStreamQuery(cs_);
     commit_live_ = true;

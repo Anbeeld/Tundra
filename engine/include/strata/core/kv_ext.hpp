@@ -52,8 +52,11 @@ struct KvExtCapability {
     int exit_code = 2;
 };
 
-// Only the local QSA path is eligible. Paging and speculative rollback
-// require explicit support before they can enter this allowlist.
+// Linear verifier windows publish only the accepted prefix. Tree and
+// slot windows use different commit paths and are not eligible.
+inline constexpr int kKvExtLinear = 2;
+inline constexpr int kKvExtMtp = 3;
+inline constexpr int kKvExtDFlash2 = 4;
 inline KvExtCapability validate_kv_ext_capability(const KvExtConfig& c, std::string_view format,
         int kv_mode, int specdec_mode, const ModelGeometry& g = kCompiledGeometry) {
     const bool lite = g.n_head == 16 && g.n_layers == 40 && g.n_mtp_layers == 1;
@@ -62,9 +65,11 @@ inline KvExtCapability validate_kv_ext_capability(const KvExtConfig& c, std::str
         g.head_dim != 256 || g.n_rot != 64 || g.idx_block != 4 || g.idx_top_k != 2048 ||
         g.qsa_interval != 4 || g.idx_key_dim != 128)
         return {false, "unsupported extended KV geometry"};
-    if (kv_mode != 0 || specdec_mode != 0)
-        return {false, "extended KV requires local storage without speculation"};
-    if (c.pt_tokens < 0 || c.sink_tokens != 0 || (c.sinkhorn_iters != 8 && c.sinkhorn_iters != 16))
+    if (kv_mode != 0) return {false, "extended KV requires resident or elastic storage"};
+    if (specdec_mode != 0 && specdec_mode != kKvExtLinear && specdec_mode != kKvExtDFlash2 &&
+        !(lite && specdec_mode == kKvExtMtp))
+        return {false, "unsupported extended KV verifier mode"};
+    if (c.pt_tokens < 0 || c.pt_tokens > INT32_MAX || c.sink_tokens != 0 || (c.sinkhorn_iters != 8 && c.sinkhorn_iters != 16))
         return {false, "invalid precision tail, sink or Sinkhorn iteration count"};
     if (c.is_kvarn_codec()) {
         int k, v;
