@@ -73,7 +73,7 @@ class Runner:
             cmd.append("--no-draft")
         if getattr(args, "no_prompt_cache", False):
             cmd.append("--no-prompt-cache")
-        for flag in ("cvec", "cvec_scale", "cvec_layers", "gguf", "draft_gguf", "kv_type", "vram_budget"):
+        for flag in ("cvec", "cvec_scale", "cvec_layers", "gguf", "draft_gguf", "kv_type", "kv_tail", "vram_budget"):
             value = getattr(args, flag, None)
             if value is not None:
                 cmd.extend(["--" + flag.replace("_", "-"), str(value)])
@@ -324,6 +324,21 @@ def default_runner():
     return roots[1] / "tundra-glimmer-sm86"
 
 
+def kv_format(text):
+    word = text.strip().lower()
+    pair = re.fullmatch(r"(?:kvarn_)?k([2-8])v([2-8])", word)
+    if pair and word != "k8v4":
+        k, v = pair.groups()
+        return f"kvarn{k}" if k == v else f"kvarn_k{k}v{v}"
+    return word
+
+
+def tail_tokens(text):
+    if not re.fullmatch("[0-9]+", text) or int(text) >= 2**31:
+        raise argparse.ArgumentTypeError("expected a non-negative 32-bit token count")
+    return int(text)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("chat", "serve"))
@@ -332,12 +347,20 @@ def main():
     parser.add_argument("--draft-gguf", type=Path, help="DFlash-2 Q4_K instead of packed-int4-assistant")
     parser.add_argument("--no-draft", action="store_true", help="GGUF target alone, saves about 2.2 GiB")
     parser.add_argument("--kv-type", "--kv", dest="kv_type",
-                        type=lambda s: s.strip().lower(),
+                        type=kv_format,
                         choices=("auto", "fp16", "f16", "bf16",
                                  "fp8", "fp8_e4m3", "e4m3", "fp8_e4m3fn",
                                  "q8", "int8", "q8_0", "i8",
-                                 "q4", "int4", "q4_0", "q4_1", "i4"),
+                                 "q4", "int4", "q4_0", "q4_1", "i4",
+                                 "kvarn2", "kvarn_k2v3", "kvarn_k2v4", "kvarn_k2v5", "kvarn_k2v6", "kvarn_k2v7", "kvarn_k2v8",
+                                 "kvarn_k3v2", "kvarn3", "kvarn_k3v4", "kvarn_k3v5", "kvarn_k3v6", "kvarn_k3v7", "kvarn_k3v8",
+                                 "kvarn_k4v2", "kvarn_k4v3", "kvarn4", "kvarn_k4v5", "kvarn_k4v6", "kvarn_k4v7", "kvarn_k4v8",
+                                 "kvarn_k5v2", "kvarn_k5v3", "kvarn_k5v4", "kvarn5", "kvarn_k5v6", "kvarn_k5v7", "kvarn_k5v8",
+                                 "kvarn_k6v2", "kvarn_k6v3", "kvarn_k6v4", "kvarn_k6v5", "kvarn6", "kvarn_k6v7", "kvarn_k6v8",
+                                 "kvarn_k7v2", "kvarn_k7v3", "kvarn_k7v4", "kvarn_k7v5", "kvarn_k7v6", "kvarn7", "kvarn_k7v8",
+                                 "kvarn_k8v2", "kvarn_k8v3", "kvarn_k8v4", "kvarn_k8v5", "kvarn_k8v6", "kvarn_k8v7", "kvarn8"),
                         help="Global KV cache format (default: auto -> q8 for GGUF, q4 for packed INT4)")
+    parser.add_argument("--kv-tail", "--kv-pt", type=tail_tokens, metavar="N")
     parser.add_argument("--vram-budget", help="Fit the KV type and prefill width, for example 12G")
     parser.add_argument("--gpu-embed", action="store_true", help="Keep GGUF token embeddings on each device")
     parser.add_argument("--runner", type=Path, default=default_runner())
@@ -357,6 +380,8 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18000)
     args = parser.parse_args()
+    if args.kv_tail and args.kv_type in ("fp16", "f16", "bf16"):
+        parser.error("--kv-tail requires a compressed KV format")
     args.no_prompt_cache = args.no_prompt_cache or not args.prompt_cache
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     runner = Runner(args)

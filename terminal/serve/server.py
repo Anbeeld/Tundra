@@ -1366,6 +1366,14 @@ class StrataEngine:
         self.pump = threading.Thread(target=self._pump, daemon=True)
         self.pump.start()
 
+    def _parse_stat(self, line):
+        reader = nemochonk_kind if getattr(self, "nemochonk_engine", False) else ling32_kind
+        self.stat = reader.parse_stat(line)
+        for field in line.split()[1:]:
+            name, _, value = field.partition("=")
+            if name in ("kv_committed_tiles", "kv_ring_occupancy") and value.isdecimal():
+                self.stat[name] = int(value)
+
     def _update_info(self, line):
         fields = {}
         for kv in line.split()[1:]:
@@ -4020,7 +4028,7 @@ class StrataEngine:
                     except (IndexError, ValueError):
                         pass
                 elif line.startswith("STAT "):             # Ling-3.2-Air: the lookahead hit rate, bytes per token, tok/s of the request (ling32_kind.parse_stat)
-                    self.stat = (nemochonk_kind if getattr(self, "nemochonk_engine", False) else ling32_kind).parse_stat(line)
+                    self._parse_stat(line)
                 elif line.startswith("DONE"):
                     self._parse_done(line)
                     done = True
@@ -4066,7 +4074,7 @@ class StrataEngine:
                     if line is None or line.startswith("ERR"):
                         break
                     if line.startswith("STAT "):
-                        self.stat = (nemochonk_kind if getattr(self, "nemochonk_engine", False) else ling32_kind).parse_stat(line)
+                        self._parse_stat(line)
                     if line.startswith("DONE"):
                         self._parse_done(line)
                         break
@@ -7323,6 +7331,17 @@ class Service:
                   # KV cache is gone and the Context gauge must not show it as cached
                   "gen": getattr(self.engine, "gen", None),
                   **dict(getattr(self.engine, "info", {}) or {})}
+        kv = getattr(self, "kv", None) or {}
+        codec = engine.get("kv_format") or kv.get("effective")
+        if not codec or codec == "auto":
+            codec = modular_env.kv_word(engine.get("kv") or engine.get("kv_dtype")) or "auto"
+        engine["kv_format"] = codec
+        engine["kv_bits"] = modular_env.kv_bits(codec)
+        engine["kv_tail_tokens"] = kv.get("tail_tokens", engine.get("kv_tail_tokens", 0))
+        # Only the runner knows the committed frontier after reuse or rollback.
+        stat = getattr(self.engine, "stat", None) or {}
+        for key in ("kv_committed_tiles", "kv_ring_occupancy"):
+            engine[key] = stat.get(key, engine.get(key))
         if getattr(self.engine, "ling32_engine", False) is True:     # Ling-3.2-Air: the memory tier, experts per tier, the lookahead hit rate, tok/s (serve/ling32_kind.py)
             engine["ling32"] = ling32_kind.stats_view(getattr(self.engine, "info", None), getattr(self.engine, "last", None), getattr(self.engine, "stat", None), self.totals, args=(getattr(self.engine, "spawn", None) or (None, []))[1])
         if getattr(self.engine, "nemochonk_engine", False) is True:   # NemoChonk-Nano-95B-A7B: the memory tier, experts per tier, tok/s (serve/nemochonk_kind.py)
@@ -12499,11 +12518,19 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             raise argparse.ArgumentTypeError(f"one of {shared.kv_expected() if shared is not None else 'the KV formats'} is expected, got '{text}'")
         return word
     ap.add_argument("--kv-type", "--kv", dest="kv_type", type=kv_format, default=None, metavar="FORMAT",
-                    help="how the KV cache is stored: auto, fp16, bf16, fp8, q8 or q4. The flag wins over \"kv_type\" in the "
+                    help="how the KV cache is stored: auto, fp16, bf16, fp8, q8, q4 or KVarN. The flag wins over \"kv_type\" in the "
                          "config, which wins over $TUNDRA_KV_TYPE; auto keeps the config's arguments and the engine's rule")
+    if modular_env.flags() is not None:
+        ap.add_argument("--kv-tail", "--kv-pt", type=modular_env.flags().kv_tail, metavar="N",
+                        help="keep N exact KV tokens (default 0)")
     launch_args = list(sys.argv[1:] if argv is None else argv)
     hy41_cvec.options(ap)
     a = ap.parse_args(launch_args)
+    if getattr(a, "kv_tail", None) and a.kv_type in ("fp16", "bf16"):
+        ap.error("--kv-tail requires a compressed KV format")
+    if getattr(a, "kv_tail", None) is not None:
+        for prefix in ("TUNDRA_", "STRATA_"):
+            os.environ[prefix + "KV_TAIL"], os.environ[prefix + "KV_TAIL_FLAG"] = str(a.kv_tail), "1"
     if a.kv_type is not None:                          # handed on as `tundra serve` hands its flags on (terminal/modular_flags.py): the mark says it was a flag
         for prefix in ("TUNDRA_", "STRATA_"):
             os.environ[prefix + "KV_TYPE"], os.environ[prefix + "KV_TYPE_FLAG"] = a.kv_type, "1"

@@ -71,7 +71,15 @@ def one(folder, pattern):
     return str(files[0])
 
 
-def prepare(name, build=None, kv="auto"):
+def tail_tokens(text):
+    if str(TERMINAL) not in sys.path:
+        sys.path.insert(0, str(TERMINAL))
+    import modular_flags
+
+    return modular_flags.kv_tail(text)
+
+
+def prepare(name, build=None, kv="auto", kv_tail: int = 0):
     """The run config of one model. `kv` other than auto is written as "kv_type": the start puts it into the
     engine's arguments in place of the --kv below (terminal/serve/modular_env.py), or refuses it. Any spelling and
     any case is read (INT8 is q8, AUTO and None are auto); a word that is no format is a ValueError."""
@@ -79,6 +87,12 @@ def prepare(name, build=None, kv="auto"):
         kv = kv_type("auto" if kv is None else kv if isinstance(kv, str) else repr(kv))
     except argparse.ArgumentTypeError as exc:
         raise ValueError(f"kv: {exc}") from None
+    if type(kv_tail) is not int:
+        raise ValueError("kv_tail must be an integer")
+    if kv_tail:
+        tail_tokens(kv_tail)
+        if kv in ("fp16", "bf16"):
+            raise ValueError("--kv-tail requires a compressed KV format")
     build = build.resolve(strict=True) if build else build_root()
 
     def binary(name):
@@ -157,6 +171,8 @@ def prepare(name, build=None, kv="auto"):
                 "--mmproj", one(root, "mmproj*.gguf"), "--max-context", DEFAULT_CONTEXT]
     if kv != "auto":
         extra["kv_type"] = kv
+    if kv_tail:
+        extra["kv_tail"] = kv_tail
     return dict(exe=binary(exe), cwd=str(ROOT), tokenizer=str(tok), backend="cuda", model_name=name,
                 port=8080, args=args, **extra)
 
@@ -166,11 +182,12 @@ if __name__ == "__main__":
     parser.add_argument("name", choices=("qwen4", "ud", "flash", "coder", "glimmer", "inkling", "nano", "nano-gguf", "hy40", "dsv41"))
     parser.add_argument("--build", type=Path, help="CMake build directory, for example engine/build/ampere-80")
     parser.add_argument("--kv-type", "--kv", type=kv_type, default="auto", metavar="FORMAT",
-                        help="how the KV cache is stored: auto (the default), fp16, bf16, fp8, q8 or q4")
+                        help="how the KV cache is stored: auto (the default), fp16, bf16, fp8, q8, q4 or KVarN")
+    parser.add_argument("--kv-tail", "--kv-pt", type=tail_tokens, default=0, metavar="N")
     args = parser.parse_args()
     name = args.name
     try:
-        cfg = prepare(name, args.build, args.kv_type)
+        cfg = prepare(name, args.build, args.kv_type, args.kv_tail)
         (ROOT / f"{name}.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))

@@ -522,6 +522,9 @@ def _kv(args: _Args, word: str, asked: str, family: str, cfg: dict, env: dict, l
     where, words, _, strict, _ = _KV[row]
     native = words.get(word)                         # the older program's word; "" for its only format; None: it does not store the format
     takes = _takes_kv_type(cfg, row, word)
+    # KVarN has no legacy spelling. Only the opted-in families can reach this path.
+    if word in flags().KVARN_BITS and takes is None:
+        takes = True
     if takes is not True and native is None and (takes is False or not strict):
         program = _program(cfg) or "its engine"
         stored = ", ".join(words) or "one format of its own"
@@ -577,6 +580,37 @@ def _kv_asked(shared, cfg: dict, config):
     return "auto", "default", "", ""
 
 
+TAIL_FLAGS = ("--kv-tail", "--kv-pt")
+
+
+def _tail_asked(shared, cfg, config, words):
+    """Like the codec, an explicit zero overrides lower-priority sources."""
+    if config and config.kv_tail_flag:
+        return config.kv_tail
+    try:
+        if "kv_tail" in cfg:
+            if type(cfg["kv_tail"]) is not int:
+                raise ValueError("expected an integer")
+            return shared.kv_tail(cfg["kv_tail"])
+        if config and config.kv_tail_origin:
+            return config.kv_tail
+        block = cfg.get("env")
+        if isinstance(block, dict):
+            for name in ("TUNDRA_KV_TAIL", "STRATA_KV_TAIL"):
+                if block.get(name) not in (None, ""):
+                    return shared.kv_tail(block[name])
+        tail = None
+        for i, word in enumerate(words):
+            name, eq, value = word.partition("=")
+            if name in TAIL_FLAGS:
+                if not eq:
+                    value = words[i + 1] if i + 1 < len(words) else ""
+                tail = shared.kv_tail(value)
+        return tail
+    except ValueError as exc:
+        raise shared.ModularFlagError([f"--kv-tail: {exc}"]) from None
+
+
 _TRANSLATE = {"hy41": _hy41, "hy4": _hy4, "qwen4": _qwen4, "glimmer": _glimmer, "nano": _nano, "inkling": _inkling,
               "dsv41": _dsv41, "ling32": _nothing}
 
@@ -615,9 +649,24 @@ def apply(cfg: dict, environ=None, *, engine: bool = True) -> dict:
         return cfg
     config = settled(environ)
     kv, origin, source, asked = _kv_asked(shared, cfg, config)
-    if config is None and origin == "default":
+    words = [str(a) for key in ("args", "user_args") for a in (cfg.get(key) or [])]
+    tail = _tail_asked(shared, cfg, config, words)
+    # Profile arguments can also select an extended format under auto.
+    profile = _kv_read("qwen4", words) if kv == "auto" else []
+    effective = shared.kv_type(profile[-1][1]) if profile else kv
+    if profile and profile[-1][1].lower().startswith("kvarn") and effective is None:
+        raise shared.ModularFlagError([f"Invalid KVarN format: {profile[-1][1]}"])
+    if profile and profile[-1][0] == "--kv" and profile[-1][1].lower() == "k8v8" and family_of(cfg) == "inkling":
+        effective = "q8"
+    extended = effective in shared.KVARN_BITS or tail is not None
+    if engine and extended and not isinstance(cfg.get("args"), list):
+        raise shared.ModularFlagError(["KVarN and --kv-tail require an engine argument list"])
+    if config is None and origin == "default" and not extended:
         return cfg
     config = config or shared.ModularConfig()
+    config.kv_type = kv
+    if tail is not None:
+        config.kv_tail, config.kv_tail_flag = tail, True
     out = dict(cfg)
     typed = config.to_argv()
     if KV_FLAG in typed:                             # the KV format has a line of its own: the key of the run config can name it too
@@ -627,13 +676,24 @@ def apply(cfg: dict, environ=None, *, engine: bool = True) -> dict:
     if engine and isinstance(cfg.get("args"), list):
         family = family_of(cfg)
         rules = shared.FAMILY_SUPPORT[family]
+        if extended:
+            from serve import qwen4_kind
+            if family == "qwen4" and not (qwen4_kind.is_qwen4(cfg) or _program(cfg) in ("tundra", "tundra-flash-next")):
+                raise shared.ModularFlagError(["KVarN and --kv-tail require a supported engine"])
+            config.kv_type = effective or kv
         errors = shared.family_errors(family, config)
         args = _Args(out)
         if not errors:
             try:
                 _TRANSLATE[family](args, config, out, mark["env"], rules.label)
-                if kv != "auto":
-                    mark["kv"]["engine"], mark["kv"]["stored"], mark["kv"]["flag"] = _kv(args, kv, asked, family, out, mark["env"], rules.label)
+                if kv != "auto" or effective in shared.KVARN_BITS:
+                    given = _kv(args, effective, asked or KV_FLAG, family, out, mark["env"], rules.label)
+                    mark["kv"]["engine"], mark["kv"]["stored"], mark["kv"]["flag"] = given
+                if tail is not None:
+                    for flag in TAIL_FLAGS:
+                        args.drop(flag)
+                    out["args"] += ["--kv-tail", str(tail)]
+                    mark["kv"]["tail_tokens"] = tail
             except _Refused as exc:
                 errors = [str(exc)]
         if errors:
@@ -687,11 +747,15 @@ def kv_bits(word):
     return shared.KV_BITS.get(shared.kv_type(word) or "") if shared is not None else None
 
 
+def kv_word_unified(text):
+    shared = flags()
+    return shared.kv_type(text) if shared is not None else None
+
+
 def kv_word(text):
     """The canonical format of a word an engine program uses (int8, q8_0, k8v8, f16, ...); None when it is not one of them."""
-    shared = flags()
     low = str(text or "").strip().lower()
-    return None if shared is None else shared.kv_type(_KV_WORDS.get(low, low))
+    return kv_word_unified(_KV_WORDS.get(low, low))
 
 
 def kv_named(cfg: dict):
@@ -738,6 +802,8 @@ def kv_report(cfg: dict, argv=None, environ=None) -> dict:
     kv = kv if isinstance(kv, dict) else {}
     out = {"type": kv.get("type") or "auto", "origin": kv.get("origin") or "default", "source": kv.get("source") or "",
            "engine": list(kv.get("engine") or [])}
+    if "tail_tokens" in kv:
+        out["tail_tokens"] = kv["tail_tokens"]
     stored = kv.get("stored") or out["type"]
     out["effective"] = stored
     row = kv_runner(family_of(cfg), cfg) if isinstance(cfg, dict) and isinstance(cfg.get("args"), list) else None
@@ -761,7 +827,12 @@ def kv_report(cfg: dict, argv=None, environ=None) -> dict:
             elif wide and int(wide.group()):
                 legacy = ("f32", f"{KV_ENV}_F32={env[KV_ENV + '_F32']}", False)
         pairs = [text for pair in found for text in pair]
-        last = (kv_word(found[-1][1]) or found[-1][1].strip().lower()) if found else "auto"
+        last = "auto"
+        if found:
+            flag, text = found[-1]
+            # Inkling's native --kv k8v8 predates the unified KVarN alias.
+            parsed = kv_word(text) if row == "inkling" and flag != KV_FLAG else kv_word_unified(text)
+            last = parsed or text.strip().lower()
         if last != "auto":                           # the last word on the line decides
             out["engine"], out["effective"] = pairs, _KV_STORED.get(row, {}).get(last, last)
         elif legacy:
@@ -803,7 +874,7 @@ def scrub_kv(env: dict) -> dict:
     stay (STRATA_HY4_FLASH_KV, GLIMMER_KV)."""
     shared = flags()
     if shared is not None:
-        for name in ("KV_TYPE", "KV_TYPE_FLAG"):
+        for name in ("KV_TYPE", "KV_TYPE_FLAG", "KV_TAIL", "KV_TAIL_FLAG"):
             for prefix in (shared.ENV_PREFIX, shared.LEGACY_ENV_PREFIX):
                 env.pop(prefix + name, None)
     return env

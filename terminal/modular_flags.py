@@ -62,6 +62,19 @@ KV_ALIASES = {"f16": "fp16", "fp8_e4m3": "fp8", "e4m3": "fp8", "int8": "q8", "q8
               "int4": "q4", "q4_0": "q4", "q4_1": "q4", "i4": "q4"}
 #: Bits one stored value takes. auto has no entry: the engine decides.
 KV_BITS = {"fp16": 16, "bf16": 16, "fp8": 8, "q8": 8, "q4": 4}
+# A 768-byte header per 16,384 values adds 0.375 bits per value.
+KVARN_BITS = {}
+for k in range(2, 9):
+    for v in range(2, 9):
+        pair = f"k{k}v{v}"
+        canonical = f"kvarn{k}" if k == v else f"kvarn_{pair}"
+        KVARN_BITS[canonical] = (k + v) / 2.0 + 0.375
+        if k == v:
+            KV_ALIASES[f"kvarn_{pair}"] = canonical
+        if pair != "k8v4":  # reserved for the native hybrid layout
+            KV_ALIASES[pair] = canonical
+KV_TYPES += tuple(KVARN_BITS)
+KV_BITS.update(KVARN_BITS)
 #: The run config key that names the format.
 KV_KEY = "kv_type"
 CAPABILITIES = ("vision", "prompt_cache", "tools", "thinking")
@@ -72,7 +85,7 @@ LEGACY_ENV_PREFIX = "STRATA_"
 COMMANDS = ("serve",)
 #: The variables this module owns, without their prefix.
 ENV_NAMES = ("PARALLEL", "TP", "EP", "OFFLOAD", "EXPERT_PREDICTOR", "CVEC", "CVEC_LAYERS", "SPECDEC",
-             "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE", "KV_TYPE", "KV_TYPE_FLAG")
+             "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE", "KV_TYPE", "KV_TYPE_FLAG", "KV_TAIL", "KV_TAIL_FLAG")
 
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _PLUGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::.+)?", re.DOTALL)
@@ -80,9 +93,9 @@ _FLOAT32_MAX = 3.4028234663852886e38
 _INTEGER = re.compile(r"[+-]?\d+")
 _VALUE_FLAGS = ("--tp", "--ep", "--offload", "--expert-predictor", "--cvec", "--cvec-scale", "--cvec-layers",
                 "--specdec", "--router-plugin", "--looped-adapter", "--max-context", "--context",
-                "--kv-type", "--kv")
+                "--kv-type", "--kv", "--kv-tail", "--kv-pt")
 #: Two spellings of one flag: the value is kept under the first.
-_ALIASES = {"--context": "--max-context", "--kv": "--kv-type"}
+_ALIASES = {"--context": "--max-context", "--kv": "--kv-type", "--kv-pt": "--kv-tail"}
 #: The largest context the engine's parser reads (a C int).
 _INT_MAX = 2**31 - 1
 #: Flags that change the --cvec written before them.
@@ -115,6 +128,9 @@ modular engine options (every model family):
                                and the engine's rule. The flag wins over the profile's
                                "kv_type", which wins over TUNDRA_KV_TYPE, which wins
                                over STRATA_KV_TYPE
+                               KVarN: kvarn2..kvarn8 or kvarn_kKvV (K,V 2..8),
+                               e.g. kvarn_k6v4 or k6v4 (k8v4 is reserved)
+  --kv-tail N, --kv-pt N       exact KV tokens (default 0, TUNDRA_KV_TAIL or STRATA_KV_TAIL)
   --no-vision --no-prompt-cache --no-tools --no-thinking
                                switch off what is on by default when the model supports it
                                (TUNDRA_DISABLE=vision,prompt-cache,tools,thinking)
@@ -168,6 +184,9 @@ class ModularConfig:
     router_plugin: str = ""
     looped_adapter: str = ""
     max_context: int = 0                # tokens of context; 0 keeps what the profile sets
+    kv_tail: int = 0
+    kv_tail_flag: bool = False
+    kv_tail_origin: str = ""
     kv_type: str = "auto"               # a word of KV_TYPES; auto keeps what the profile sets
     kv_type_flag: bool = False          # --kv-type was typed: it then wins over the run config's "kv_type"
     kv_type_origin: str = ""            # the variable the format came from (TUNDRA_KV_TYPE or STRATA_KV_TYPE), when one did
@@ -223,6 +242,10 @@ class ModularConfig:
         named = self.kv_type_wrong or (self.kv_type if self.kv_type != "auto" or self.kv_type_flag or self.kv_type_origin else "")
         if named and (self.kv_type_flag or not self.kv_type_origin):
             values["KV_TYPE"] = named
+        if self.kv_tail_flag or (self.kv_tail and not self.kv_tail_origin):
+            values["KV_TAIL"] = str(self.kv_tail)
+        if self.kv_tail_flag:
+            values["KV_TAIL_FLAG"] = "1"
         if self.kv_type_flag:                               # `--kv-type auto` too: it replaces the run config's key
             values["KV_TYPE_FLAG"] = "1"
         disabled = [name.replace("_", "-") for name in CAPABILITIES if not getattr(self, name)]
@@ -231,6 +254,8 @@ class ModularConfig:
         out = {ENV_PREFIX + key: value for key, value in values.items()}
         if legacy:
             out.update({LEGACY_ENV_PREFIX + key: value for key, value in values.items()})
+        if self.kv_tail_origin:
+            out[self.kv_tail_origin] = str(self.kv_tail)
         if named and "KV_TYPE" not in values:               # a variable's own word stays under its own name: the start names it
             out[self.kv_type_origin] = named
         return out
@@ -262,6 +287,8 @@ class ModularConfig:
             argv += ["--max-context", str(self.max_context)]
         if self.kv_type != "auto" or self.kv_type_flag:
             argv += ["--kv-type", self.kv_type]
+        if self.kv_tail or self.kv_tail_flag:
+            argv += ["--kv-tail", str(self.kv_tail)]
         argv += [flag for flag, name in _SWITCHES.items() if not getattr(self, name)]
         return argv
 
@@ -282,6 +309,7 @@ class FamilySupport:
     expert_predictor: bool = False
     router_plugin: bool = False
     looped_adapter: bool = False
+    extended_kv: bool = False
     prompt_cache_switch: bool = True    # --no-prompt-cache
     context: tuple = ("--max-context",)  # --max-context: the engine's own flag, then other spellings a profile may use
     multi_gpu: str = ""                 # how this family uses several cards when it is not --tp / --ep
@@ -299,15 +327,15 @@ FAMILY_SUPPORT = {
                "hybrid": "it shares the model by tensor parallel or by expert parallel, not both: "
                          "use --tp 2|4 or --ep 2|4"}),
     "qwen4": FamilySupport(
-        "Qwen4", offload=OFFLOAD_TIERS, specdec=("auto", "dflash2", "mtp", "off"), cvec=MANY,
+        "Qwen4", extended_kv=True, offload=OFFLOAD_TIERS, specdec=("auto", "dflash2", "mtp", "off"), cvec=MANY,
         cvec_shared_layers=True, looped_adapter=True, context=("--max-context", "--max-ctx"),
         multi_gpu='it serves on one GPU; more cards are a layer split set in the profile ("gpu": [0, 1])'),
     "glimmer": FamilySupport(
-        "Glimmer", cvec=1, specdec=("auto", "dflash2", "off"), context=("--max-context", "--ctx", "--capacity", "--max-ctx"),
+        "Glimmer", extended_kv=True, cvec=1, specdec=("auto", "dflash2", "off"), context=("--max-context", "--ctx", "--capacity", "--max-ctx"),
         multi_gpu="it is a dense model; two cards are a layer split set in the profile (--gpus 2)",
         notes={"offload": "a dense model has no experts to move"}),
     "nano": FamilySupport(
-        "Nano", cvec=1, offload=("vram", "ram"), specdec=("auto", "mtp", "off"), context=("--ctx",),
+        "Nano", extended_kv=True, cvec=1, offload=("vram", "ram"), specdec=("auto", "mtp", "off"), context=("--ctx",),
         multi_gpu="it serves on one or two cards set in the profile (--gpus 2)",
         notes={"offload": "the experts the card cannot hold stay in RAM; there is no NVMe tier"}),
     "inkling": FamilySupport(
@@ -332,6 +360,13 @@ def family_errors(family: str, config: "ModularConfig") -> list:
     def refuse(flag: str, why: str) -> None:
         errors.append(f"{flag}: {name} does not take it: {why}")
 
+    if not rules.extended_kv:
+        if config.kv_type in KVARN_BITS:
+            refuse(f"--kv-type {config.kv_type}", "KVarN is unsupported")
+        if config.kv_tail or config.kv_tail_flag:
+            refuse("--kv-tail", "Precision Tail is unsupported")
+    if config.kv_tail and config.kv_type in ("fp16", "bf16"):
+        refuse("--kv-tail", "requires a compressed KV format")
     if config.parallel == "hybrid":
         refuse("--parallel hybrid", rules.notes.get("hybrid") or rules.notes.get("ep") or rules.multi_gpu
                or "no engine serves a hybrid split yet")
@@ -370,6 +405,14 @@ def family_errors(family: str, config: "ModularConfig") -> list:
     return errors
 
 
+def kv_tail(text):
+    """All extended KV engines limit the tail to INT32_MAX tokens."""
+    digits = str(text)
+    if not re.fullmatch("[0-9]+", digits) or int(digits) > _INT_MAX:
+        raise ValueError("expected a non-negative integer below 2^31")
+    return int(digits)
+
+
 def kv_type(text):
     """The canonical word of a KV format, whatever the case and the spelling; None when it is not one."""
     low = str(text).strip().lower() if isinstance(text, str) else ""
@@ -378,7 +421,7 @@ def kv_type(text):
 
 def kv_expected() -> str:
     """The words a refusal lists: auto, fp16, bf16, fp8, q8, q4."""
-    return ", ".join(KV_TYPES)
+    return ", ".join(word for word in KV_TYPES if word not in KVARN_BITS) + ", kvarn2..kvarn8, kvarn_kKvV (K,V 2..8)"
 
 
 def kv_variable(environ):
@@ -610,6 +653,12 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
             typed[_ALIASES.get(flag, flag)] = flag
             if _ALIASES.get(flag, flag) == "--kv-type":
                 formats.append((flag, value))
+            elif _ALIASES.get(flag, flag) == "--kv-tail":
+                try:
+                    config.kv_tail = kv_tail(value)
+                    config.kv_tail_flag = True
+                except ValueError as exc:
+                    read.fail(flag, str(exc))
 
     def setting(flag: str, suffix: str):
         """(origin, text) from the command line, else from the environment."""
@@ -649,6 +698,15 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
     origin, text = setting("--max-context", "MAX_CONTEXT")
     if text is not None:
         config.max_context = read.tokens(origin, text) or 0
+    if "--kv-tail" not in given:
+        found = _env(environ, "KV_TAIL")
+        if found:
+            try:
+                config.kv_tail = kv_tail(found[1])
+                config.kv_tail_flag = _marked(environ, "KV_TAIL_FLAG")
+                config.kv_tail_origin = "" if config.kv_tail_flag else found[0]
+            except ValueError as exc:
+                read.fail(found[0], str(exc))
     if "--kv-type" in given or "--kv-type" in typed or formats:
         for origin, text in formats:    # every one is checked; the last decides
             word = kv_type(text)
@@ -712,6 +770,8 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
     for name in switches:
         setattr(config, name, False)
 
+    if config.kv_type_flag and config.kv_tail_flag and config.kv_tail and config.kv_type in ("fp16", "bf16"):
+        read.fail("--kv-tail", "requires a compressed KV format")
     if not read.errors:
         tp, ep = config.tp, config.ep
         if not config.parallel_explicit:
