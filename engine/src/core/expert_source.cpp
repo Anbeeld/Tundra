@@ -7027,7 +7027,7 @@ LoadStats load_experts_gguf(const std::string& gguf, uint8_t* dst, const strata:
         for (int64_t l = 0; l < lay.n_layers; ++l) {
             const auto& fm = lay.fmt[(size_t) l];
             const uint64_t gu_max = (std::max)(fm.up_off, fm.down_off - fm.up_off);
-            max_chunk = (std::max)<uint64_t>(max_chunk, (std::max)<uint64_t>(gu_max, lay.bytes[(size_t) l] - fm.down_off) * 16);
+            max_chunk = std::max<uint64_t>(max_chunk, std::max<uint64_t>(gu_max, lay.bytes[(size_t) l] - fm.down_off) * 16);
         }
         std::mutex err_mu;
         std::string err;
