@@ -1,16 +1,27 @@
 # Contributing to Tundra
 
+Tundra targets Linux and Windows x86_64 on NVIDIA Ampere (`sm_86` and `sm_80`).
 Start with the [overview](README.md) and [build guide](downstream/docs/BUILDING.md).
 A reviewer should be able to reproduce the problem, verify the fix and
 understand what changes for existing users.
 
 ## 1. One pull request, one change
 
-Keep each PR small, focused and independently testable. Describe the problem
+Search open and closed [issues](https://github.com/alesha-pro/Tundra/issues)
+and [pull requests](https://github.com/alesha-pro/Tundra/pulls) first.
+Join an existing discussion if it covers the same problem.
+
+Start each issue or PR title with `[Engine]`, `[GUI]`, `[TUI]`, `[Benchmark]`,
+`[Docs]` or `[Other]`. Use `[TUI]` for `bin/tundra serve`.
+
+Keep each PR focused on one component or model adapter. Describe the problem
 and the expected result. Leave unrelated refactors and formatting for another PR.
 
 Discuss the scope in an issue before starting a large feature, a new backend,
-a refactor or a change to a default. Link the agreed scope in the PR.
+a new model family, a refactor or a change to a default. Link the agreed
+scope in the PR. This also applies above 15 files or 600 changed lines.
+Focused bug fixes, packaging fixes, documentation changes and hardware
+or benchmark reports can go straight to a PR within those limits.
 
 Split large subsystems into pieces that can be reviewed, tested and merged
 independently. For example, a new weight format might start with a standalone
@@ -70,10 +81,15 @@ python3 downstream/ci/validate.py
 python3 -m pytest tools/ampere_gate downstream
 ```
 
-Run the affected CLI and server tests. For CUDA changes, build the affected
-targets as described in the build guide. Require zero new register spills.
-Run the applicable gates in each build directory, including
-`ModularSpillGate` for modular builds.
+Run the affected CLI and server tests from the repository root.
+```sh
+python3 -m pytest terminal/tests/terminal
+python3 -m pytest terminal/serve/
+```
+
+For CUDA changes, build the affected targets as described in the build guide.
+Require zero new register spills. Run the applicable gates in each build
+directory, including `ModularSpillGate` for modular builds.
 
 ```sh
 cmake --build engine/build/ampere-first --target SpillGate
@@ -87,11 +103,12 @@ not run. Run the full `python3 tools/check` before merge.
 ### Performance evidence
 
 Use the exact current `main` SHA as A and the candidate built on that SHA
-as B. Record both SHAs. Run repeated A-B-B-A sequences under identical
-conditions. Refresh stale measurements when the baseline moves.
+as B. Record both SHAs. Run repeated A-B-B-A sequences on the same day
+under identical conditions. Refresh stale measurements when the baseline moves.
 
-- Give the GPU model and count, OS, driver, toolkit, build preset, exact
-  commands, flags and environment overrides.
+- Give the GPU model, count and power limit, CPU, RAM, OS, driver, CUDA
+  version and build preset. Include the exact `bin/tundra` command or
+  benchmark invocation, flags and environment overrides.
 - Identify the model, quantization, prompt, context length, output length,
   seed and sampling settings. Separate warm and cold cache runs.
 - Report VRAM use, prefill and decode for each run, variation and regressions.
@@ -115,6 +132,7 @@ Explain which parts you implemented independently.
 
 ## 6. Make the review reproducible
 
+Review every changed line and run the checks yourself.
 Use the [PR template](.github/pull_request_template.md). Keep the PR in
 Draft until the applicable checks pass and the change is ready for review.
 Attach commands and results tied to the tested commits. State what you
