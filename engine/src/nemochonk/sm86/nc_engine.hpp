@@ -94,7 +94,8 @@ struct NcEngineOpts {
     int split_block = -1;               // -1 = auto balanced split across gpu_ids
     int max_ctx = 262144;               // max KV context length
     int max_chunk = 256;                // max prefill chunk size
-    NcKvType kv_type = NcKvType::BF16;  // one layout for K, V and index, including MTP
+    NcKvType kv_type = NcKvType::BF16;
+    NcKvExtConfig kv_ext;
     double vram_reserve_gib = -1.0;     // auto: smaller reserve only on split-fast
     double vram_experts_cap_gib = -1.0; // <0 = use all remaining VRAM after dense+KV+scratch
     int cpu_threads = 0;                // 0 = auto

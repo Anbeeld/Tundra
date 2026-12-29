@@ -3457,7 +3457,13 @@ void nc_mqa_attention(const __nv_bfloat16* q,
                       cudaStream_t stream,
                       uint8_t* out_act_q8,
                       NcKvType kv_type,
-                      bool use_tc) {
+                      bool use_tc, const nc_kv::State* ext) {
+    if (ext && ext->ring) {
+        nc_kv::attention(kv_type,*ext,q,k_cache,v_cache,sparse_idx,topk,pos_start,T,out,
+                         split_out_scratch,split_ml_scratch);
+        return;
+    }
+    if (kv_type == NcKvType::KVarN) std::abort();
     int max_kv = sparse_idx ? topk : (pos_start + T);
     const int K_tot = n_heads * head_dim;
 #if !defined(STRATA_USE_HIP)
