@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/Drafter-DFlash--2_(optional)-0369A1?style=flat-square&labelColor=0F172A" alt="Drafter DFlash-2, optional">
   <img src="https://img.shields.io/badge/Batching-Up_to_8_slots-047857?style=flat-square&labelColor=0F172A" alt="Batching up to 8 slots">
 </p>
-<p align="center"><a href="../../README.md">← Back to Tundra</a> · <a href="../RESEARCH.md">Research Highlights</a> · <a href="../MODELS.md">All Models</a></p>
+<p align="center"><a href="../../README.md">← Back to Tundra</a> · <a href="../RESEARCH.md">Research Highlights</a> · <a href="../../README.md#models">All Models</a></p>
 
 ## Why run it on Tundra
 

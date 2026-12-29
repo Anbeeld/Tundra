@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/Drafter-DSpark-0369A1?style=flat-square&labelColor=0F172A" alt="Drafter DSpark">
   <img src="https://img.shields.io/badge/Batching-Up_to_64_slots-047857?style=flat-square&labelColor=0F172A" alt="Batching up to 64 slots">
 </p>
-<p align="center"><a href="../../README.md">← Back to Tundra</a> · <a href="../RESEARCH.md">Research Highlights</a> · <a href="../MODELS.md">All Models</a></p>
+<p align="center"><a href="../../README.md">← Back to Tundra</a> · <a href="../RESEARCH.md">Research Highlights</a> · <a href="../../README.md#models">All Models</a></p>
 
 ## Why run it on Tundra
 
@@ -109,7 +109,7 @@ The engine keeps one conversation per slot and decodes the open slots together. 
 - Verified on RTX 3090: two slots with a 25-token and a 271-token prompt. Turning a control vector on or off in one slot did not change any of the 16 tokens written by the other slot.
 - Each slot has its own chat memory, so each one costs VRAM. We have not measured the cost per slot on Ampere.
 - On Ampere the DSpark drafter works in the first slot only. The other slots decode without drafts.
-- A client that sends short side requests next to a long main chat keeps the main chat in its own slot, so it is not read again. See [batching notes](../BATCHING.md).
+- A client that sends short side requests next to a long main chat keeps the main chat in its own slot, so it is not read again.
 - We have not published multi-chat speeds for Ampere yet.
 
 ## Good to know

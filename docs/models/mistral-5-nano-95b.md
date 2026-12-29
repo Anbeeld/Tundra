@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/Drafter-MTP-0369A1?style=flat-square&labelColor=0F172A" alt="Drafter MTP">
   <img src="https://img.shields.io/badge/Batching-Single--slot_(planned)-475569?style=flat-square&labelColor=0F172A" alt="Batching single-slot, planned">
 </p>
-<p align="center"><a href="../../README.md">← Back to Tundra</a> · <a href="../RESEARCH.md">Research Highlights</a> · <a href="../MODELS.md">All Models</a></p>
+<p align="center"><a href="../../README.md">← Back to Tundra</a> · <a href="../RESEARCH.md">Research Highlights</a> · <a href="../../README.md#models">All Models</a></p>
 
 ## Why run it on Tundra
 

@@ -1,6 +1,6 @@
 <h1 align="center">Research in Tundra</h1>
 <p align="center"><b>Ideas from papers and labs that already run on your RTX 30 card, with what we measured and what we did not.</b></p>
-<p align="center"><a href="../README.md">← Back to Tundra</a> · <a href="../downstream/docs/BENCHMARKS.md">Benchmarks</a> · <a href="MODELS.md">All Models</a></p>
+<p align="center"><a href="../README.md">← Back to Tundra</a> · <a href="../downstream/docs/BENCHMARKS.md">Benchmarks</a> · <a href="../README.md#models">All Models</a></p>
 
 Everything on this page is in the source tree. Each entry says what it gives you, how to turn it on, and how far the evidence goes. Numbers come from RTX 3090 cards on Linux with CUDA 12.8. Where a test used a memory limit on a 24 GB card and not a physical 12 GB card, we say so.
 
@@ -13,7 +13,7 @@ Everything on this page is in the source tree. Each entry says what it gives you
 | [Training-free tree speculation (PASTree-16)](#training-free-tree-speculation-pastree-16) | Muse-Glimmer 1.5 30B | RTX 3090, IQ3_XXS, +23.9% to +27.5% decode on code (T=0 and T=1.0) and chat (T=0), no extra weights | `--draft-tree pastree` by default on the SM86 runner | [Muse-Glimmer guide](models/muse-glimmer-1.5-30b.md#verified-performance) |
 | [Packed token embeddings](#packed-token-embeddings) | Muse-Glimmer 1.5 30B | 1.80 GiB less VRAM for the token table, speed within 0.3% | Automatic for a `Q4_K` table, `--ubatch N` | [Runner notes](../engine/src/glimmer/sm86/README.md) |
 | [Reasoning control vectors](#reasoning-control-vectors) | Muse-Glimmer, Qwen4, Flash-Next, Inkling 2 Mini, Mistral 5 Nano | 19.9% fewer thinking tokens on a test problem in Tundra | `--cvec FILE`, `--cvec-gate think` by default | [The Halt Vector](https://arxiv.org/abs/2608.28859v2) (related work) |
-| [Ampere kernel and quantization stack](#ampere-kernel-and-quantization-stack) | All seven families | 0 register spills across 353 profiled kernels | Built in | [How it works](HOW_IT_WORKS.md), [Quants](QUANTS.md) |
+| [Ampere kernel and quantization stack](#ampere-kernel-and-quantization-stack) | All seven families | 0 register spills across 353 profiled kernels | Built in | [Models and weight formats](../README.md#models) |
 
 ## Unsloth Dynamic v3.5 and DFlash-2
 
@@ -106,9 +106,9 @@ On Linux `sm_86`, we checked token agreement on one card (TP=1) and two cards (T
 **What you get.** Kernels written for the cards you own, not for the newest generation. That is where the headline speeds on the [benchmarks page](../downstream/docs/BENCHMARKS.md) come from.
 
 - **Compiled for `sm_86` and `sm_80`.** Every model family has CUDA 12.8 kernels built for RTX 30 cards and the A100. In a trace of 35,207 launches of 353 kernels on an RTX 3090, none spilled registers to memory. The trace did not cover Inkling. See [how we check it](../downstream/docs/BENCHMARKS.md#spillgate-and-cupti).
-- **Low-bit weights without unpacking.** The engine computes directly on packed weights, from 2-bit and 3-bit GSQ-RCO files to `Q4_K`, `Q8_0` and MXFP4. Formats and their kernels are listed in [Quants](QUANTS.md).
+- **Low-bit weights without unpacking.** The engine computes directly on packed weights, from 2-bit and 3-bit GSQ-RCO files to `Q4_K`, `Q8_0` and MXFP4.
 - **A selectable KV cache.** `--kv-type` stores the chat memory in `fp16`, `bf16`, `fp8`, `q8` or `q4`. Smaller formats are what make 256K windows fit.
-- **Guess, then check.** Draft models (DFlash-2, DFly2.1, DSpark, MTP) propose tokens that the big model verifies in one pass. [How it works](HOW_IT_WORKS.md) explains it in plain words.
+- **Guess, then check.** Draft models (DFlash-2, DFly2.1, DSpark, MTP) propose tokens that the big model verifies in one pass.
 - **Models larger than VRAM.** Hot experts stay on the GPU, the rest come from RAM or NVMe. See [Hardware and profiles](../downstream/docs/HARDWARE.md).
 - **Credits.** Where the Ampere code comes from is listed in [Ampere code origins](AMPERE_HARVEST_ATTRIBUTION.md).
 
