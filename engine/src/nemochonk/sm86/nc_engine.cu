@@ -1526,7 +1526,8 @@ struct NcEngine::Impl {
                 fn(p_q, c.k_cache, c.v_cache, sparse_ptr, cfg.dsa_topk, g.d_dsa_o, g.d_attn_split_o,
                    g.d_attn_split_ml, pos_start, T, cfg.n_heads, g.stream, live, rank >= 0 ? 32 : 8);
             };
-            if (c.type == NcKvType::FP8) attend(sm86::mqa::packed<NcKvType::FP8>);
+            if (c.type == NcKvType::FP16) attend(sm86::mqa::packed<NcKvType::FP16>);
+            else if (c.type == NcKvType::FP8) attend(sm86::mqa::packed<NcKvType::FP8>);
             else if (c.type == NcKvType::Q8_0) attend(sm86::mqa::packed<NcKvType::Q8_0>);
             else if (c.type == NcKvType::Q4_0) attend(sm86::mqa::packed<NcKvType::Q4_0>);
             else std::abort();

@@ -22,7 +22,11 @@ int main(int argc, char** argv) {
             check(9 * nc_dsa_bytes(262144, 256, 128, kv, F::BF16) == portable * mib);
         }
     };
-    group({"bf16", "f16", "fp16"}, F::BF16, 2880, 2880);
+    group({"bf16"}, F::BF16, 2880, 2880);
+    group({"f16", "fp16"}, F::FP16, 2880, 2880);
+    static_assert(F::FP16 != F::BF16 && nc_kv_row_bytes(256,F::FP16) == 512);
+    check(nc_sidecar_type(F::FP16) == F::BF16);
+    check(std::string_view(nc_kv_type_name(F::FP16)) == "fp16");
     group({"fp8", "fp8_e4m3", "E4M3"}, F::FP8, 1440, 1728);
     group({"i8", "q8_0", "Q8", "int8"}, F::Q8_0, 1530, 1800);
     group({"i4", "q4_0", "q4_1", "q4", "INT4"}, F::Q4_0, 810, 1224);
@@ -57,6 +61,7 @@ int main(int argc, char** argv) {
     check(ext.groups(255)==0 && ext.groups(256)==1 && ext.ring_rows(4096,512)==768);
     check(!ext.supports(kv,false) && !ext.supports(F::Q4_0));
     check(!nc_parse_kv_ext("kvarn9","0",kv,ext));
+    check(!nc_parse_kv_ext("fp16","1",kv,ext));
     check(!nc_parse_kv_ext("bf16","1",kv,ext));
     check(!nc_parse_kv_ext("k8v4","0",kv,ext));
     for (auto bad : {"-1","","1.5","2147483648"}) check(!nc_parse_kv_ext("q8",bad,kv,ext));

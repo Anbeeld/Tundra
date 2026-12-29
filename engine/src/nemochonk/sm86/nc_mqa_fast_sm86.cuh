@@ -24,7 +24,11 @@ template <class D> __device__ __forceinline__ void load8(const D *p, float (&a)[
 // use four aligned pairs, never an unaligned uint2 or a read past the row.
 template<NcKvType Format>
 __device__ __forceinline__ void load8(const void* cache, int row, int lane, float (&a)[8]) {
-    if constexpr (Format == NcKvType::FP8) {
+    if constexpr (Format == NcKvType::FP16) {
+#pragma unroll
+        for (int j = 0; j < 8; ++j)
+            a[j] = nc_kv::load<Format>(cache, size_t(row) * 256 + lane * 8 + j);
+    } else if constexpr (Format == NcKvType::FP8) {
         const uint2 bytes = static_cast<const uint2*>(cache)[size_t(row) * 32 + lane];
 #pragma unroll
         for (int j = 0; j < 8; ++j)

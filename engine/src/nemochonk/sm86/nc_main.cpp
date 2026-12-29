@@ -108,7 +108,7 @@ void print_usage() {
         "  --ctx N                Max KV context (default: 262144; 32768 for a tight single-GPU BF16 trunk)\n"
         "  --kv-tail N, --kv-pt N Exact recent rows for packed trunk KV (default 0)\n"
         "                         KVarN: kvarn2..8 or kvarn_k6v4 etc.; BF16 index and draft\n"
-        "  --kv-type F, --kv F    auto (bf16), bf16/fp16, fp8, q8/int8, q4/int4 for DSA and MTP; --kv-type=F also accepted\n"
+        "  --kv-type F, --kv F    auto (bf16), bf16, fp16/f16 (BF16 index and MTP), fp8, q8/int8, q4/int4; --kv-type=F also accepted\n"
         "  --chunk N              Prefill chunk size (default: 256)\n"
         "  --vram-experts-gb F    Cap VRAM expert cache per GPU in GiB (-1 = auto fill)\n"
 #ifdef _WIN32

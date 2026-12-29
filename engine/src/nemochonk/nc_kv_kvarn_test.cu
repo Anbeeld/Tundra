@@ -151,7 +151,35 @@ void run(int kb,int vb,int tail,F type=F::KVarN) {
                 nc_kv_type_name(type),kb,vb,tail);
 }
 
+void fp16_attention() {
+    Buffer<B> k(2*D), v(2*D), q(H*D), out(H*D);
+    Buffer<__half> kc(2*D), vc(2*D);
+    Buffer<float> partial(32*H*D), stats(32*H*2);
+    std::fill_n(q.p,H*D,B(.25f));
+    for (int i=0;i<2*D;++i) {
+        k.p[i]=B(i<D ? -.125f : .25f);
+        v.p[i]=B(i<D ? -1.f : 2.f);
+    }
+    k.p[0]=B(1.e-10f); // Rounds to zero in IEEE half, remains nonzero in BF16.
+    for (int t=0;t<2;++t)
+        nc_kv_cache_append(k.p+t*D,v.p+t*D,kc.p,vc.p,t,1,D,nullptr,F::FP16);
+    gpu(cudaDeviceSynchronize());
+    require(float(kc.p[0])==0 && float(k.p[0])!=0,"FP16 underflow");
+    for (int i=0;i<2*D;++i)
+        require(float(kc.p[i])==(i ? float(k.p[i]) : 0.f) && float(vc.p[i])==float(v.p[i]),"FP16 K/V");
+    const float ratio=std::exp((D*.25f+(D-1)*.125f)*.25f/16.f);
+    const float expected=(2.f*ratio-1.f)/(1.f+ratio);
+    for (int heads : {1,H}) {
+        nc_mqa_attention(q.p,kc.p,vc.p,nullptr,0,out.p,partial.p,stats.p,1,1,heads,D,nullptr,nullptr,F::FP16);
+        gpu(cudaDeviceSynchronize());
+        for (int i=0;i<heads*D;++i)
+            require(std::fabs(float(out.p[i])-expected)<.005f,"FP16 attention vs FP32");
+    }
+    std::puts("PASS IEEE FP16 append, split and MQA16 attention vs FP32");
+}
+
 int main() {
+    fp16_attention();
     gpu(nc_kv::init_encoder());
     for (int bits=2;bits<=8;++bits) run(bits,bits,0);
     run(6,4,0);

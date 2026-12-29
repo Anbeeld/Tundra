@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <ostream>
 #include <random>
 #include <string>
 #include <vector>
@@ -29,6 +30,7 @@ struct NcEngineOpts {
     int peer_direct_signal = -1;        // -1 = read STRATA_PEER_DIRECT_SIGNAL env (default 0), 0 = off, 1 = hardware mapped-flag handoff
     int split_block = -1;               // -1 = auto balanced split across gpu_ids
     int max_ctx = 262144;               // max KV context length
+    bool teacher_forcing = false;       // reserve batched output head scratch
     int max_chunk = 0;                  // max prefill chunk size (0 = auto: 256..4096 based on VRAM headroom)
     double vram_reserve_gib = 0.375;    // safety VRAM headroom per GPU (384 MiB)
     double vram_experts_cap_gib = -1.0; // <0 = use all remaining VRAM after dense+KV+scratch
@@ -301,6 +303,10 @@ public:
                         std::vector<float>* out_last_logits,
                         int* out_greedy_id,
                         std::string& err);
+
+    // Reuse the prompt logits as row zero and the host buffer for subsequent rows.
+    bool stream_teacher_logits(const std::vector<int>& follow, std::vector<float>& row,
+                               std::ostream& output, std::string& err);
 
     // GPU-side sampling path (eliminates 1 MiB/token D2H logits copy when temp > 0).
     bool forward_and_sample(const int* token_ids, int T,

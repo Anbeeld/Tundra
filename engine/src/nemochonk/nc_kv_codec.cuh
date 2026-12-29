@@ -48,7 +48,9 @@ __device__ __forceinline__ float decode_fp8(uint8_t b) {
 
 template<NcKvType F>
 __device__ __forceinline__ void pack(uint8_t* dst, size_t group, int lane, float x) {
-    if constexpr (F == NcKvType::FP8) {
+    if constexpr (F == NcKvType::FP16) {
+        reinterpret_cast<__half*>(dst)[32 * group + lane] = __float2half(x);
+    } else if constexpr (F == NcKvType::FP8) {
         dst[32 * group + lane] = encode_fp8(x);
     } else {
         constexpr bool q8 = F == NcKvType::Q8_0;
@@ -93,7 +95,9 @@ inline void append(NcKvType fmt, const B* k, const B* v, void* kc, void* vc, int
     const unsigned grid = unsigned((size_t(T) * dim + 255) / 256);
     auto* x = static_cast<uint8_t*>(kc);
     auto* y = static_cast<uint8_t*>(vc);
-    if (fmt == NcKvType::FP8)
+    if (fmt == NcKvType::FP16)
+        append_kernel<NcKvType::FP16><<<grid, 256, 0, stream>>>(k, v, x, y, pos, T, dim, live);
+    else if (fmt == NcKvType::FP8)
         append_kernel<NcKvType::FP8><<<grid, 256, 0, stream>>>(k, v, x, y, pos, T, dim, live);
     else if (fmt == NcKvType::Q8_0)
         append_kernel<NcKvType::Q8_0><<<grid, 256, 0, stream>>>(k, v, x, y, pos, T, dim, live);
@@ -105,6 +109,7 @@ inline void append(NcKvType fmt, const B* k, const B* v, void* kc, void* vc, int
 template<NcKvType F>
 __device__ __forceinline__ float load(const void* buf, size_t i) {
     const auto* bytes = static_cast<const uint8_t*>(buf);
+    if constexpr (F == NcKvType::FP16) return __half2float(static_cast<const __half*>(buf)[i]);
     if constexpr (F == NcKvType::FP8) return decode_fp8(bytes[i]);
     constexpr bool q8 = F == NcKvType::Q8_0;
     const auto* p = bytes + (i >> 5) * (q8 ? 34 : 18);

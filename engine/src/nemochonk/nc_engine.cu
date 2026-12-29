@@ -3701,15 +3701,16 @@ bool NcEngine::load(const NcEngineOpts& opts, std::string& err) {
         if (impl_->is_gguf) {
             if (!impl_->gguf_upload_f32(gl, "hc_head_read.weight", (size_t)R, gl.d_readout_logit, err)) return false;
             if (!impl_->gguf_upload_bf16(gl, "output_norm.weight", (size_t)H, gl.d_final_norm_w, err)) return false;
-            if (!impl_->gguf_upload_linear(gl, "output.weight", cfg_.vocab_size, H, gl.output_w, err, false)) return false;
+            if (!impl_->gguf_upload_linear(gl, "output.weight", cfg_.vocab_size, H, gl.output_w, err, opts.teacher_forcing)) return false;
         } else {
             if (!impl_->upload_f32(gl, "wide_residual_readout.read_logit", 3, gl.d_readout_logit, err)) return false;
             if (!impl_->upload_bf16(gl, "norm.weight", H, gl.d_final_norm_w, err)) return false;
-            if (!impl_->upload_linear(gl, "output.weight", cfg_.vocab_size, H, gl.output_w, err, false)) return false;
+            if (!impl_->upload_linear(gl, "output.weight", cfg_.vocab_size, H, gl.output_w, err, opts.teacher_forcing)) return false;
         }
         if (!(gl.d_final_h      = gl.dev_alloc<__nv_bfloat16>((size_t)Tmax * H, err))) return false;
         if (!(gl.d_saved_last_h = gl.dev_alloc<__nv_bfloat16>(H, err))) return false;
-        if (!(gl.d_logits       = gl.dev_alloc<float>((size_t)6 * cfg_.vocab_size, err))) return false;
+        const int logit_rows = opts.teacher_forcing ? std::max(6, std::min(Tmax, 512)) : 6;
+        if (!(gl.d_logits = gl.dev_alloc<float>((size_t)logit_rows * cfg_.vocab_size, err))) return false;
         if (!(gl.d_argmax_id    = gl.dev_alloc<int32_t>(64, err))) return false;
         if (!(gl.d_argmax_val   = gl.dev_alloc<float>(64, err))) return false;
         if (!(gl.d_cand_cnt     = gl.dev_alloc<int32_t>(1, err))) return false;
@@ -4414,6 +4415,46 @@ int NcEngine::reuse_prefix(const int* token_ids, int prompt_len, std::string& er
     impl_->mtp_eff_depth = opts_.mtp_depth;
     impl_->mtp_cooldown = 0;
     return best->pos;
+}
+
+bool NcEngine::stream_teacher_logits(const std::vector<int>& follow, std::vector<float>& row,
+                                     std::ostream& output, std::string& err) {
+    if (!opts_.teacher_forcing || follow.empty() || row.size() != size_t(cfg_.vocab_size)) {
+        err = "teacher forcing requires prompt logits and continuation IDs";
+        return false;
+    }
+    const size_t bytes = row.size() * sizeof(float);
+    auto write_row = [&](size_t pos) {
+        for (float value : row) {
+            if (!std::isfinite(value)) {
+                err = "non-finite logit at row " + std::to_string(pos);
+                return false;
+            }
+        }
+        if (!output.write(reinterpret_cast<const char*>(row.data()), bytes)) {
+            err = "logit write failed at row " + std::to_string(pos);
+            return false;
+        }
+        return true;
+    };
+    if (!write_row(0)) return false;
+    auto& gl = impl_->gpus.back();
+    // The last target needs a prediction only. Each forward leaves one chunk
+    // of normalized hidden states on the final GPU, in token order.
+    for (size_t i = 0; i < follow.size() - 1;) {
+        const int count = int(std::min<size_t>(std::min(opts_.max_chunk, 512), follow.size() - 1 - i));
+        if (!forward_tokens(follow.data() + i, count, false, nullptr, nullptr, err)) return false;
+        NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
+        nc_linear_f32(gl.cublas, gl.d_final_h, gl.output_w, gl.d_logits, count,
+                      gl.d_fp8_deq, gl.stream, nullptr, gl.d_act_q8, gl.fp8_deq_elems);
+        for (int j = 0; j < count; ++j) {
+            NC_CUDA_CHECK(cudaMemcpyAsync(row.data(), gl.d_logits + size_t(j) * row.size(),
+                                          bytes, cudaMemcpyDeviceToHost, gl.stream));
+            NC_CUDA_CHECK(cudaStreamSynchronize(gl.stream));
+            if (!write_row(++i)) return false;
+        }
+    }
+    return true;
 }
 
 bool NcEngine::forward_tokens(const int* token_ids, int T,

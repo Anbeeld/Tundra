@@ -45,6 +45,21 @@ bool parse_i32_safe(const std::string& s, int& out) {
     return true;
 }
 
+bool read_tf_ids(std::istream& input, std::vector<int>& ids) {
+    std::string line;
+    while (std::getline(input, line)) {
+        std::replace(line.begin(), line.end(), ',', ' ');
+        std::istringstream fields(line);
+        std::string field;
+        while (fields >> field) {
+            int id;
+            if (field.find('\0') != std::string::npos || !parse_i32_safe(field, id) || id < 0) return false;
+            ids.push_back(id);
+        }
+    }
+    return input.eof() && !input.bad() && !ids.empty();
+}
+
 bool parse_u64_safe(const std::string& s, uint64_t& out) {
     if (s.empty() || s[0] == '-') return false;
     errno = 0;
@@ -111,6 +126,8 @@ void print_usage() {
         "  --reasoning EFFORT     low | high | max | none (default: low)\n"
         "  --prompt TEXT          Raw text prompt (BOS + BPE, no chat tags)\n"
         "  --ids CSV              Comma-separated token IDs\n"
+        "  --tf-follow FILE|CSV   Score continuation IDs after --ids (comma or whitespace separated)\n"
+        "  --tf-logits-out PATH   Write one raw FP32 vocabulary row per target, starting at prompt end\n"
         "  --gen N                Max tokens to generate (default: 128)\n"
         "  --gpus N               Number of GPUs (1 or 2, default: 1)\n"
         "  --gpu-ids CSV          Explicit CUDA device IDs (e.g. 0 or 0,1)\n"
@@ -127,7 +144,7 @@ void print_usage() {
         "  --kv-init N            Initial mapped KV tokens when --elastic 1 (default: 4096)\n"
         "  --kv-tail N, --kv-pt N Exact recent rows for packed trunk KV (default 0)\n"
         "                         KVarN: kvarn2..8 or kvarn_k6v4 etc.; BF16 index and draft\n"
-        "  --kv-type F, --kv F    K/V: auto (q8_0 above 32768, else bf16), bf16/fp16, fp8, q8/int8, q4/int4\n"
+        "  --kv-type F, --kv F    K/V: auto (q8_0 above 32768, else bf16), bf16, fp16/f16, fp8, q8/int8, q4/int4\n"
         "                         Index stays BF16 for every format; --kv-type=F also accepted\n"
         "  --promote N            Dynamic LRU expert promotion threshold in decode (default: 3, 0 = off)\n"
         "  --expert-profile P     Hot-expert preload: auto (writable cache) | off | PATH (read-only)\n"
@@ -763,6 +780,8 @@ int main(int argc, char** argv) {
     std::string chat_msg, system_msg, prompt_txt, ids_csv, image_path;
     std::string reasoning_effort = "low";
     std::string pp_csv = "512,2048";
+    std::optional<std::string> tf_follow, tf_output;
+    std::vector<int> tf_prompt, follow;
     int gen_n = 128;
     int bench_tg = 128;
     int bench_repeats = 1;
@@ -801,6 +820,8 @@ int main(int argc, char** argv) {
         else if (a == "--reasoning") reasoning_effort = nx();
         else if (a == "--prompt") prompt_txt = nx();
         else if (a == "--ids") ids_csv = nx();
+        else if (a == "--tf-follow") tf_follow = nx();
+        else if (a == "--tf-logits-out") tf_output = nx();
         else if (a == "--gen") gen_n = std::atoi(nx().c_str());
         else if (a == "--gpus") num_gpus_flag = std::atoi(nx().c_str());
         else if (a == "--gpu-ids") { opts.gpu_ids = parse_csv_ints(nx()); explicit_gpu_ids = true; }
@@ -846,6 +867,24 @@ int main(int argc, char** argv) {
         else if (a == "--tg") bench_tg = std::atoi(nx().c_str());
         else if (a == "--repeats") bench_repeats = std::atoi(nx().c_str());
         else { std::fprintf(stderr, "Unknown argument: %s\n", a.c_str()); print_usage(); return 2; }
+    }
+
+    if (tf_follow || tf_output) {
+        if (!tf_follow || tf_follow->empty() || !tf_output || tf_output->empty() ||
+            ids_csv.empty() || do_info || do_bench || do_serve || http_port > 0 ||
+            !chat_msg.empty() || !prompt_txt.empty() || !image_path.empty()) {
+            std::fprintf(stderr, "ERROR: teacher forcing requires --ids, --tf-follow and --tf-logits-out alone in generation mode\n");
+            return 2;
+        }
+        std::ifstream file(*tf_follow);
+        std::istringstream csv(*tf_follow), prompt(ids_csv);
+        std::istream& input = file.is_open() ? static_cast<std::istream&>(file) : csv;
+        if (!read_tf_ids(prompt, tf_prompt) || !read_tf_ids(input, follow)) {
+            std::fprintf(stderr, "ERROR: invalid prompt or continuation IDs, or unreadable continuation file\n");
+            return 2;
+        }
+        opts.teacher_forcing = true;
+        gen_n = 0;
     }
 
     if (!strata::nemochonk::nc_parse_kv_ext(strata::nemochonk::nc_kv_env(kv, do_info),
@@ -1057,7 +1096,22 @@ int main(int argc, char** argv) {
 
     // Build prompt token IDs
     std::vector<int> prompt_ids;
-    if (!ids_csv.empty()) {
+    std::ofstream tf_stream;
+    if (opts.teacher_forcing) {
+        prompt_ids = std::move(tf_prompt);
+        const auto invalid = [&](int id) { return id >= eng.config().vocab_size; };
+        if (std::any_of(prompt_ids.begin(), prompt_ids.end(), invalid) ||
+            std::any_of(follow.begin(), follow.end(), invalid) ||
+            prompt_ids.size() + follow.size() - 1 > size_t(eng.max_ctx())) {
+            std::fprintf(stderr, "ERROR: teacher forcing exceeds vocabulary or context\n");
+            return 2;
+        }
+        tf_stream.open(*tf_output, std::ios::binary);
+        if (!tf_stream) {
+            std::fprintf(stderr, "ERROR: cannot open --tf-logits-out\n");
+            return 1;
+        }
+    } else if (!ids_csv.empty()) {
         prompt_ids = parse_csv_ints(ids_csv);
     } else if (!chat_msg.empty()) {
         prompt_ids = tok.encode_chat_v15(chat_msg, system_msg, reasoning_effort);
@@ -1078,7 +1132,7 @@ int main(int argc, char** argv) {
     std::mt19937_64 rng(seed);
     std::vector<float> logits;
     int next_id = 0;
-    bool need_logits = (temp > 0.0f) || !opts.dump_taps_dir.empty();
+    bool need_logits = opts.teacher_forcing || (temp > 0.0f) || !opts.dump_taps_dir.empty();
 
     auto t_pp0 = std::chrono::steady_clock::now();
     if (!image_path.empty()) {
@@ -1139,6 +1193,19 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[nc] Dumped parity taps + top-32 logits to %s\n", opts.dump_taps_dir.c_str());
     }
 
+    if (opts.teacher_forcing) {
+        if (!eng.stream_teacher_logits(follow, logits, tf_stream, err)) {
+            std::fprintf(stderr, "ERROR in teacher forcing: %s\n", err.c_str());
+            return 1;
+        }
+        tf_stream.close();
+        if (!tf_stream) {
+            std::fprintf(stderr, "ERROR closing --tf-logits-out\n");
+            return 1;
+        }
+        std::fprintf(stderr, "[nc] Wrote %zu x %zu FP32 logits\n", follow.size(), logits.size());
+        return 0;
+    }
     if (temp > 0.0f) next_id = sample_logits(logits, temp, top_p, min_p, top_k, rng);
 
     eng.reset_stats();
