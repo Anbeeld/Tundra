@@ -2,7 +2,10 @@
 // Default keeps the existing dispatch. WindowInvariant preserves that dispatch's single-token arithmetic
 // while retaining shared weight decoding where the grouped kernel gives the same result.
 #include "strata/kernels/cpu/native_expert.hpp"
+#include "strata/kernels/cpu/native_asym.hpp"
 #include "strata/core/rdna23_opt.hpp"
+#include "strata/quant/dequant.hpp"
+#include "strata/quant/fp16.hpp"
 #include "strata/quant/dot_x4_policy.hpp"
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/cpu/iq_avx512.hpp"
@@ -473,6 +476,42 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     return true;
 }
 
+bool native_fmt_asym(int gate_type, int up_type, int d_type, int64_t n_embd, int64_t n_ff,
+                     NativeFmt& out_fmt, NativeAsymFmt& out_asym, std::string& err) {
+    if (gate_type == up_type) {
+        if (!native_fmt(gate_type, d_type, n_embd, n_ff, out_fmt, err)) return false;
+        out_asym.up_type = out_fmt.gu_type;
+        out_asym.up_act = out_fmt.gu_act;
+        out_asym.up_row = out_fmt.gu_row;
+        out_asym.asym = false;
+        return true;
+    }
+#if defined(STRATA_HAVE_Q4S)
+    if (gate_type == strata::core::kNativeTypeQ4s || up_type == strata::core::kNativeTypeQ4s ||
+        d_type == strata::core::kNativeTypeQ4s) {
+        err = "native experts: asymmetric gate/up cannot mix Q4S with other formats";
+        return false;
+    }
+#endif
+    NativeFmt fg, fu;
+    if (!native_fmt(gate_type, d_type, n_embd, n_ff, fg, err)) return false;
+    if (!native_fmt(up_type, d_type, n_embd, n_ff, fu, err)) return false;
+    out_fmt = fg;
+    out_fmt.up_off = fg.gu_row * (size_t) n_ff;
+    out_fmt.down_off = out_fmt.up_off + fu.gu_row * (size_t) n_ff;
+    out_fmt.bytes = out_fmt.down_off + fg.d_row * (size_t) n_embd;
+    out_fmt.tail_off = 0;
+    if (gate_type == kNvfp4Type || up_type == kNvfp4Type || d_type == kNvfp4Type) {
+        out_fmt.tail_off = out_fmt.bytes;
+        out_fmt.bytes += kNvfp4Tail;
+    }
+    out_asym.up_type = up_type;
+    out_asym.up_act = fu.gu_act;
+    out_asym.up_row = fu.gu_row;
+    out_asym.asym = true;
+    return true;
+}
+
 namespace {
 // Q8_K (the activations of every i-quant row): ggml-cpu's x86 quantizer is the scalar reference, ~3 us per token
 // and layer on the host before the pool can start; q8k_quant_avx2 writes the same bytes.  cpu_avx2_ok() too:
@@ -643,6 +682,211 @@ void native_quant_h(const NativeFmt& f, const float* h, void* dst) {
     traits(f.d_act).from_float(h, dst, f.n_ff);
 }
 
+bool native_quant_act_type(int act_type, const float* x, int n, void* dst) noexcept {
+    if (x == nullptr || dst == nullptr || n <= 0) return false;
+#if defined(STRATA_OWN_CPU_QUANT)
+    if (act_type == (int) kTQ8_K && strata::core::rdna23_cpu_active()) {
+        if (const auto* k = q8k_avx512_kernel()) { k->fn(x, dst, n); return true; }
+    }
+#endif
+    if (q8k_avx2(act_type)) { q8k_quant_avx2(x, dst, n); return true; }
+    if (q8k_avx1(act_type)) { q8k_quant_avx1(x, dst, n); return true; }
+    const Tr tr = traits(act_type);
+    if (!tr.has_from_float()) return false;
+    tr.from_float(x, dst, n);
+    return true;
+}
+
+size_t native_act_bytes_for(int act_type, int n) noexcept {
+    if (n <= 0) return 0;
+    return row_size_of(act_type, n);
+}
+
+namespace {
+bool dequant_act_row(int act_type, const void* src, float* dst, int n) {
+    if (act_type == 0) {
+        std::memcpy(dst, src, (size_t) n * sizeof(float));
+        return true;
+    }
+    if (act_type == (int) kTQ8_K) {
+        const uint8_t* p = static_cast<const uint8_t*>(src);
+        const int nb = n / 256;
+        for (int b = 0; b < nb; ++b) {
+            float d = 0.f;
+            std::memcpy(&d, p, sizeof(float));
+            const int8_t* qs = reinterpret_cast<const int8_t*>(p + 4);
+            for (int i = 0; i < 256; ++i) dst[b * 256 + i] = d * (float) qs[i];
+            p += 292;
+        }
+        return true;
+    }
+    if (act_type == (int) kTQ8_0) {
+        return strata::quant::dequant_row(strata::quant::Type::Q8_0, src, dst, n);
+    }
+    if (act_type == 9) {   // Q8_1: fp16 d, fp16 s, int8 qs[32]
+        const uint8_t* p = static_cast<const uint8_t*>(src);
+        const int nb = n / 32;
+        for (int b = 0; b < nb; ++b) {
+            uint16_t dh = 0;
+            std::memcpy(&dh, p, sizeof(uint16_t));
+            const float d = strata::quant::fp16_to_fp32(dh);
+            const int8_t* qs = reinterpret_cast<const int8_t*>(p + 4);
+            for (int i = 0; i < 32; ++i) dst[b * 32 + i] = d * (float) qs[i];
+            p += 36;
+        }
+        return true;
+    }
+    return false;
+}
+}  // namespace
+
+void native_gu_rows_asym(const NativeFmt& f, const NativeAsymFmt& af, const uint8_t* blob,
+                         const void* const* gate_act, const void* const* up_act, int nt,
+                         float* const* ff, int r0, int r1, bool invariant) {
+    if (nt <= 0 || r0 >= r1) return;
+    if (!af.asym) {
+        if (invariant) native_gu_rows_invariant(f, blob, gate_act, nt, ff, r0, r1);
+        else native_gu_rows(f, blob, gate_act, nt, ff, r0, r1);
+        return;
+    }
+    const int n = (int) f.n_embd;
+    thread_local std::vector<float> tmp_f;
+    thread_local std::vector<uint8_t> tmp_up_buf;
+    thread_local std::vector<const void*> tmp_up_ptrs;
+    const void* const* uact = up_act;
+    if (uact == nullptr) {
+        if (af.up_act == f.gu_act) {
+            uact = gate_act;
+        } else {
+            const size_t ubytes = native_act_bytes_for(af.up_act, n);
+            tmp_f.resize((size_t) n);
+            tmp_up_buf.resize((size_t) nt * ubytes);
+            tmp_up_ptrs.resize((size_t) nt);
+            for (int t = 0; t < nt; ++t) {
+                if (!dequant_act_row(f.gu_act, gate_act[t], tmp_f.data(), n) ||
+                    !native_quant_act_type(af.up_act, tmp_f.data(), n, tmp_up_buf.data() + (size_t) t * ubytes)) {
+                    std::fprintf(stderr, "strata: native_gu_rows_asym: cannot convert activation type %d -> %d\n",
+                                 f.gu_act, af.up_act);
+                    std::abort();
+                }
+                tmp_up_ptrs[(size_t) t] = tmp_up_buf.data() + (size_t) t * ubytes;
+            }
+            uact = tmp_up_ptrs.data();
+        }
+    }
+    float sg = 1.f, su = 1.f;
+    if (f.tail_off) {
+        float tail[4];
+        std::memcpy(tail, blob + f.tail_off, sizeof tail);
+        sg = tail[0];
+        su = tail[1];
+    }
+    const Tr dot_g = traits(f.gu_type);
+    const Tr dot_u = traits(af.up_type);
+    const bool tq_g = tq_rows_own(f.gu_type);
+    const bool tq_u = tq_rows_own(af.up_type);
+    if (tq_g || tq_u) {
+        const int nr = r1 - r0;
+        thread_local std::vector<float> gbuf, ubuf;
+        thread_local std::vector<float*> gp, up;
+        gbuf.resize((size_t) nt * (size_t) nr);
+        ubuf.resize((size_t) nt * (size_t) nr);
+        gp.resize((size_t) nt);
+        up.resize((size_t) nt);
+        for (int t = 0; t < nt; ++t) {
+            gp[(size_t) t] = gbuf.data() + (size_t) t * (size_t) nr;
+            up[(size_t) t] = ubuf.data() + (size_t) t * (size_t) nr;
+        }
+        if (tq_g) {
+            tq_rows(tq_isa(), f.gu_type, blob + (size_t) r0 * f.gu_row, f.gu_row, n, gate_act, nt, gp.data(), 0, nr);
+        } else {
+            for (int ri = 0; ri < nr; ++ri) {
+                const uint8_t* gr = blob + (size_t) (r0 + ri) * f.gu_row;
+                for (int t = 0; t < nt; ++t) dot_g.dot(n, &gp[(size_t) t][ri], gr, gate_act[t]);
+            }
+        }
+        if (tq_u) {
+            tq_rows(tq_isa(), af.up_type, blob + f.up_off + (size_t) r0 * af.up_row, af.up_row, n, uact, nt, up.data(), 0, nr);
+        } else {
+            for (int ri = 0; ri < nr; ++ri) {
+                const uint8_t* ur = blob + f.up_off + (size_t) (r0 + ri) * af.up_row;
+                for (int t = 0; t < nt; ++t) dot_u.dot(n, &up[(size_t) t][ri], ur, uact[t]);
+            }
+        }
+        for (int ri = 0; ri < nr; ++ri) {
+            for (int t = 0; t < nt; ++t) {
+                const float gs = gp[(size_t) t][ri] * sg;
+                const float us = up[(size_t) t][ri] * su;
+                ff[t][r0 + ri] = (gs / (1.f + std::exp(-gs))) * us;
+            }
+        }
+        return;
+    }
+#if defined(STRATA_OWN_CPU_QUANT)
+    static const int x4_mode = strata::quant::dot_x4_mode(std::getenv("STRATA_DOT_X4"), std::getenv("STRATA_NO_DOT_X4"));
+    const bool allow_x4 = strata::quant::dot_x4_enabled(x4_mode, nt) && (!invariant || flavour_avx2());
+    const strata::quant::DotX4Kernel* x4_g = allow_x4
+        ? strata::quant::dot_x4_kernel((strata::quant::Type) f.gu_type, strata::quant::Arith::Avx2) : nullptr;
+    const strata::quant::DotX4Kernel* x4_u = allow_x4
+        ? strata::quant::dot_x4_kernel((strata::quant::Type) af.up_type, strata::quant::Arith::Avx2) : nullptr;
+#endif
+    const size_t max_row = (std::max)(f.gu_row, af.up_row);
+    const int pf_rows = row_pf_bytes() > 0 && max_row > 0
+        ? (int) ((size_t) (row_pf_bytes() + (int) max_row - 1) / max_row) : 0;
+    const int pf_hint = row_pf_hint();
+    if (pf_rows > 0 && row_pf_prologue() != 0) {
+        for (int k = 0; k < pf_rows && r0 + k < r1; ++k) {
+            row_prefetch_range(blob + (size_t) (r0 + k) * f.gu_row, f.gu_row, pf_hint);
+            row_prefetch_range(blob + f.up_off + (size_t) (r0 + k) * af.up_row, af.up_row, pf_hint);
+        }
+    }
+    int r = r0;
+#if defined(STRATA_OWN_CPU_QUANT)
+    if (x4_g != nullptr && x4_u != nullptr) {
+        for (; r + 4 <= r1; r += 4) {
+            const uint8_t* gr = blob + (size_t) r * f.gu_row;
+            const uint8_t* ur = blob + f.up_off + (size_t) r * af.up_row;
+            if (pf_rows > 0 && r + pf_rows < r1) {
+                const int pf_n = (std::min)(4, r1 - (r + pf_rows));
+                row_prefetch_range(gr + (size_t) pf_rows * f.gu_row, (size_t) pf_n * f.gu_row, pf_hint);
+                row_prefetch_range(ur + (size_t) pf_rows * af.up_row, (size_t) pf_n * af.up_row, pf_hint);
+            }
+            for (int t = 0; t < nt; ++t) {
+                float g4[4], u4[4];
+                x4_g->fn(n, g4, gr, f.gu_row, gate_act[t]);
+                x4_u->fn(n, u4, ur, af.up_row, uact[t]);
+                for (int k = 0; k < 4; ++k) {
+                    const float gs = g4[k] * sg;
+                    const float us = u4[k] * su;
+                    ff[t][r + k] = (gs / (1.f + std::exp(-gs))) * us;
+                }
+            }
+        }
+    }
+#endif
+    for (; r < r1; ++r) {
+        const uint8_t* gr = blob + (size_t) r * f.gu_row;
+        const uint8_t* ur = blob + f.up_off + (size_t) r * af.up_row;
+        if (pf_rows > 0 && r + pf_rows < r1) {
+            row_prefetch_range(gr + (size_t) pf_rows * f.gu_row, f.gu_row, pf_hint);
+            row_prefetch_range(ur + (size_t) pf_rows * af.up_row, af.up_row, pf_hint);
+        }
+        for (int t = 0; t < nt; ++t) {
+            float g = 0.f, u = 0.f;
+            dot_g.dot(n, &g, gr, gate_act[t]);
+            dot_u.dot(n, &u, ur, uact[t]);
+#if defined(__aarch64__) || defined(_M_ARM64)
+            const float gs = *static_cast<volatile const float*>(&g) * sg;
+            const float us = *static_cast<volatile const float*>(&u) * su;
+#else
+            const float gs = g * sg;
+            const float us = u * su;
+#endif
+            ff[t][r] = (gs / (1.f + std::exp(-gs))) * us;
+        }
+    }
+}
+
 int native_gu_mt_min(int gu_type) {
     // #152: from how many tokens the multi-token kernels run (ggml's vec_dot below that).  The default 2 is the
     // measured-fastest rule, but a token's expert rows then round differently alone than in a group, so greedy output
@@ -673,6 +917,13 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
         return;
     }
 #endif
+    if (expert_layout_has_asym()) {
+        if (const NativeAsymFmt* af = expert_layer_asym(f.layer); af != nullptr && af->asym) {
+            native_gu_rows_asym(f, *af, blob, act, nullptr, nt, ff, r0, r1,
+                                Arithmetic == NativeArithmetic::WindowInvariant);
+            return;
+        }
+    }
     // the multi-token kernels decode the weights once for all tokens: 2.0-2.4x ggml-cpu at three tokens, no faster
     // at one (all are bound by the codebook lookups, ~5 GB/s per core), measured by native_expert_parity.  AVX-512
     // first, then the AVX-2 one (Zen 2/3, Intel 12th-14th gen).  STRATA_NO_IQ512 drops an AVX-512 CPU to the

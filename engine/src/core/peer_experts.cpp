@@ -4,8 +4,10 @@
 #include "strata/core/device.hpp"   // primary_device() (STRATA_PRIMARY_DEVICE)
 #include "strata/core/p2p_safe.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
+#include "strata/kernels/cpu/native_asym.hpp"
 #include "strata/kernels/cpu/hadamard.hpp"
 #include "strata/kernels/elementwise.hpp"
+#include "strata/kernels/iq_asym_kernels.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/quantize_act.hpp"
 #include "strata/kernels/s2_expert_grouped.hpp"
@@ -443,12 +445,22 @@ bool PeerExperts::launch_window(int par, int64_t lb, int64_t le, int T, int k, u
             strata::kernels::quantize_q8_1_rows(cur_x, n, H, d_q8_, s);
         }
 
-        auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
-        if (f.had_d) { L.had_block = f.had_block; L.d_signs = d_sh_; }
-        strata::kernels::native_expert_grouped(
-            L, pl->ptr, pl->start, pl->count, pl->dst, pl->tok,
-            CAP, CAP, d_q8_, d_scratch_, d_out_, s
-        );
+        if (strata::kernels::cpu::expert_layout_has_asym() && strata::kernels::cpu::expert_layer_is_asym(l)) {
+            const int ut = strata::kernels::cpu::native_up_type(f);
+            auto AL = strata::kernels::native_expert_asym_layout(f.gu_type, ut, f.d_type, f.n_embd, f.n_ff);
+            if (f.had_d) { AL.had_block = f.had_block; AL.d_signs = d_sh_; }
+            strata::kernels::native_expert_grouped_asym(
+                AL, pl->ptr, pl->start, pl->count, pl->dst, pl->tok,
+                CAP, CAP, d_q8_, d_scratch_, d_out_, s
+            );
+        } else {
+            auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
+            if (f.had_d) { L.had_block = f.had_block; L.d_signs = d_sh_; }
+            strata::kernels::native_expert_grouped(
+                L, pl->ptr, pl->start, pl->count, pl->dst, pl->tok,
+                CAP, CAP, d_q8_, d_scratch_, d_out_, s
+            );
+        }
 
         strata::kernels::scatter_rows_and_signal_fixed_f32(
             d_out_, d_ymiss_m + (size_t) tb * k * H, pl->out_row, pl->count + 1, (int) n_entries, H,
@@ -542,10 +554,18 @@ bool PeerExperts::launch(int64_t layer, const float* x, const int32_t* ids, int6
         // APR: Hadamard-folded gate/up take H (s * x); d_x_ is this device's private copy, rotated in place
         if (f.had_gu) strata::kernels::hadamard_rows(d_x_, d_x_, n_x, H, f.had_block, d_sx_, s);
         strata::kernels::quantize_q8_1_rows(d_x_, n_x, H, d_q8_, s);
-        auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
-        if (f.had_d) { L.had_block = f.had_block; L.d_signs = d_sh_; }
-        strata::kernels::native_expert_grouped(L, dm->ptr, dm->start, dm->count, dm->dst, dm->tok, groups, rows, d_q8_,
-                                               d_scratch_, d_out_, s);
+        if (strata::kernels::cpu::expert_layout_has_asym() && strata::kernels::cpu::expert_layer_is_asym((int) layer)) {
+            const int ut = strata::kernels::cpu::native_up_type(f);
+            auto AL = strata::kernels::native_expert_asym_layout(f.gu_type, ut, f.d_type, f.n_embd, f.n_ff);
+            if (f.had_d) { AL.had_block = f.had_block; AL.d_signs = d_sh_; }
+            strata::kernels::native_expert_grouped_asym(AL, dm->ptr, dm->start, dm->count, dm->dst, dm->tok, groups, rows, d_q8_,
+                                                        d_scratch_, d_out_, s);
+        } else {
+            auto L = strata::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
+            if (f.had_d) { L.had_block = f.had_block; L.d_signs = d_sh_; }
+            strata::kernels::native_expert_grouped(L, dm->ptr, dm->start, dm->count, dm->dst, dm->tok, groups, rows, d_q8_,
+                                                   d_scratch_, d_out_, s);
+        }
     } else {
         err = "peer experts: only native packs are supported";
         return false;

@@ -3,6 +3,7 @@
 #include "strata/core/progress.hpp"
 #include "strata/platform/aux_cpus.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
+#include "strata/kernels/cpu/native_asym.hpp"
 #include "strata/kernels/cpu/numa_pool.hpp"
 #include "strata/kernels/cpu/cgroup_cpu.hpp"
 #include "strata/kernels/cpu/kq_avx2.hpp"
@@ -2070,11 +2071,12 @@ void ExpertPool::prefetch_task(int j) {
         }
         return true;
     };
+    const size_t up_row = native_up_row(f);
     for (int p = 0; p < np; ++p) {
         const uint8_t* b = q.blob(picks[p]);
         if (b == nullptr) continue;
         if (!touch(b + (size_t) g0 * f.gu_row, (size_t) (g1 - g0) * f.gu_row)) break;
-        if (!touch(b + f.up_off + (size_t) g0 * f.gu_row, (size_t) (g1 - g0) * f.gu_row)) break;
+        if (!touch(b + f.up_off + (size_t) g0 * up_row, (size_t) (g1 - g0) * up_row)) break;
         if (!touch(b + f.down_off + (size_t) d0 * f.d_row, (size_t) (d1 - d0) * f.d_row)) break;
     }
     pf_sink_.fetch_add(acc & 1, std::memory_order_relaxed);

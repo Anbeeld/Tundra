@@ -3,7 +3,9 @@
 #include "strata/core/remote_expert_opt.hpp"
 
 #include "strata/kernels/cpu/expert_layout.hpp"
+#include "strata/kernels/cpu/native_asym.hpp"
 #include "strata/kernels/cpu/hadamard.hpp"
+#include "strata/kernels/iq_asym_kernels.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/quantize_act.hpp"
 #include "strata/kernels/s2_expert_grouped.hpp"
@@ -353,10 +355,19 @@ bool RemoteExperts::begin(int64_t layer, const float* x, const int32_t* ids, int
             xe = d_xr_;
         }
         strata::kernels::quantize_q8_1_rows(xe, n_tok, H, d_q8_, s);
-        auto L = strata::kernels::native_expert_layout(fmt.gu_type, fmt.d_type, fmt.n_embd, fmt.n_ff);
-        if (fmt.had_d) { L.had_block = fmt.had_block; L.d_signs = d_sh_; }
-        strata::kernels::native_expert_grouped(L, d_ptr_, d_start_, d_count_, d_dst_, d_tok_,
-                                               groups_, (int64_t) dst_.size(), d_q8_, d_scratch_, zero_copy_ && !reduce ? z_out_ : d_out_, s);
+        if (strata::kernels::cpu::expert_layout_has_asym() && strata::kernels::cpu::expert_layer_is_asym((int) layer)) {
+            const int ut = strata::kernels::cpu::native_up_type(fmt);
+            auto AL = strata::kernels::native_expert_asym_layout(fmt.gu_type, ut, fmt.d_type, fmt.n_embd, fmt.n_ff);
+            if (fmt.had_d) { AL.had_block = fmt.had_block; AL.d_signs = d_sh_; }
+            strata::kernels::native_expert_grouped_asym(AL, d_ptr_, d_start_, d_count_, d_dst_, d_tok_,
+                                                        groups_, (int64_t) dst_.size(), d_q8_, d_scratch_,
+                                                        zero_copy_ && !reduce ? z_out_ : d_out_, s);
+        } else {
+            auto L = strata::kernels::native_expert_layout(fmt.gu_type, fmt.d_type, fmt.n_embd, fmt.n_ff);
+            if (fmt.had_d) { L.had_block = fmt.had_block; L.d_signs = d_sh_; }
+            strata::kernels::native_expert_grouped(L, d_ptr_, d_start_, d_count_, d_dst_, d_tok_,
+                                                   groups_, (int64_t) dst_.size(), d_q8_, d_scratch_, zero_copy_ && !reduce ? z_out_ : d_out_, s);
+        }
     } else {
         strata::kernels::quantize_q8_0_scaled(zero_copy_ ? z_x_ : d_x_, d_q8_, d_scales_, n_tok * H, s);
         strata::kernels::moe_grouped_s2_window(d_ptr_, d_start_, d_count_, d_dst_, d_tok_,

@@ -117,8 +117,10 @@
 #include "strata/platform/home_cpus.hpp"
 #include "strata/platform/aux_cpus.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
+#include "strata/kernels/cpu/native_asym.hpp"
 #include "strata/kernels/cpu/hadamard.hpp"
 #include "strata/kernels/ngram.hpp"
+#include "strata/kernels/iq_asym_kernels.hpp"
 #include "strata/kernels/iq_kernels.hpp"
 #include "strata/kernels/s2_expert_grouped.hpp"
 #include "strata/kernels/sampler.hpp"
@@ -6593,7 +6595,16 @@ int main(int argc, char** argv) {
         const auto& lay = strata::kernels::cpu::expert_layout();
         for (int64_t l = 0; lay.native && l < (int64_t) lay.fmt.size(); ++l) {
             const auto& f = lay.fmt[(size_t) l];
-            if (!strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) {
+            if (strata::kernels::cpu::expert_layer_is_asym((int) l)) {
+                const int ut = strata::kernels::cpu::native_up_type(f);
+                if (!strata::kernels::native_expert_asym_supported(f.gu_type, ut, f.d_type, f.n_embd, f.n_ff)) {
+                    std::fprintf(stderr, "strata generate: layer %lld's experts are %s+%s/%s (ggml types %d+%d/%d), "
+                                         "which this engine has no asymmetric GPU kernels for\n", (long long) l,
+                                 strata::gguf_type_name((uint32_t) f.gu_type), strata::gguf_type_name((uint32_t) ut),
+                                 strata::gguf_type_name((uint32_t) f.d_type), f.gu_type, ut, f.d_type);
+                    return 1;
+                }
+            } else if (!strata::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff)) {
                 std::fprintf(stderr, "strata generate: layer %lld's experts are %s/%s (ggml types %d/%d), which this "
                                      "engine has no GPU kernels for\n", (long long) l,
                              strata::gguf_type_name((uint32_t) f.gu_type), strata::gguf_type_name((uint32_t) f.d_type),
@@ -6765,6 +6776,8 @@ int main(int argc, char** argv) {
     const int64_t nib_chunk_asked = o.prefill_chunk;   // an explicit --prefill N must stay N (the chunking is in the bits)
     if (nib_asked) {
         std::string why = nibble_refusal(o);
+        if (why.empty() && strata::kernels::cpu::expert_layout_has_asym())
+            why = "asymmetric gate/up expert layers";
         if (why.empty()) {
             nib::set_layers(nib::plan_layers(strata::kernels::cpu::expert_layout(), why));
             if (why.empty() && !nib::any_on())
@@ -8196,6 +8209,58 @@ int main(int argc, char** argv) {
         }
         o.mtp.clear();
         df2_solo = true;
+#if defined(STRATA_HAVE_DFLASH2)
+        // Early fail-fast validation of --draft-model (exit 2) before loading target weights onto GPU.
+        {
+            std::FILE* df = std::fopen(o.draft_model.c_str(), "rb");
+            if (df == nullptr) {
+                std::fprintf(stderr, "strata generate: --draft dflash2 --draft-fallback none: cannot open %s\n",
+                             o.draft_model.c_str());
+                return 2;
+            }
+            char magic[4] = {};
+            const size_t nr = std::fread(magic, 1, 4, df);
+            std::fclose(df);
+            if (nr != 4 || (std::memcmp(magic, "GGUF", 4) != 0 && std::memcmp(magic, "DF2P", 4) != 0)) {
+                std::fprintf(stderr, "strata generate: --draft dflash2 --draft-fallback none: %s is not a DF2P v1 pack or GGUF dflash file\n",
+                             o.draft_model.c_str());
+                return 2;
+            }
+            if (std::memcmp(magic, "GGUF", 4) == 0) {
+                std::string gerr;
+                strata::core::Dflash2GgufSpec gspec;
+                bool gok = false;
+                try {
+                    strata::GgufFile gf(o.draft_model);
+                    gok = strata::core::parse_dflash2_gguf(gf, gspec, gerr);
+                } catch (const std::exception& ex) {
+                    gerr = std::string("dflash2: cannot read GGUF ") + o.draft_model + ": " + ex.what();
+                    gok = false;
+                }
+                if (gok) {
+                    if (gspec.hidden != (int) g.n_embd) {
+                        gerr = "dflash2: pack hidden=" + std::to_string(gspec.hidden) +
+                               " does not match target n_embd=" + std::to_string(g.n_embd);
+                        gok = false;
+                    } else {
+                        for (int tl : gspec.taps) {
+                            if (tl < 0 || tl > (int) g.n_layers - 2) {
+                                gerr = "dflash2: tap layer " + std::to_string(tl) +
+                                       " out of range for target trunk layers " + std::to_string(g.n_layers);
+                                gok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!gok) {
+                    std::fprintf(stderr, "strata generate: --draft dflash2 --draft-fallback none: %s; there is no MTP to draft instead, so the start ends here\n",
+                                 gerr.c_str());
+                    return 2;
+                }
+            }
+        }
+#endif
     }
     // --pipeline-windows (opt-in): one conversation's windows with the two stages of a layer split overlapped.  Decided
     // here, before any stage sizes its expert cache (the second verifier per stage and the snapshots are allocated
@@ -8550,6 +8615,7 @@ int main(int argc, char** argv) {
             : 0;
     if (split_ring_mib > 0) strata::prefill::Prefill::set_ring_override(96);
     if (o.prefill_pipe >= 0.0) strata::prefill::Prefill::set_pipe(o.prefill_pipe);
+    strata::prefill::Prefill::set_vram_reserve_mib(o.vram_reserve_mib, o.vram_reserve_given);
     const int64_t split_pf_mib =
         (o.prefill_chunk > 0 && !pf_borrow) ? 160 + (o.prefill_chunk * 680) / 1024 + split_ring_mib : 0;
     // ---- WHAT A STAGE RESERVES, AND ON WHICH STAGE.  The flat 1 GiB this used to withhold from EVERY stage
@@ -11066,7 +11132,10 @@ int main(int argc, char** argv) {
                     }
                     return true;
                 };
-                if (df2.load(o.draft_model, multi_gpu && last_st != nullptr && !df2_first ? last_st->dev : strata::core::primary_device(), err) && df2_matches_target(err)) {
+                const bool df2_loaded = df2.load(o.draft_model, multi_gpu && last_st != nullptr && !df2_first ? last_st->dev : strata::core::primary_device(), err);
+                const bool df2_ok = df2_loaded && df2_matches_target(err);
+                if (df2_loaded && !df2_ok) df2.release();
+                if (df2_ok) {
                     use_df2 = true;
                     if (!o.draft_tap_explicit) {
                         const auto auto_tap = strata::core::tap_plan::resolve_default(
@@ -11090,7 +11159,8 @@ int main(int argc, char** argv) {
                         std::fprintf(stderr, "strata generate: --draft-tap block-input: %s names a target layer of the model's last two (%zu taps, %d layers); "
                                              "the layer after it is not there, so the drafter's tap rows would be short\n",
                                      o.draft_model.c_str(), df2.tap_layers().size(), (int) g.n_layers);
-                        return 1;
+                        df2.release();
+                        return 2;
                     }
                     // Per card class, from the measured A/Bs (notes-dflash2-p1.md, RESULTS-CONF.md 11-08; the numbers are in core/draft_cap.hpp): Strix Halo 8, Blackwell cc 12.0 with
                     // at least 48 GB 8, other Blackwell 6; a 12 GB NVIDIA card is slower with DFlash2 than with the MTP at every cap but code, which only the user can know.
@@ -11204,21 +11274,27 @@ int main(int argc, char** argv) {
                 } else if (df2_solo) {
                     const bool oom_like = err.find("out of memory") != std::string::npos ||
                                           err.find("VRAM") != std::string::npos ||
-                                          err.find("alloc") != std::string::npos ||
-                                          err.find("memory") != std::string::npos;
+                                          err.find("upload scratch") != std::string::npos ||
+                                          err.find("mapped staging") != std::string::npos ||
+                                          err.find("mapped output") != std::string::npos ||
+                                          err.find("ring tags") != std::string::npos ||
+                                          err.find("stream creation failed") != std::string::npos;
                     if (oom_like) {
                         std::fprintf(stderr, "strata generate: --draft dflash2 --draft-fallback none: %s. DFlash2 needs about 1.2 GiB of VRAM; there is no MTP to draft instead, so the start ends here%s\n",
                                      err.c_str(), vram_free_note().c_str());
-                    } else {
-                        std::fprintf(stderr, "strata generate: --draft dflash2 --draft-fallback none: %s; there is no MTP to draft instead, so the start ends here%s\n",
-                                     err.c_str(), vram_free_note().c_str());
+                        return 1;
                     }
-                    return 1;
+                    std::fprintf(stderr, "strata generate: --draft dflash2 --draft-fallback none: %s; there is no MTP to draft instead, so the start ends here%s\n",
+                                 err.c_str(), vram_free_note().c_str());
+                    return 2;
                 } else {
                     const bool oom_like = err.find("out of memory") != std::string::npos ||
                                           err.find("VRAM") != std::string::npos ||
-                                          err.find("alloc") != std::string::npos ||
-                                          err.find("memory") != std::string::npos;
+                                          err.find("upload scratch") != std::string::npos ||
+                                          err.find("mapped staging") != std::string::npos ||
+                                          err.find("mapped output") != std::string::npos ||
+                                          err.find("ring tags") != std::string::npos ||
+                                          err.find("stream creation failed") != std::string::npos;
                     if (oom_like) {
                         std::fprintf(stderr, "strata generate: --draft dflash2: %s. DFlash2 needs about 1.2 GiB of VRAM (the pack 0.76 GiB, its buffers and K/V ring "
                                              "0.25 GiB, a draft head 0.2 GiB); start with --vram-reserve-mib 1900 to keep it (the expert cache then gives up about 2.5%% "
@@ -11229,7 +11305,7 @@ int main(int argc, char** argv) {
                 }
             } else if (df2_solo) {
                 std::fprintf(stderr, "strata generate: --draft dflash2 --draft-fallback none: DFlash2 is off here: %s; there is no MTP to draft instead, so the start ends here\n", why);
-                return 1;
+                return 2;
             } else {
                 std::fprintf(stderr, "strata generate: --draft dflash2 is off: %s; the MTP drafts instead\n", why);
             }
@@ -12539,6 +12615,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata generate: short of GPU memory: the output head stays in VRAM (%s)\n", herr.empty() ? "type or build not movable" : herr.c_str());
             }
         }
+        strata::prefill::Prefill::set_vram_reserve_mib(o.vram_reserve_mib, o.vram_reserve_given);
         if (o.expert_cache == 0 && native_pack && !profile.empty() && !o.no_pool && !multi_gpu && stages.empty() &&
             ::strata::program::RuntimeConfig::value("STRATA_SPILL_OFF") == nullptr) {
             // Track 6A (#525): 4 GB VRAM cap (k_floor = 0). If dense trunk + KV fit and small owned prefill buffers
@@ -16616,7 +16693,7 @@ int main(int argc, char** argv) {
                     std::map<std::string, std::vector<std::pair<uint64_t, uint64_t>>> by_file;
                     for (int64_t l = 0; l < g.n_layers; ++l) {
                         const auto& fm = lay.fmt[(size_t) l];
-                        const uint64_t per[3] = {fm.up_off, fm.up_off, lay.bytes[(size_t) l] - fm.down_off};
+                        const uint64_t per[3] = {fm.up_off, fm.down_off - fm.up_off, lay.bytes[(size_t) l] - fm.down_off};
                         for (int64_t e = 0; e < g.n_expert; ++e) {
                             if (!in_vram(l, e)) continue;
                             for (int r = 0; r < 3; ++r) {

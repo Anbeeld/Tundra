@@ -71,14 +71,33 @@ def one(folder, pattern):
     return str(files[0])
 
 
-def prepare(name, build=None, kv="auto"):
+def _find_dflash(root, required=False):
+    for pat in ("dflash*.pack", "dflash*.gguf", "MTP/dflash*.gguf"):
+        files = sorted(root.glob(pat))
+        if len(files) == 1:
+            return str(files[0])
+        if len(files) > 1:
+            if required:
+                raise ValueError(f"Expected one {pat} under {root}, found {len(files)}")
+            q4 = [p for p in files if "Q4_K_M" in p.name or "q4_k_m" in p.name.lower()]
+            return str(q4[0] if q4 else files[0])
+    if required:
+        raise ValueError(f"Expected one dflash*.pack or dflash*.gguf under {root}, found 0")
+    return None
+
+
+def prepare(name, build=None, kv="auto", drafting="auto"):
     """The run config of one model. `kv` other than auto is written as "kv_type": the start puts it into the
     engine's arguments in place of the --kv below (terminal/serve/modular_env.py), or refuses it. Any spelling and
-    any case is read (INT8 is q8, AUTO and None are auto); a word that is no format is a ValueError."""
+    any case is read (INT8 is q8, AUTO and None are auto); a word that is no format is a ValueError.
+    `drafting`: "auto" (default, discovers dflash*.pack / dflash*.gguf / MTP/dflash*.gguf for qwen4/ud) or "off" (opt-out)."""
     try:
         kv = kv_type("auto" if kv is None else kv if isinstance(kv, str) else repr(kv))
     except argparse.ArgumentTypeError as exc:
         raise ValueError(f"kv: {exc}") from None
+    drafting = "auto" if drafting is None else str(drafting).strip().lower()
+    if drafting not in ("auto", "off"):
+        raise ValueError(f"drafting: expected 'auto' or 'off', got '{drafting}'")
     build = build.resolve(strict=True) if build else build_root()
 
     def binary(name):
@@ -103,7 +122,16 @@ def prepare(name, build=None, kv="auto"):
                 "--max-context", DEFAULT_CONTEXT, "--kv", "int8", "--expert-cache", "auto",
                 "--cvec-mode", "project", "--cvec-dir", "per-layer"]
         if name == "qwen4":
-            extra.update(drafting="dflash2", draft_model=one(root, "dflash*.pack"), draft_tap="block-input")
+            if drafting == "off":
+                extra["drafting"] = "off"
+            else:
+                extra.update(drafting="dflash2", draft_model=_find_dflash(root, required=True), draft_tap="block-input")
+        elif name == "ud":
+            df = None if drafting == "off" else _find_dflash(root, required=False)
+            if df:
+                extra.update(drafting="dflash2", draft_model=df, draft_tap="block-input")
+            else:
+                extra["drafting"] = "off"
         else:
             extra["drafting"] = "off"
         if lite:
@@ -167,10 +195,12 @@ if __name__ == "__main__":
     parser.add_argument("--build", type=Path, help="CMake build directory, for example engine/build/ampere-80")
     parser.add_argument("--kv-type", "--kv", type=kv_type, default="auto", metavar="FORMAT",
                         help="how the KV cache is stored: auto (the default), fp16, bf16, fp8, q8 or q4")
+    parser.add_argument("--drafting", choices=("auto", "off"), default="auto",
+                        help="drafter discovery policy: auto (default) or off (explicit opt-out)")
     args = parser.parse_args()
     name = args.name
     try:
-        cfg = prepare(name, args.build, args.kv_type)
+        cfg = prepare(name, args.build, args.kv_type, drafting=args.drafting)
         (ROOT / f"{name}.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))

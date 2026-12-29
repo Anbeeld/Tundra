@@ -12,6 +12,7 @@
 #include "strata/execution/runtime_policy.hpp"
 
 #include <array>
+#include <atomic>
 
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/expert_source.hpp"
@@ -128,6 +129,25 @@ public:
     /// ring (a big one only pays when the copy engine, not the host copies, is the limit); set before bytes_needed.
     static void set_pinned_share(double share);
     static double pinned_share();
+    /// Propagates CLI --vram-reserve-mib into layer-major prefill room budgeting.
+    /// When `given` is false (default 24 GB / auto reserve), layer-major keeps its normal margin unchanged.
+    struct VramReserveState_ {
+        std::atomic<int> mib{0};
+        std::atomic<bool> given{false};
+    };
+    static VramReserveState_& vram_reserve_state_() noexcept {
+        static VramReserveState_ s;
+        return s;
+    }
+    static void set_vram_reserve_mib(int mib, bool given) noexcept {
+        vram_reserve_state_().mib.store(mib > 0 ? mib : 0, std::memory_order_relaxed);
+        vram_reserve_state_().given.store(given, std::memory_order_relaxed);
+    }
+    static int64_t effective_lm_margin_bytes(int64_t base_margin) noexcept {
+        if (!vram_reserve_state_().given.load(std::memory_order_relaxed)) return base_margin;
+        const int64_t res = (int64_t) vram_reserve_state_().mib.load(std::memory_order_relaxed) << 20;
+        return res > base_margin ? res : base_margin;
+    }
     /// The chunk size from which a chunk streams every expert the GPU does not hold, routed or not; a smaller one
     /// stages only the experts it routes to.  1024, or STRATA_PREFILL_STREAM_MIN, or the CPU share's limit once that
     /// is armed (3072 when STRATA_PREFILL_CPU_SHARE is set).

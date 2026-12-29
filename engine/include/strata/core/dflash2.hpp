@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include "strata/core/tap_pages.hpp"
 
+#include "strata/core/dflash2_gguf.hpp"
 #include "strata/core/session.hpp"
 #include "strata/kernels/dflash2.hpp"
 
@@ -50,8 +51,11 @@ public:
     Dflash2Drafter(const Dflash2Drafter&) = delete;
     Dflash2Drafter& operator=(const Dflash2Drafter&) = delete;
 
-    /// Reads the pack (tools/dflash2_pack.py) to the GPU `device` and allocates the ring and the buffers.
+    /// Reads a DF2P v1 pack (tools/dflash2_pack.py) or native arch=dflash GGUF to GPU `device`
+    /// and allocates the ring and the buffers.
     bool load(const std::string& pack_path, int device, std::string& err);
+    /// Release all device/host allocations owned by this drafter (idempotent; safe after failed load).
+    void release();
     /// The target's embedding and head (and the draft vocabulary file, "" or missing: the whole head).
     /// `head_device` >= 0 and not this card's: the head sits on another card (a layer split's last stage); the draft vocabulary's rows are gathered there and
     /// copied over once, so the drafter can sit on the first stage's card.
@@ -321,7 +325,8 @@ private:
     bool make_streams(std::string& err);
     uint64_t vram_ = 0;
     bool q4_ = false;   // the pack's matrices are Q4_0 (tools/dflash2_pack.py --q4_0)
-    static constexpr int kMaxLayers = 8;
+    static constexpr int kMaxLayers = kDflash2MaxLayers;
+    static_assert(kMaxLayers == 8, "Dflash2Drafter::kMaxLayers must match kDflash2MaxLayers");
     int conv_stride() const { return 4 * (N_ / group_); }  // two convolutions of two taps each
     // DF2P v1 Flash-Next defaults; cfg records override these before allocation.
     int N_ = 2560, L_ = 5, NH_ = 32, NKV_ = 8, HD_ = 128, I_ = 7680, window_ = 2048, group_ = 16, rank_ = 256, mask_token_ = 0;
@@ -487,6 +492,7 @@ private:
     BatchSlotsWork* batch_work_ = nullptr;
     bool ensure_batch_work(std::string& err);
     void free_batch_work();
+    bool load_gguf(const std::string& gguf_path, std::string& err);
     // Dynamic Draft-Vocab Shortlist (base frequency vocab + 1,024 live prompt/output tokens) + fused INT8 MMA top-16 head
     static constexpr int kShortlistLiveMax = 1024;
     int8_t* short_i8_ = nullptr;

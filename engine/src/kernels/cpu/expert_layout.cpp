@@ -1,6 +1,7 @@
 // src/kernels/cpu/expert_layout.cpp - plan v0.3 P6: the per-layer expert table.  See the header.
 #include "strata/kernels/cpu/expert_layout.hpp"
 #include "strata/kernels/cpu/hadamard.hpp"
+#include "strata/kernels/cpu/native_asym.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -19,9 +20,77 @@
 namespace strata::kernels::cpu {
 namespace {
 ExpertLayout g_layout;
+std::vector<NativeAsymFmt> g_asym_layout;
+bool g_has_asym = false;
+
+bool parse_gu_types(const std::string& tok, long long& gt, long long& ut) {
+    if (tok.empty()) return false;
+    auto parse_nonneg = [](const std::string& s, long long& out) -> bool {
+        if (s.empty()) return false;
+        long long v = 0;
+        for (char ch : s) {
+            if (ch < '0' || ch > '9') return false;
+            if (v > 1000000LL) return false;
+            v = v * 10 + (ch - '0');
+        }
+        out = v;
+        return true;
+    };
+    const size_t comma = tok.find(',');
+    if (comma == std::string::npos) {
+        if (!parse_nonneg(tok, gt)) return false;
+        ut = gt;
+        return true;
+    }
+    if (tok.find(',', comma + 1) != std::string::npos) return false;
+    return parse_nonneg(tok.substr(0, comma), gt) && parse_nonneg(tok.substr(comma + 1), ut);
+}
 }
 
 const ExpertLayout& expert_layout() { return g_layout; }
+
+bool expert_layout_has_asym() noexcept { return g_has_asym; }
+
+const std::vector<NativeAsymFmt>& expert_layout_asym() noexcept { return g_asym_layout; }
+
+const NativeAsymFmt* expert_layer_asym(int layer) noexcept {
+    if (!g_has_asym || layer < 0 || (size_t) layer >= g_asym_layout.size()) return nullptr;
+    return &g_asym_layout[(size_t) layer];
+}
+
+bool expert_layer_is_asym(int layer) noexcept {
+    const NativeAsymFmt* af = expert_layer_asym(layer);
+    return af != nullptr && af->asym;
+}
+
+int native_up_type(const NativeFmt& f) noexcept {
+    const NativeAsymFmt* af = expert_layer_asym(f.layer);
+    return (af != nullptr && af->asym) ? af->up_type : f.gu_type;
+}
+
+size_t native_up_row(const NativeFmt& f) noexcept {
+    const NativeAsymFmt* af = expert_layer_asym(f.layer);
+    return (af != nullptr && af->asym) ? af->up_row : f.gu_row;
+}
+
+int native_up_act(const NativeFmt& f) noexcept {
+    const NativeAsymFmt* af = expert_layer_asym(f.layer);
+    return (af != nullptr && af->asym) ? af->up_act : f.gu_act;
+}
+
+void expert_layout_set_asym(std::vector<NativeAsymFmt> asym) noexcept {
+    bool any = false;
+    for (const auto& a : asym) {
+        if (a.asym) { any = true; break; }
+    }
+    if (!any) {
+        g_asym_layout.clear();
+        g_has_asym = false;
+    } else {
+        g_asym_layout = std::move(asym);
+        g_has_asym = true;
+    }
+}
 
 int cpu_isa_cap() {
     // STRATA_FORCE_ISA (tests, the experimental older-CPU builds): the engine's own dispatch acts as if this CPU
@@ -528,6 +597,7 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
     if (!in) {
         L.total = (uint64_t) n_layers * (uint64_t) n_expert * (uint64_t) BLOB;
         hadamard_set({});
+        expert_layout_set_asym({});
         g_layout = L;
         return true;
     }
@@ -537,6 +607,7 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
 #else
     L.native = true;
     L.fmt.resize((size_t) n_layers);
+    std::vector<NativeAsymFmt> asym_tbl((size_t) n_layers);
     L.offset.assign((size_t) n_layers, ~0ull);
     L.bytes.assign((size_t) n_layers, 0);
     L.max_blob = 0;
@@ -626,14 +697,24 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
         }
 #endif
         std::istringstream ss(line);
-        long long l = -1, gt = -1, dt = -1;
+        long long l = -1, gt = -1, ut = -1, dt = -1;
+        std::string gu_tok;
         unsigned long long off = 0, blob = 0, go = 0, uo = 0, dox = 0;
-        if (!(ss >> l >> gt >> dt >> off >> blob) || l < 0 || l >= n_layers) {
+        if (!(ss >> l >> gu_tok >> dt >> off >> blob) || !parse_gu_types(gu_tok, gt, ut) || l < 0 || l >= n_layers) {
             err = "native_experts.txt: a malformed line: " + line;
             return false;
         }
         NativeFmt f;
-        if (!native_fmt((int) gt, (int) dt, H, FF, f, err)) return false;
+        NativeAsymFmt af;
+        if (gt == ut) {
+            if (!native_fmt((int) gt, (int) dt, H, FF, f, err)) return false;
+            af.up_type = f.gu_type;
+            af.up_act = f.gu_act;
+            af.up_row = f.gu_row;
+            af.asym = false;
+        } else {
+            if (!native_fmt_asym((int) gt, (int) ut, (int) dt, H, FF, f, af, err)) return false;
+        }
         if (f.bytes != blob) {
             err = "native_experts.txt: layer " + std::to_string(l) + " blob is " + std::to_string(blob) +
                   " B but its formats make " + std::to_string(f.bytes);
@@ -672,6 +753,7 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
             }
         }
         L.fmt[(size_t) l] = f;
+        asym_tbl[(size_t) l] = af;
         L.offset[(size_t) l] = off;
         L.bytes[(size_t) l] = blob;
         if (blob > L.max_blob) L.max_blob = blob;
@@ -764,7 +846,7 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
                 return false;
             }
             // the Q2_0 rows quantize their activations with Strata's own act_quant_any, which does not rotate
-            if ((f.had_gu && f.gu_type == 42) || (f.had_d && f.d_type == 42)) {
+            if ((f.had_gu && (f.gu_type == 42 || asym_tbl[(size_t) l].up_type == 42)) || (f.had_d && f.d_type == 42)) {
                 err = "hadamard.txt: layer " + std::to_string(l) + " folds a Q2_0 expert, which this engine cannot rotate";
                 return false;
             }
@@ -777,6 +859,7 @@ bool expert_layout_load(const std::string& pack_dir, int64_t n_layers, int64_t n
             }
         }
     }
+    expert_layout_set_asym(std::move(asym_tbl));
     g_layout = L;
     return true;
 #endif

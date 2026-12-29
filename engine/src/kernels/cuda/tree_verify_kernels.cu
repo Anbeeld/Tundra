@@ -26,7 +26,6 @@ namespace {
 constexpr int S = 128;
 static_assert(S == strata::core::kCompiledGeometry.ssm_state_size,
               "tree_verify_kernels is compiled for core/geometry.hpp");
-constexpr int kDf2TopK = 16;
 constexpr int kKvQ8Group = 64;
 
 void check(const char* what) {
@@ -43,10 +42,74 @@ __device__ __forceinline__ float bf16_to_f32(uint16_t b) {
 
 __device__ __forceinline__ float q4row_at(const uint8_t* row, int i) {
     const uint8_t* blk = row + (size_t) (i >> 5) * 18;
-    const float d = __half2float(__ushort_as_half(*reinterpret_cast<const uint16_t*>(blk)));
+    const uint16_t dh = (uint16_t) blk[0] | ((uint16_t) blk[1] << 8);
+    const float d = __half2float(__ushort_as_half(dh));
     const int j = i & 31;
     const int byte = blk[2 + (j & 15)];
     return (float) ((j < 16 ? (byte & 15) : (byte >> 4)) - 8) * d;
+}
+
+__device__ __forceinline__ float q8row_at(const uint8_t* row, int i) {
+    const uint8_t* blk = row + (size_t) (i >> 5) * 34;
+    const uint16_t dh = (uint16_t) blk[0] | ((uint16_t) blk[1] << 8);
+    const float d = __half2float(__ushort_as_half(dh));
+    return (float) ((int8_t) blk[2 + (i & 31)]) * d;
+}
+
+__device__ __forceinline__ float q4krow_at(const uint8_t* row, int i) {
+    const uint8_t* blk = row + (size_t) (i >> 8) * 144;
+    const uint16_t dh = (uint16_t) blk[0] | ((uint16_t) blk[1] << 8);
+    const uint16_t mh = (uint16_t) blk[2] | ((uint16_t) blk[3] << 8);
+    const float d = __half2float(__ushort_as_half(dh));
+    const float dmin = __half2float(__ushort_as_half(mh));
+    const int ib32 = (i & 255) >> 5;
+    const uint8_t* sp = blk + 4;
+    uint8_t sc, mn;
+    if (ib32 < 4) {
+        sc = sp[ib32] & 63u;
+        mn = sp[ib32 + 4] & 63u;
+    } else {
+        sc = (uint8_t) ((sp[ib32 + 4] & 0x0fu) | ((sp[ib32 - 4] >> 6) << 4));
+        mn = (uint8_t) ((sp[ib32 + 4] >> 4) | ((sp[ib32] >> 6) << 4));
+    }
+    const uint8_t qbyte = blk[16 + (ib32 >> 1) * 32 + (i & 31)];
+    const int q = (ib32 & 1) ? (qbyte >> 4) : (qbyte & 0x0fu);
+    return d * (float) sc * (float) q - dmin * (float) mn;
+}
+
+template <int CB>
+__device__ __forceinline__ float tree_cb_val(const uint16_t* cb, int row_idx, int rank, int i) {
+    if constexpr (CB == 1) return q4row_at(reinterpret_cast<const uint8_t*>(cb) + (size_t) row_idx * (size_t) (rank / 32 * 18), i);
+    else if constexpr (CB == 2) return q8row_at(reinterpret_cast<const uint8_t*>(cb) + (size_t) row_idx * (size_t) (rank / 32 * 34), i);
+    else if constexpr (CB == 3) return q4krow_at(reinterpret_cast<const uint8_t*>(cb) + (size_t) row_idx * (size_t) (rank / 256 * 144), i);
+    else return bf16_to_f32(cb[(size_t) row_idx * rank + i]);
+}
+
+template <int CB>
+__device__ __forceinline__ float tree_cb_dot8(const uint16_t* cb, int row_idx, int rank, int lane, const float* vp) {
+    float acc = 0.0f;
+    if constexpr (CB == 0) {
+        const uint4 raw = *reinterpret_cast<const uint4*>(cb + (size_t) row_idx * rank + lane * 8);
+        const uint32_t u4[4] = {raw.x, raw.y, raw.z, raw.w};
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            acc = fmaf(__uint_as_float(u4[e] << 16), vp[lane * 8 + e * 2], acc);
+            acc = fmaf(__uint_as_float(u4[e] & 0xffff0000u), vp[lane * 8 + e * 2 + 1], acc);
+        }
+    } else if constexpr (CB == 1) {
+        const uint8_t* row = reinterpret_cast<const uint8_t*>(cb) + (size_t) row_idx * (size_t) (rank / 32 * 18);
+#pragma unroll
+        for (int e = 0; e < 8; ++e) acc = fmaf(q4row_at(row, lane * 8 + e), vp[lane * 8 + e], acc);
+    } else if constexpr (CB == 2) {
+        const uint8_t* row = reinterpret_cast<const uint8_t*>(cb) + (size_t) row_idx * (size_t) (rank / 32 * 34);
+#pragma unroll
+        for (int e = 0; e < 8; ++e) acc = fmaf(q8row_at(row, lane * 8 + e), vp[lane * 8 + e], acc);
+    } else {
+        const uint8_t* row = reinterpret_cast<const uint8_t*>(cb) + (size_t) row_idx * (size_t) (rank / 256 * 144);
+#pragma unroll
+        for (int e = 0; e < 8; ++e) acc = fmaf(q4krow_at(row, lane * 8 + e), vp[lane * 8 + e], acc);
+    }
+    return acc;
 }
 
 __device__ __forceinline__ float warp_sum32(float v) {
@@ -178,7 +241,7 @@ __global__ void __launch_bounds__(32) df2_logits_tail_sink_fin_kernel(
 // ============================================================================
 // 1. Zero-Retrain DFlash2 UBTree Best-First Selector (1 block of 256 threads)
 // ============================================================================
-template <bool Q4>
+template <int CB>
 __global__ void __launch_bounds__(256) df2_select_tree_kernel(
     const float* __restrict__ hp, const float* __restrict__ unary, const int32_t* __restrict__ tok,
     const uint16_t* __restrict__ pred_cb, const uint16_t* __restrict__ succ_cb, int rank, int rows,
@@ -254,29 +317,11 @@ __global__ void __launch_bounds__(256) df2_select_tree_kernel(
         if (u < rows && cur_depth < rows) {
             const int d = cur_depth;
             const int prev = cur_prev;
-            if constexpr (Q4) {
-                vp[tid] = q4row_at(reinterpret_cast<const uint8_t*>(pred_cb) + (size_t) prev * (rank / 32 * 18), tid) *
-                          hp[(size_t) d * rank + tid];
-            } else {
-                vp[tid] = bf16_to_f32(pred_cb[(size_t) prev * rank + tid]) * hp[(size_t) d * rank + tid];
-            }
+            vp[tid] = tree_cb_val<CB>(pred_cb, prev, rank, tid) * hp[(size_t) d * rank + tid];
             __syncthreads();
             for (int j = w * 2; j < w * 2 + 2; ++j) {
                 const int t = tok[d * kDf2TopK + j];
-                float acc = 0.0f;
-                if constexpr (Q4) {
-                    const uint8_t* row = reinterpret_cast<const uint8_t*>(succ_cb) + (size_t) t * (rank / 32 * 18);
-#pragma unroll
-                    for (int e = 0; e < 8; ++e) acc = fmaf(q4row_at(row, lane * 8 + e), vp[lane * 8 + e], acc);
-                } else {
-                    const uint4 raw = *reinterpret_cast<const uint4*>(succ_cb + (size_t) t * rank + lane * 8);
-                    const uint32_t u4[4] = {raw.x, raw.y, raw.z, raw.w};
-#pragma unroll
-                    for (int e = 0; e < 4; ++e) {
-                        acc = fmaf(__uint_as_float(u4[e] << 16), vp[lane * 8 + e * 2], acc);
-                        acc = fmaf(__uint_as_float(u4[e] & 0xffff0000u), vp[lane * 8 + e * 2 + 1], acc);
-                    }
-                }
+                float acc = tree_cb_dot8<CB>(succ_cb, t, rank, lane, vp);
                 acc = warp_sum32(acc);
                 if (lane == 0) sc[j] = fmaf(0.75f, acc, unary[d * kDf2TopK + j]);
             }
@@ -1004,16 +1049,41 @@ void df2_select_tree(const float* hp, const float* unary, const int32_t* tok,
                      int32_t* out_depth, uint32_t* out_anc, float* out_reach,
                      int32_t* flat_tok, float* flat_prob, void* stream, bool cb_q4,
                      const float* log_z_tail) {
+    df2_select_tree(hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok,
+                    out_tok, out_parent, out_depth, out_anc, out_reach, flat_tok, flat_prob,
+                    stream, cb_q4 ? Df2CbFmt::Q4_0 : Df2CbFmt::Bf16, log_z_tail);
+}
+
+void df2_select_tree(const float* hp, const float* unary, const int32_t* tok,
+                     const uint16_t* pred_cb, const uint16_t* succ_cb, int rank, int rows,
+                     const int32_t* anchor_tok, int32_t* out_tok, int32_t* out_parent,
+                     int32_t* out_depth, uint32_t* out_anc, float* out_reach,
+                     int32_t* flat_tok, float* flat_prob, void* stream, Df2CbFmt cb_fmt,
+                     const float* log_z_tail) {
     if (rank != 256) throw std::invalid_argument("df2_select_tree: selector rank must be 256");
     if (rows < 1 || rows >= kTreeMaxT) throw std::invalid_argument("df2_select_tree: rows must be in [1, 7]");
-    if (cb_q4) {
-        df2_select_tree_kernel<true><<<1, 256, 0, (cudaStream_t) stream>>>(
+    cudaStream_t st = (cudaStream_t) stream;
+    switch (cb_fmt) {
+    case Df2CbFmt::Q4_0:
+        df2_select_tree_kernel<1><<<1, 256, 0, st>>>(
             hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok,
             out_tok, out_parent, out_depth, out_anc, out_reach, flat_tok, flat_prob, log_z_tail);
-    } else {
-        df2_select_tree_kernel<false><<<1, 256, 0, (cudaStream_t) stream>>>(
+        break;
+    case Df2CbFmt::Q8_0:
+        df2_select_tree_kernel<2><<<1, 256, 0, st>>>(
             hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok,
             out_tok, out_parent, out_depth, out_anc, out_reach, flat_tok, flat_prob, log_z_tail);
+        break;
+    case Df2CbFmt::Q4_K:
+        df2_select_tree_kernel<3><<<1, 256, 0, st>>>(
+            hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok,
+            out_tok, out_parent, out_depth, out_anc, out_reach, flat_tok, flat_prob, log_z_tail);
+        break;
+    default:
+        df2_select_tree_kernel<0><<<1, 256, 0, st>>>(
+            hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok,
+            out_tok, out_parent, out_depth, out_anc, out_reach, flat_tok, flat_prob, log_z_tail);
+        break;
     }
     check("df2_select_tree");
 }

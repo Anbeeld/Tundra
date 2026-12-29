@@ -152,6 +152,13 @@ bool df2_head_i8_mma_topk(const int8_t* w_i8, const float* w_sc, const int32_t* 
 
 /// The candidate selector's walk: for row i = 0..rows-1 the 16 candidates' scores are unary[i][j] + dot(succ[tok[i][j]],
 /// pred[prev] * hp[i]) over `rank` values (codebooks are bf16 rows of `rank`), the pick is the argmax, prev = the pick.  Writes
+/// Selector codebook storage formats supported natively by df2_select / df2_select_tree*:
+///   Bf16: raw bf16 rows (rank * 2 B/row)
+///   Q4_0: ggml Q4_0 rows (rank / 32 * 18 B/row = 144 B at rank 256)
+///   Q8_0: ggml Q8_0 rows (rank / 32 * 34 B/row = 272 B at rank 256)
+///   Q4_K: ggml Q4_K rows (rank / 256 * 144 B/row = 144 B at rank 256)
+enum class Df2CbFmt : int { Bf16 = 0, Q4_0 = 1, Q8_0 = 2, Q4_K = 3 };
+
 /// out_tok[i] and out_prob[i] (the softmax probability of the pick among the 16).  `prev0` is read from *anchor_tok on the device.
 /// `cb_q4`: the codebooks are ggml Q4_0 rows in block order (rank / 32 blocks of 18 bytes a row: fp16 d, 16 bytes, value i in the low nibble of byte i,
 /// value i + 16 in the high nibble; NOT tiled like the matrices), dequantized to fp32 ((q - 8) * d) before the same dot; default: bf16 rows.
@@ -159,6 +166,8 @@ void df2_select(const float* hp, const float* unary, const int32_t* tok, const u
                 const int32_t* anchor_tok, int32_t* out_tok, float* out_prob, void* stream, bool cb_q4 = false);
 void df2_select(const float* hp, const float* unary, const int32_t* tok, const uint16_t* pred_cb, const uint16_t* succ_cb, int rank, int rows,
                 const int32_t* anchor_tok, int32_t* out_tok, float* out_prob, void* stream, bool cb_q4, float* pair_scratch);
+void df2_select(const float* hp, const float* unary, const int32_t* tok, const uint16_t* pred_cb, const uint16_t* succ_cb, int rank, int rows,
+                const int32_t* anchor_tok, int32_t* out_tok, float* out_prob, void* stream, Df2CbFmt cb_fmt, float* pair_scratch = nullptr);
 
 /// The verify window's tap: out[r][d] = mean over the hc streams c of (R[r][c][d] + bo[r][d] * 2 * sigmoid(inject[r][c] / hc)) - the layer output with
 /// its pending FFN write (gr_write) applied, averaged over the streams.  R rows are `R_stride` floats apart, bo rows `bo_stride`, inject rows
@@ -217,5 +226,10 @@ void df2_select_tree16(const float* hp, const float* unary, const int32_t* tok,
                        const int32_t* anchor_tok, int32_t* out_tok, int32_t* out_parent,
                        int32_t* out_depth, uint32_t* out_anc, float* out_reach,
                        void* stream, bool q4_cb = false, const float* log_z_tail = nullptr);
+void df2_select_tree16(const float* hp, const float* unary, const int32_t* tok,
+                       const uint16_t* pred_cb, const uint16_t* succ_cb, int rank, int rows, int max_nodes,
+                       const int32_t* anchor_tok, int32_t* out_tok, int32_t* out_parent,
+                       int32_t* out_depth, uint32_t* out_anc, float* out_reach,
+                       void* stream, Df2CbFmt cb_fmt, const float* log_z_tail = nullptr);
 
 }  // namespace strata::kernels

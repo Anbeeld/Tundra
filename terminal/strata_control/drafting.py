@@ -680,6 +680,11 @@ def gguf_facts(path: Any) -> dict[str, Any] | None:
                 if key == "tokenizer.ggml.tokens":
                     facts["vocab"] = count
                     break                                   # the words follow: everything wanted comes before them
+                if key == "dflash.target_layers" and etype in (4, 5) and 0 < count <= 64 and pos + count * 4 <= len(head):
+                    fmt = "<" + ("I" if etype == 4 else "i") * count
+                    vals = struct.unpack_from(fmt, head, pos)
+                    if all(v >= 1 for v in vals):
+                        facts["taps"] = tuple(int(v) - 1 for v in vals)
                 if etype in _GGUF_SCALAR:
                     pos += count * _GGUF_SCALAR[etype]
                 elif etype == 8:                            # #6695: string arrays (general.tags, general.languages) before <arch>.block_count
@@ -727,8 +732,30 @@ def known_name_of_file(args: list[Any]) -> str | None:
         return None
 
 
+_DFLASH2_MAX_LAYERS = 8
+
+
+def _dflash_gguf_target(path: str | Path) -> dict[str, Any] | None:
+    facts = gguf_facts(path)
+    if not facts or facts.get("arch") != "dflash":
+        return None
+    layers = facts.get("layers")
+    if not isinstance(layers, int) or layers < 1 or layers > _DFLASH2_MAX_LAYERS:
+        return None
+    taps = facts.get("taps")
+    if not taps or len(set(taps)) != len(taps):
+        return None
+    out: dict[str, Any] = {}
+    if facts.get("hidden"):
+        out["hidden"] = int(facts["hidden"])
+    if facts.get("vocab"):
+        out["vocab"] = int(facts["vocab"])
+    out["taps"] = tuple(taps)
+    return out if "hidden" in out else None
+
+
 def pack_target(data_dir: str | Path | None = None, pack: str | Path | None = None) -> dict[str, Any]:
-    """What the drafter pack says it was made for (``hidden``, ``vocab``, ``taps`` from its ``cfg`` lines), else PACK_TARGET.  ``pack``: the file a run
+    """What the drafter pack says it was made for (``hidden``, ``vocab``, ``taps`` from its ``cfg`` lines or GGUF dflash metadata), else PACK_TARGET.  ``pack``: the file a run
     config names itself (custom_pack), read first: the geometry a custom drafter was made for is the one file_fit and the vocabulary check compare with."""
     want = dict(PACK_TARGET)
     candidates: list[Path] = [Path(pack)] if pack else []
@@ -740,6 +767,12 @@ def pack_target(data_dir: str | Path | None = None, pack: str | Path | None = No
             with open(candidate, "rb") as f:
                 head = f.read(_PACK_HEAD)
         except OSError:
+            continue
+        if len(head) >= 4 and head[:4] == b"GGUF":
+            gf = _dflash_gguf_target(candidate)
+            if gf:
+                want.update(gf)
+                break
             continue
         if len(head) < 12 or head[:4] != b"DF2P":
             continue
@@ -1363,21 +1396,31 @@ def custom_pack_ok(path: str | Path | None) -> bool:
             return False
         with p.open("rb") as f:
             head = f.read(12)
-            if len(head) != 12 or head[:4] != _PACK_MAGIC:
+            if len(head) != 12:
                 return False
-            version, index_len = struct.unpack_from("<II", head, 4)
-            if version != 1 or index_len <= 0 or index_len > _PACK_INDEX_MAX or 12 + index_len > stat.st_size:
+            if head[:4] == b"GGUF":
+                (version,) = struct.unpack_from("<I", head, 4)
+                if version != 3 or _dflash_gguf_target(p) is None:
+                    return False
+                index = b""
+                index_len = 0
+                end = 0
+            elif head[:4] == _PACK_MAGIC:
+                version, index_len = struct.unpack_from("<II", head, 4)
+                if version != 1 or index_len <= 0 or index_len > _PACK_INDEX_MAX or 12 + index_len > stat.st_size:
+                    return False
+                index = f.read(index_len)
+                if len(index) != index_len:
+                    return False
+                end = 0
+                for line in index.decode("utf-8", "replace").splitlines():
+                    parts = line.split()
+                    if len(parts) >= 7 and parts[0] == "t":      # t <name> <dtype> <rows> <cols> <offset> <bytes>
+                        end = max(end, int(parts[5]) + int(parts[6]))
+                if end <= 0 or 12 + index_len + end > stat.st_size:
+                    return False
+            else:
                 return False
-            index = f.read(index_len)
-        if len(index) != index_len:
-            return False
-        end = 0
-        for line in index.decode("utf-8", "replace").splitlines():
-            parts = line.split()
-            if len(parts) >= 7 and parts[0] == "t":      # t <name> <dtype> <rows> <cols> <offset> <bytes>
-                end = max(end, int(parts[5]) + int(parts[6]))
-        if end <= 0 or 12 + index_len + end > stat.st_size:
-            return False
         marker = p.with_name(p.name + ".ok")
         try:
             known = json.loads(marker.read_text(encoding="utf-8"))
@@ -2488,6 +2531,8 @@ def _pack_target(path: Path) -> dict[str, Any] | None:
             head = f.read(_PACK_HEAD)
     except OSError:
         return None
+    if len(head) >= 4 and head[:4] == b"GGUF":
+        return _dflash_gguf_target(path)
     if len(head) < 12 or head[:4] != b"DF2P":
         return None
     (n,) = struct.unpack_from("<I", head, 8)

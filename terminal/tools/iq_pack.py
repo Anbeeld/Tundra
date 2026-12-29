@@ -476,7 +476,7 @@ def expert_layout(model: Model, src: pathlib.Path):
     n_expert = int(T[routers[0]].shape[1])   # router rows = experts kept (pruned models ship < 512)
     if any(int(T[n].shape[1]) != n_expert for n in routers):
         return "the routers disagree on the expert count; a per-layer pruned model cannot be packed"
-    layout, lines, offset, n_split = [], [], 0, 0
+    layout, lines, offset, n_split, n_asym = [], [], 0, 0, 0
     for b in blocks:
         # `l` is this block's EXPERT ORDINAL - the line's first column, which the engine requires contiguous
         # from 0 - while `b` is its block, which names its tensors. The two are equal for a model where every
@@ -488,11 +488,14 @@ def expert_layout(model: Model, src: pathlib.Path):
         ts = [T[n] for n in names]
         if any(t.expected_bytes() is None or len(t.shape) != 3 or int(t.shape[2]) != n_expert for t in ts):
             return "%s %d: an expert tensor is not [*, *, %d] of whole blocks" % (noun, b, n_expert)
+        if tuple(int(x) for x in ts[0].shape) != tuple(int(x) for x in ts[1].shape):
+            return "%s %d: gate and up differ in shape" % (noun, b)
         per = [t.expected_bytes() // n_expert for t in ts]
-        if per[0] != per[1] or ts[0].type_name != ts[1].type_name:
-            return "%s %d: gate and up differ in type" % (noun, b)
+        asym = ts[0].type_id != ts[1].type_id
+        n_asym += int(asym)
+        gu_col = "%d,%d" % (ts[0].type_id, ts[1].type_id) if asym else "%d" % ts[0].type_id
         blob = per[0] + per[1] + per[2]
-        nvfp4 = ts[0].type_name == "NVFP4" or ts[2].type_name == "NVFP4"
+        nvfp4 = any(t.type_name == "NVFP4" for t in ts)
         if nvfp4:
             # NVFP4 (ModelOpt) carries one F32 weight_scale_2 per expert and projection, which the block format has
             # no room for. Each blob gets a 16-byte tail {s_gate, s_up, s_down, 0} so every consumer that already
@@ -508,19 +511,22 @@ def expert_layout(model: Model, src: pathlib.Path):
         column = files[0] if len(set(files)) == 1 else ",".join(files)
         n_split += len(set(files)) != 1
         if nvfp4:   # no GGUF offsets: experts.bin is the only source that carries the scale tails
-            lines.append("%d %d %d %d %d" % (l, ts[0].type_id, ts[2].type_id, offset, blob))
+            lines.append("%d %s %d %d %d" % (l, gu_col, ts[2].type_id, offset, blob))
             offset += blob * n_expert
             continue
-        line = "%d %d %d %d %d %d %d %d" % (l, ts[0].type_id, ts[2].type_id, offset, blob,
+        line = "%d %s %d %d %d %d %d %d" % (l, gu_col, ts[2].type_id, offset, blob,
                                             *[w[0].data_start + w[1].offset for w in ws])
         lines.append(line + ("" if not column else " " + column))
         offset += blob * n_expert
-    if n_split:
+    if n_split or n_asym:
         head = ("# strata native experts v4: layer gu_type d_type offset blob_bytes gate_off up_off down_off "
                 "[shard | gate,up,down] (n_expert %d, total %d; absolute offsets in %s, or in the named shard "
                 "beside it - per role where the column is gate,up,down)\n" % (n_expert, offset, src.name))
-        print("%d layer(s) have their gate/up/down in different shards: native_experts.txt v4, per-role shard "
-              "column for %s" % (n_split, ", ".join(str(l) for l, *_ in layout if "," in lines[l])))
+        if n_split:
+            print("%d layer(s) have their gate/up/down in different shards: native_experts.txt v4, per-role shard "
+                  "column for %s" % (n_split, ", ".join(str(l) for l, *_ in layout if len(lines[l].split()) >= 9 and "," in lines[l].split()[8])))
+        if n_asym:
+            print("%d layer(s) have asymmetric gate/up types (gate_type,up_type): native_experts.txt v4" % n_asym)
     else:
         head = ("# strata native experts v3: layer gu_type d_type offset blob_bytes gate_off up_off down_off [shard] "
                 "(n_expert %d, total %d; absolute offsets in %s, or in the named shard beside it)\n"

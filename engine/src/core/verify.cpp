@@ -66,6 +66,8 @@
 #include "strata/kernels/iq_kernels.hpp"
 #endif
 #include "strata/kernels/cpu/expert_layout.hpp"
+#include "strata/kernels/cpu/native_asym.hpp"
+#include "strata/kernels/iq_asym_kernels.hpp"
 #include "strata/kernels/cpu/hadamard.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
 #include "strata/kernels/dense_i8_tc.hpp"
@@ -4631,6 +4633,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 lay_sh9.fmt[(size_t) l].gu_type != strata::core::kNativeTypeQ4s &&
 #endif
                 lay_sh9.fmt[(size_t) l].n_embd == 2048 && lay_sh9.fmt[(size_t) l].n_ff == 512 &&
+                !strata::kernels::cpu::expert_layer_is_asym((int) l) &&
                 !lay_sh9.fmt[(size_t) l].had_gu && !lay_sh9.fmt[(size_t) l].had_d &&
 #ifdef STRATA_WITH_LOOP
                 !loop_on &&
@@ -4734,7 +4737,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     const auto& lay_ac = strata::kernels::cpu::expert_layout();
                     if (lay_ac.native) {
                         const auto& f_ac = lay_ac.fmt[(size_t) l];
-                        if (!f_ac.had_d && f_ac.n_embd == 2048 && f_ac.n_ff == 512 &&
+                        if (!f_ac.had_d && !strata::kernels::cpu::expert_layer_is_asym((int) l) &&
+                            f_ac.n_embd == 2048 && f_ac.n_ff == 512 &&
                             (f_ac.d_type == 21 || f_ac.d_type == 18 || f_ac.d_type == 22) &&
                             (f_ac.gu_type == 16 || f_ac.gu_type == 17 || f_ac.gu_type == 18 ||
                              f_ac.gu_type == 21 || f_ac.gu_type == 22 || f_ac.gu_type == 23 || f_ac.gu_type == 29)) {
@@ -5179,6 +5183,15 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         auto grouped = [&](const unsigned long long* gp, const int32_t* gs, const int32_t* gn, int64_t gy, float* dst_buf,
                            bool vram) {
             if (lay.native) {
+                if (strata::kernels::cpu::expert_layout_has_asym() && strata::kernels::cpu::expert_layer_is_asym((int) l)) {
+                    const auto& f = lay.fmt[(size_t) l];
+                    const int ut = strata::kernels::cpu::native_up_type(f);
+                    NativeAsymLayout AL = native_expert_asym_layout(f.gu_type, ut, f.d_type, f.n_embd, f.n_ff);
+                    if (f.had_d) { AL.had_block = f.had_block; AL.d_signs = had_sh_; }
+                    const auto* x = nat_xq_ + (size_t) tb * (N / 32) * 36;
+                    native_expert_grouped_asym(AL, gp, gs, gn, p_dst, p_tok, cap, cap, x, hit_scratch_, dst_buf, cs, gy);
+                    return;
+                }
                 auto launch_native = [&](const NativeExpertLayout& L) {
                     const auto* x = nat_xq_ + (size_t) tb * (N / 32) * 36;
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER

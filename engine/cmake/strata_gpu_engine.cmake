@@ -104,6 +104,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/tree_verify_kernels.cu
                           src/kernels/cuda/dflash2.cu
                           src/kernels/cuda/iq_kernels.cu
+                          src/kernels/cuda/iq_asym_kernels.cu
                           src/kernels/cuda/rdna_gr.cu
                           src/kernels/cuda/rdna_mmvq.cu
                           src/kernels/cuda/megakernel_gdn.cu
@@ -471,6 +472,16 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(expert_layout_test PRIVATE strata_engine)
     add_test(NAME expert_layout_test COMMAND expert_layout_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/native_experts)
     set_tests_properties(expert_layout_test PROPERTIES TIMEOUT 60)
+    add_executable(unsloth_ud35_test tests/core/unsloth_ud35_test.cpp)
+    target_link_libraries(unsloth_ud35_test PRIVATE strata_engine)
+    add_test(NAME unsloth_ud35_test COMMAND unsloth_ud35_test)
+    set_tests_properties(unsloth_ud35_test PROPERTIES TIMEOUT 60)
+    if(STRATA_ENABLE_CUDA)
+      add_executable(unsloth_ud35_gpu_test tests/cuda/unsloth_ud35_gpu_test.cpp)
+      target_link_libraries(unsloth_ud35_gpu_test PRIVATE strata_engine)
+      add_test(NAME unsloth_ud35_gpu_test COMMAND unsloth_ud35_gpu_test)
+      set_tests_properties(unsloth_ud35_gpu_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
     # #326: a native pack's BF16 (--compat-bf16) PLE key stays in the arena; a quantized key row loads as before
     add_executable(native_dense_ple_key_test tests/core/native_dense_ple_key_test.cpp)
     target_link_libraries(native_dense_ple_key_test PRIVATE strata_engine)
