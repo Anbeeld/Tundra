@@ -1,0 +1,100 @@
+<h1 align="center">Research in Tundra</h1>
+<p align="center"><b>Ideas from papers and labs that already run on your RTX 30 card, with what we measured and what we did not.</b></p>
+<p align="center"><a href="../README.md">← Back to Tundra</a> · <a href="../downstream/docs/BENCHMARKS.md">Benchmarks</a> · <a href="MODELS.md">All Models</a></p>
+
+Everything on this page is in the released code. Each entry says what it gives you, how to turn it on, and how far the evidence goes. Numbers come from RTX 3090 cards on Linux with CUDA 12.8. Where a test used a memory limit on a 24 GB card and not a physical 12 GB card, we say so.
+
+## At a glance
+
+| Technique | Models | Measured Win | Flag / Default | Reference |
+| --- | --- | --- | --- | --- |
+| [Unsloth Dynamic v3.5 and DFlash-2](#unsloth-dynamic-v35-and-dflash-2) | Qwen4-35B-A3B | A 248,000-token prompt inside a 12 GiB budget: 11,846 MiB peak, 164.8 tok/s decode | `python configs/prepare.py ud`, loads as is | [Unsloth weights](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) |
+| [Batch-invariant RMSNorm](#batch-invariant-rmsnorm) | Qwen4-35B-A3B, Qwen3.8-Flash-Next, Mistral 5 Nano | 350 of 350 kernel checks bit-identical, up to 16 tokens per pass on Qwen4 and 8 on Flash-Next | Always on | [Thinking Machines article](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/) |
+| [Packed token embeddings](#packed-token-embeddings) | Muse-Glimmer 1.5 30B | 1.80 GiB less VRAM for the token table, speed within 0.3% | Automatic for a `Q4_K` table, `--ubatch N` | [Runner notes](../engine/src/glimmer/sm86/README.md) |
+| [Reasoning control vectors](#reasoning-control-vectors) | Muse-Glimmer, Qwen4, Flash-Next, Inkling 2 Mini, Mistral 5 Nano | 19.9% fewer thinking tokens on a test problem in Tundra | `--cvec FILE`, `--cvec-gate think` by default | [The Halt Vector](https://arxiv.org/abs/2608.28859v2) (related work) |
+| [Ampere kernel and quantization stack](#ampere-kernel-and-quantization-stack) | All seven families | 0 register spills across 353 profiled kernels | Built in | [How it works](HOW_IT_WORKS.md), [Quants](QUANTS.md) |
+
+## Unsloth Dynamic v3.5 and DFlash-2
+
+**What you get.** The smallest Unsloth Dynamic builds of Qwen4 load directly, together with Unsloth's own DFlash-2 draft model. That is what lets a 35B model keep a 256K-token window inside a 12 GiB memory budget.
+
+**How it works.** Unsloth Dynamic mixes several bit widths inside one model, and in the low-bit builds two halves of the same expert can use different formats. Tundra's weight packer and its CPU and CUDA kernels now accept that mix for `UD-IQ1_S`, `UD-IQ1_M`, `UD-IQ2_XXS` and `UD-IQ2_XS`. The DFlash-2 drafter is read straight from its GGUF file, with its metadata and layer count checked at load.
+
+**What we measured.** Qwen4 `UD-IQ2_XS` with DFlash-2 and an 8-bit KV cache, on an RTX 3090 held to a strict 12,288 MiB budget:
+
+- 131,072-token prompt: 5,812 tok/s prefill, 162.4 tok/s decode.
+- 248,000-token prompt: 5,092 tok/s prefill, 164.8 tok/s decode, 11,846 MiB peak.
+- With the full 24 GB: 189.9 tok/s decode after a 248,000-token prompt, 21,917 MiB peak.
+
+**Limits.** The 12 GiB rows are single runs with 128 output tokens, and the limit was enforced on a 24 GB card. The second weight file (10.7 GiB) stays in system RAM. Flash-Next has only kernel tests for these formats so far.
+
+**Try it.** See the 12 GB quick start in the [Qwen4 guide](models/qwen4-35b-a3b.md).
+
+## Batch-invariant RMSNorm
+
+**What you get.** The same numbers whether the model checks one token or sixteen at once. Speculative decoding checks several draft tokens in one pass, so without this a draft could be accepted or rejected differently depending on how wide the pass was.
+
+**How it works.** Floating-point sums depend on the order of the additions. A kernel that handles several rows at once tends to add in a different order than a kernel that handles one row, and the results drift apart in the last bits. Tundra now keeps the one-row order for every row in the normalization step (RMSNorm) and in the fused read of the model's parallel residual streams that follows it. Wider passes are cut into slices of at most eight tokens that follow the same order. The idea is described in the Thinking Machines article [Defeating Nondeterminism in LLM Inference](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/).
+
+**What we measured.** On an RTX 3090, 350 of 350 kernel checks matched the one-token result bit for bit, with no fallback to the old path. The Qwen4 build was checked up to 16 tokens at once and the Flash-Next build up to 8.
+
+**Limits.**
+
+- These are kernel tests on synthetic inputs, and the 350 checks cover the Qwen4 and Flash-Next builds. We have not run a whole-model quality comparison.
+- Speed was timed on this step alone. On Qwen4 in the usual Ampere mode it got 15 to 16% faster at 16 tokens. On Flash-Next it got 2.6 to 2.9% slower at 8 tokens.
+- It makes one step independent of batch width. It does not make whole answers identical across different settings or cards.
+
+**Try it.** Nothing to set. It is on for [Qwen4](models/qwen4-35b-a3b.md), [Flash-Next](models/qwen3.8-flash-next.md) and the output normalization of [Nano](models/mistral-5-nano-95b.md).
+
+## Packed token embeddings
+
+**What you get.** More free VRAM on Muse-Glimmer, and a prefill setting that trims memory further on small cards.
+
+**How it works.** The token table turns each input token into a vector. It is large, and it is usually stored in BF16. When a GGUF stores the table in the 4-bit `Q4_K` format, Tundra keeps it packed on the GPU and unpacks only the rows a prompt needs, with a kernel written for `sm_86`. Separately, `--ubatch N` sets how many prompt tokens are read per step. A smaller step needs a smaller work buffer.
+
+**What we measured.** Muse-Glimmer 1.5 30B on an RTX 3090:
+
+- The `Q4_K` table is 1,843.64 MiB (1.80 GiB) smaller than the BF16 one. Without the drafter, speed stayed within 0.3%.
+- `--ubatch 128` saves 84.5 MiB against the default 512 and reads the prompt 13.7 to 15.1% slower.
+- With a 12 GiB budget, a 4-bit KV cache, `--ubatch 128` and no drafter, a 262,144-token window ran in 11,672 MiB and decoded at 52.3 tok/s after a 250,000-token prompt.
+
+**Limits.** The public Glimmer download stores the table in BF16, so the saving applies only to a GGUF that already has a `Q4_K` table. The 12 GiB figures come from a 24 GB card with a memory budget. The model and its drafter together need about 12,350 MiB, so the drafter is off in that setup.
+
+**Try it.** `bin/tundra serve --config glimmer.json --specdec off --kv-type q4 --ubatch 128`. More in the [Muse-Glimmer guide](models/muse-glimmer-1.5-30b.md).
+
+## Reasoning control vectors
+
+**What you get.** A way to nudge how a model thinks without retraining it. The first use is shorter thinking: the model reaches its answer with fewer reasoning tokens.
+
+**How it works.** A control vector is a small file with one direction per layer. Tundra adds it to the model's internal state while it runs. Two things are new. The vector is added, not projected out, so it can push the model toward a behaviour. And it has a gate: by default it is active only while the model is thinking, and only after the first 1,024 thinking tokens, so short answers are untouched. The prompt cache and speculative checks keep track of each request's vector, so a steered chat and a plain chat never share state.
+
+| Flag | What it does |
+| --- | --- |
+| `--cvec FILE[:SCALE]` | Load the vector, with an optional strength |
+| `--cvec-gate think` or `always` | Apply only while thinking (default) or all the time |
+| `--cvec-start N` | Thinking tokens to wait before it switches on (default 1,024) |
+| `--cvec-deadline N` | Optional token window for wrapping up the thinking (default off) |
+| `--cvec-layers A:B` | Limit the vector to a range of layers |
+
+**What we measured.**
+
+- In Tundra, on Muse-Glimmer: one math problem went from 3,963 to 3,174 thinking tokens (19.9% fewer). The gate, the prompt cache, tool calls and vision were each checked with the vector loaded.
+- In a separate evaluation outside Tundra, on the full-precision model with 160 problems: 48.2% fewer output tokens on average. GPQA Diamond accuracy moved from 82.9% to 91.4% on 70 questions, which is not statistically significant at that size. AIME25 moved from 93.3% to 90.0%.
+- The same vector on quantized models cut tokens by 44.6 to 45.6%. At 4 bits overall accuracy held (94.3% to 94.6%). At 2 to 3 bits competition math lost about 10 points.
+
+**Limits.** The reasoning vector from these tests is about 679 KB and is not in a public download yet. You can use the mechanism today with your own vector. Results from the evaluation do not carry over to other models automatically. Hy4.1-Flash takes projection vectors only, and DeepSeek-V4.1-Flash takes none.
+
+**Related work.** Steering the end of a reasoning phase is an active research topic, for example [The Halt Vector](https://arxiv.org/abs/2608.28859v2) and [RIFT](https://arxiv.org/abs/2612.11290v1). Tundra's vector was fitted separately, and those papers' results are not ours.
+
+## Ampere kernel and quantization stack
+
+**What you get.** Kernels written for the cards you own, not for the newest generation. That is where the headline speeds on the [benchmarks page](../downstream/docs/BENCHMARKS.md) come from.
+
+- **Compiled for `sm_86` and `sm_80`.** Every model family has CUDA 12.8 kernels built for RTX 30 cards and the A100. In a trace of 35,207 launches of 353 kernels on an RTX 3090, none spilled registers to memory. The trace did not cover Inkling. See [how we check it](../downstream/docs/BENCHMARKS.md#spillgate-and-cupti).
+- **Low-bit weights without unpacking.** The engine computes directly on packed weights, from 2-bit and 3-bit GSQ-RCO files to `Q4_K`, `Q8_0` and MXFP4. Formats and their kernels are listed in [Quants](QUANTS.md).
+- **A selectable KV cache.** `--kv-type` stores the chat memory in `fp16`, `bf16`, `fp8`, `q8` or `q4`. Smaller formats are what make 256K windows fit.
+- **Guess, then check.** Draft models (DFlash-2, DFly2.1, DSpark, MTP) propose tokens that the big model verifies in one pass. [How it works](HOW_IT_WORKS.md) explains it in plain words.
+- **Models larger than VRAM.** Hot experts stay on the GPU, the rest come from RAM or NVMe. See [Hardware and profiles](../downstream/docs/HARDWARE.md).
+- **Credits.** Where the Ampere code comes from is listed in [Ampere code origins](AMPERE_HARVEST_ATTRIBUTION.md).
+
+Want the numbers for one model? Open its guide: [Qwen4-35B-A3B](models/qwen4-35b-a3b.md) · [Muse-Glimmer 1.5 30B](models/muse-glimmer-1.5-30b.md) · [Qwen3.8-Flash-Next](models/qwen3.8-flash-next.md) · [Hy4.1-Flash](models/hy4.1-flash.md) · [Inkling 2 Mini](models/inkling-2-mini.md) · [Mistral 5 Nano](models/mistral-5-nano-95b.md) · [DeepSeek-V4.1-Flash](models/deepseek-v4.1-flash.md)

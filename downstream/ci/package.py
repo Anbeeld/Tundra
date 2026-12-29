@@ -145,6 +145,10 @@ def stage_guides(folder, revision):
     sync = "downstream/sync/sync.sh"
     readme = readme.replace(f"]({glimmer})", "](README.glimmer.md)")
     readme = readme.replace(f"]({sync})", f"]({src}/blob/{revision}/{sync})")
+    # The model cards and the research page are read on GitHub at this revision.
+    for page in ("docs/models/", "docs/RESEARCH.md"):
+        readme = readme.replace(f"]({page}", f"]({src}/blob/{revision}/{page}")
+        readme = readme.replace(f'href="{page}', f'href="{src}/blob/{revision}/{page}')
     (folder / "README.tundra.md").write_text(readme, encoding="utf-8")
 
     docs = Path("downstream/docs")

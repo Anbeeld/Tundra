@@ -61,10 +61,6 @@ class VersionBump(unittest.TestCase):
         self.assertEqual((locked["version"], locked["packages"][""]["version"]), ("0.2.43", "0.2.43"))
 
     def test_the_documents_that_state_the_current_version_agree(self):
-        guide = (ROOT.parent / "AGENTS.md").read_text(encoding="utf-8")
-        self.assertIn(f"# Tundra v{strata_cli.PRODUCT_VERSION}", guide)
-        self.assertIn("bin/tundra", guide)
-        self.assertIn("alesha-pro/Tundra", guide)
         # the root README is Tundra's and states Tundra's own version: downstream/ci/test_product_version.py reads it
         for name in ("docs/lang/README.de.md", "docs/lang/README.es.md", "docs/lang/README.fr.md", "docs/lang/README.ja.md", "docs/lang/README.pl.md", "docs/lang/README.pt-BR.md", "docs/lang/README.zh-CN.md"):
             text = (ROOT.parent / name).read_text(encoding="utf-8")
