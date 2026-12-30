@@ -73,8 +73,10 @@ sys.path.insert(0, str(ROOT))   # run as a script (run-<model>.bat) as well as a
 from strata_control import brand_names as brand
 brand.init_env()
 from serve.server_parts.anthropic_api import (  # noqa: F401  (moved unchanged, file split)
+    PING_FRAME,
     THINKING_SIGNATURE,
     anthropic_collect,
+    tool_use_id,
 )
 from serve.server_parts.base import (  # noqa: F401  (moved unchanged, file split)
     ANSWER_RESERVE_MIN,
@@ -9667,7 +9669,7 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
                 yield from close()
             index += 1
             open_kind = want
-            block = {"type": "tool_use", "id": ev.call.id if ev.call else "", "name":
+            block = {"type": "tool_use", "id": tool_use_id(ev.call.id) if ev.call else "", "name":
                      ev.call.name if ev.call else "", "input": {}}
             yield "content_block_start", {"type": "content_block_start", "index": index, "content_block": block}
             if ev_kind != "tool_start":
@@ -11643,7 +11645,7 @@ def make_handler(svc: Service):
             try:
                 for item in events:
                     if item is None:
-                        self.wfile.write(b": keep-alive\n\n")
+                        self.wfile.write(PING_FRAME)
                     else:
                         name, e = item
                         self.wfile.write(f"event: {name}\n".encode() + b"data: " +
