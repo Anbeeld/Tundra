@@ -845,6 +845,21 @@ void test_compatibility() {
         moe_3d.tensor("blk.0.ffn_gate_exps.weight.lora_a", {8, 4, 2}, kTensorF16, Image(128, 0));
         moe_3d.tensor("blk.0.ffn_gate_exps.weight.lora_b", {4, 8, 2}, kTensorF16, Image(128, 0));
         CHECK(compat(moe_3d, ModuleKind::LoraAdapter) == CompatCode::InvalidTensor);
+        auto two = base_model();
+        two.expert_count = 2;
+        two.expert_used_count = 1;
+        two.expert_ff = 9;
+        CHECK(compat(moe_3d, ModuleKind::LoraAdapter, two) == CompatCode::InvalidTensor);
+        two.expert_ff = 8;
+        moe_3d.f32("adapter.lora.alpha.blk.0.ffn_gate_exps.weight", 4.0f);
+        CHECK(compat(moe_3d, ModuleKind::LoraAdapter, two) == CompatCode::Ok);
+        auto duplicate_scale = moe_3d;
+        duplicate_scale.f32("blk.0.ffn_gate_exps.weight.lora_alpha", 4.0f);
+        CHECK(compat(duplicate_scale, ModuleKind::LoraAdapter, two) == CompatCode::InvalidTensor);
+        CHECK(inspect(moe_3d.build(), m).ok() && m.lora_max_rank == 4);
+        moe_3d.tensor("blk.0.attn_q.weight.lora_a", {8, 4, 2}, kTensorF16, Image(128, 0));
+        moe_3d.tensor("blk.0.attn_q.weight.lora_b", {4, 8, 2}, kTensorF16, Image(128, 0));
+        CHECK(compat(moe_3d, ModuleKind::LoraAdapter, two) == CompatCode::InvalidTensor);
 
         // P1-C: empty general.architecture key on a LoRA adapter is malformed.
         Gguf empty_arch;

@@ -5,7 +5,7 @@
 // explicit FP64 host reference across T = {1, 4, 8, 16, 129},
 // r = {4, 8, 16, 32, 64}, F32/F16/BF16 weights and F32/F16/BF16 activations.
 
-#include "tundra/gpu_plugins/lora_gpu.hpp"
+#include "tundra/gpu_plugins/lora_expert.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -548,6 +548,174 @@ void test_stacking_lanes_epilogue_and_cuda_graph() {
     std::printf("stacking, Main+SharedAux concurrency, GDN epilogue, and CUDA Graph replay passed\n");
 }
 
+void test_routed_activation() {
+    constexpr int rows = 9, ff = 640;
+    CudaStream stream;
+    const auto g = make_vals(rows * ff, 0.075f, 1);
+    const auto u = make_vals(rows * ff, 0.125f, 2);
+    DevBuf<float> gate(g.size()), up(u.size()), act(u.size());
+    DevBuf<uint8_t> hq(rows * (ff / 32) * 36);
+    DevBuf<int32_t> start(3), groups(1);
+    gate.upload(g);
+    up.upload(u);
+    start.upload({2, 4, 8});
+    groups.upload({2});
+    act.upload(std::vector<float>(u.size(), 42.0f));
+    hq.upload(std::vector<uint8_t>(hq.count, 37));
+    cuda_check(routed_activation(gate.ptr, up.ptr, act.ptr, hq.ptr, start.ptr, groups.ptr, rows, ff, stream), "SwiGLU");
+    stream.sync();
+    const auto h = act.download();
+    const auto bytes = hq.download();
+    for (int i = 0; i < rows * ff; i += 32) {
+        const bool active = i >= 2 * ff && i < 8 * ff;
+        const auto* block = bytes.data() + (i / 32) * 36;
+        if (!active) {
+            for (int j = 0; j < 36; ++j) REQUIRE(block[j] == 37);
+            for (int j = 0; j < 32; ++j) REQUIRE(h[i + j] == 42.0f);
+            continue;
+        }
+        float peak = 0;
+        for (int j = i; j < i + 32; ++j) {
+            const double ref = g[j] * double(u[j]) / (1.0 + std::exp(-double(g[j])));
+            REQUIRE(std::fabs(h[j] - ref) < 1e-6);
+            peak = (std::max)(peak, std::fabs(h[j]));
+        }
+        for (int j = 0; j < 32; ++j)
+            REQUIRE(static_cast<int8_t>(block[4 + j]) == std::round(h[i + j] / (peak / 127.0f)));
+    }
+}
+
+void test_routed(int E, int K, int width, int ff) {
+    const bool full_width = width >= 2048;
+    int cases = 0;
+    const LoraTarget targets[] = {LoraTarget::MoeGateExps, LoraTarget::MoeUpExps, LoraTarget::MoeDownExps};
+    CudaStream stream;
+    LoraBankGPU bank;
+    std::string err;
+    double max_error = 0;
+    for (auto dt : {LoraDType::F16, LoraDType::BF16, LoraDType::F32}) {
+        for (int rank : {4, 8, 16, 32}) {
+            if (full_width && (dt != LoraDType::F16 || rank != 4)) continue;
+            std::vector<LoraAdapterData> adapters(2);
+            for (int a = 0; a < 2; ++a) {
+                auto& ad = adapters[a];
+                ad.alpha = static_cast<float>(rank);
+                ad.user_scale = a ? 0.5f : 0.7f;
+                for (auto target : targets) {
+                    const int seed = a + 5 * static_cast<int>(target);
+                    const bool down = target == LoraTarget::MoeDownExps;
+                    auto p = make_pair(0, target, down ? ff : width, down ? width : ff, rank, dt, dt, seed);
+                    p.n_experts = E;
+                    p.a_bytes = encode_weights(make_vals(E * rank * p.n_in, 0.01f, seed), dt);
+                    p.b_bytes = encode_weights(make_vals(E * rank * p.n_out, 0.01f, seed + 1), dt);
+                    if (!a) std::fill_n(p.a_bytes.begin(), rank * p.n_in * lora_dtype_bytes(dt), 0);
+                    ad.pairs.push_back(std::move(p));
+                }
+            }
+            REQUIRE(bank.init(adapters, 1, err, K));
+            REQUIRE(bank.has_moe_exps(0) && !bank.has_moe_exps(1));
+            REQUIRE(bank.active_pair_count() == 6);
+            for (int t : {1, 4, 8, 16, 129}) {
+                if (full_width && t > 4) continue;
+                ++cases;
+                const int rows = t * K;
+                DevBuf<int32_t> ids(rows), dst(rows), tok(rows), bounds(2), count(1);
+                std::vector<int32_t> d(rows), tokens(rows), e(rows);
+                for (int i = 0; i < rows; ++i) {
+                    d[i] = rows - 1 - i;
+                    tokens[i] = d[i] / K;
+                }
+                dst.upload(d);
+                tok.upload(tokens);
+                bounds.upload({2, rows});
+                count.upload({1});
+                const auto x = make_vals(t * width, 0.017f, 3);
+                const auto act = make_vals(rows * ff, 0.015f, 4);
+                DevBuf<float> dx(x.size()), dh(act.size()), gate(rows * ff), up(rows * ff), down(rows * width);
+                dx.upload(x);
+                dh.upload(act);
+                DevBuf<float>* outputs[] = {&gate, &up, &down};
+                for (int layout : {0, 1, 2}) {
+                    const bool sorted = layout != 0;
+                    const bool prompt = layout == 2;
+                    RoutedRows plan{ids.ptr, rows, K};
+                    if (sorted) plan = {ids.ptr, rows, K, tok.ptr, dst.ptr, bounds.ptr, count.ptr};
+                    cuda_check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal), "capture");
+                    if (prompt) {
+                        // The reverse permutation is its own inverse. Grouped prompt
+                        // down rows stay sorted until the model's weighted combine.
+                        PromptExpertScratch scratch{};
+                        PromptExpertBatch batch{};
+                        batch.count = 1;
+                        batch.bounds[0] = 2;
+                        batch.bounds[1] = rows;
+                        cuda_check(bank.prepare_prompt(scratch, ids.ptr, dst.ptr, rows, width, ff, stream), "sort prompt");
+                        cuda_check(bank.upload_batch(scratch.plan, batch, stream), "group bounds");
+                        plan = {scratch.sorted_ids, rows, K, tok.ptr, scratch.identity,
+                                scratch.plan->bounds, &scratch.plan->count};
+                    }
+                    for (int j = 0; j < 3; ++j)
+                        cuda_check(bank.apply_moe(0, targets[j], plan, j == 2 ? dh.ptr : dx.ptr,
+                            j == 2 ? ff : width, outputs[j]->ptr, j == 2 ? width : ff, stream), "routed");
+                    cudaGraph_t graph = nullptr;
+                    cudaGraphExec_t exec = nullptr;
+                    cuda_check(cudaStreamEndCapture(stream, &graph), "end capture");
+                    cuda_check(cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0), "instantiate");
+                    for (int replay = 0; replay < 2; ++replay) {
+                        for (int i = 0; i < rows; ++i)
+                            e[i] = i % 7 == 1 ? E - 1 : ((i * 71 + 13 * replay) % E);
+                        e[2] = -1;
+                        e[3] = E;
+                        ids.upload(e);
+                        for (auto* output : outputs) output->upload(std::vector<float>(output->count, 0.125f));
+                        cuda_check(cudaGraphLaunch(exec, stream), "replay");
+                        stream.sync();
+                        for (int j = 0; j < 3; ++j) {
+                            const auto y = outputs[j]->download();
+                            std::vector<double> ref(y.size(), 0.125);
+                            for (const auto& ad : adapters) {
+                                const auto& p = ad.pairs[j];
+                                for (int i = sorted ? 2 : 0; i < rows; ++i) {
+                                    const int slot = sorted ? d[i] : i;
+                                    const int expert = e[slot];
+                                    if (expert < 0 || expert >= E) continue;
+                                    const auto* v = j == 2 ? act.data() + i * ff : x.data() + slot / K * width;
+                                    std::vector<double> a(rank);
+                                    for (int k = 0; k < rank; ++k)
+                                        for (int c = 0; c < p.n_in; ++c)
+                                            a[k] += v[c] * decode_weight_f64(p.a_bytes, dt, (expert * rank + k) * p.n_in + c);
+                                    for (int o = 0; o < p.n_out; ++o) {
+                                        double b = 0;
+                                        for (int k = 0; k < rank; ++k)
+                                            b += a[k] * decode_weight_f64(p.b_bytes, dt, (expert * p.n_out + o) * rank + k);
+                                        ref[(j == 2 && !prompt ? slot : i) * p.n_out + o] += b * ad.pair_effective_scale(p);
+                                    }
+                                }
+                            }
+                            for (std::size_t i = 0; i < y.size(); ++i) {
+                                const double error = std::fabs(y[i] - ref[i]);
+                                REQUIRE(error < 3e-5);
+                                max_error = (std::max)(max_error, error);
+                            }
+                        }
+                    }
+                    cuda_check(cudaGraphExecDestroy(exec), "destroy exec");
+                    cuda_check(cudaGraphDestroy(graph), "destroy graph");
+                }
+            }
+            auto& p = adapters.front().pairs.front();
+            p.a_bytes.assign(p.a_bytes.size(), 0);
+            p.b_bytes.assign(p.b_bytes.size(), 0);
+            p.a_bytes.front() = p.b_bytes.back() = 1; // disjoint slices
+            adapters.resize(1);
+            adapters.front().pairs.resize(1);
+            REQUIRE(bank.init(adapters, 1, err) && !bank.active() && !bank.device_bytes());
+        }
+    }
+    std::printf("routed LoRA, E=%d K=%d %dx%d, %d cases x 3 layouts x 2 graph replays, max FP64 error %.9g\n",
+                E, K, width, ff, cases, max_error);
+}
+
 } // namespace
 
 int main() {
@@ -560,6 +728,10 @@ int main() {
 
     test_inactive_and_zero_scale();
     test_parity_matrix();
+    test_routed_activation();
+    test_routed(256, 8, 64, 32);
+    test_routed(256, 8, 2048, 512);
+    test_routed(512, 10, 2560, 640);
     test_stacking_lanes_epilogue_and_cuda_graph();
     std::printf("lora_gpu_test: ALL CHECKS PASSED\n");
     return 0;

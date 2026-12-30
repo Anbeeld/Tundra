@@ -189,6 +189,7 @@ struct ModelGeometry {
     int expert_count = 0;       // 0 for a dense model
     int expert_used_count = 0;  // experts routed per token
     int vocab_size = 0;         // 0 when unknown
+    int expert_ff = 0;          // expert_feed_forward_length, 0 when unknown
     [[nodiscard]] bool is_moe() const noexcept { return expert_count > 0; }
 };
 

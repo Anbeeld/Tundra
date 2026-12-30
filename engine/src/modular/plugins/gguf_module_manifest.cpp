@@ -6,6 +6,7 @@
 // checked against the bytes that remain before it is used.
 
 #include "tundra/plugins/gguf_module_manifest.hpp"
+#include "tundra/core/lora.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -600,7 +601,7 @@ private:
             for (const ManifestTensor& tensor : out_.tensors) {
                 if (tensor.name.size() > 7 &&
                     tensor.name.compare(tensor.name.size() - 7, 7, ".lora_a") == 0 &&
-                    tensor.n_dims == 2 && tensor.dims[1] <= static_cast<std::uint64_t>(kIntFieldMax)) {
+                    (tensor.n_dims == 2 || tensor.n_dims == 3) && tensor.dims[1] <= static_cast<std::uint64_t>(kIntFieldMax)) {
                     const auto r = static_cast<std::int32_t>(tensor.dims[1]);
                     if (r > out_.lora_max_rank) out_.lora_max_rank = r;
                 }
@@ -836,6 +837,10 @@ ModelGeometry geometry_from_manifest(const ModuleManifest& base) {
     geometry.expert_count = clamp_to_int(base.expert_count);
     geometry.expert_used_count = clamp_to_int(base.expert_used_count);
     geometry.vocab_size = clamp_to_int(base.vocab_size);
+    if (const auto* width = base.find(base.architecture + ".expert_feed_forward_length")) {
+        std::int64_t value = 0;
+        if (width->to_int64(value)) geometry.expert_ff = clamp_to_int(value);
+    }
     return geometry;
 }
 
@@ -1072,21 +1077,12 @@ private:
             const ManifestTensor* b = nullptr;
         };
         std::unordered_map<std::string, PairInfo> pairs;
+        std::uint64_t expert_ff = base_.expert_ff > 0 ? static_cast<std::uint64_t>(base_.expert_ff) : 0;
         for (const ManifestTensor& tensor : module_.tensors) {
             const bool ok_type = tensor.type == kTensorF32 || tensor.type == kTensorF16 || tensor.type == kTensorBF16;
             if (!ok_type) {
                 fail(CompatCode::InvalidTensor,
                      "tensor '" + tensor.name + "' must be F32, F16 or BF16");
-                return;
-            }
-            if (tensor.n_dims == 3 || tensor.name.find("_exps") != std::string::npos) {
-                fail(CompatCode::InvalidTensor,
-                     "tensor '" + tensor.name + "' is a 3D MoE expert LoRA tensor, not supported in Phase 1");
-                return;
-            }
-            if (tensor.n_dims < 1 || tensor.n_dims > 2) {
-                fail(CompatCode::InvalidTensor,
-                     "tensor '" + tensor.name + "' must be a 2D LoRA matrix");
                 return;
             }
             bool is_a = false;
@@ -1102,6 +1098,29 @@ private:
                      "tensor '" + tensor.name + "' must end with .lora_a or .lora_b");
                 return;
             }
+            int32_t layer = -1;
+            const auto suffix = core::lora_detail::parse_blk_layer_prefix(base_name, layer)
+                ? base_name.substr(base_name.find('.', 4) + 1) : std::string{};
+            const bool down = suffix == "ffn_down_exps.weight" || suffix == "ffn_down_exps";
+            const bool expert = down || suffix == "ffn_gate_exps.weight" || suffix == "ffn_up_exps.weight" ||
+                                suffix == "ffn_gate_exps" || suffix == "ffn_up_exps";
+            if (expert != core::lora_detail::is_moe_expert_tensor_name(base_name) ||
+                (expert ? (tensor.n_dims != 3 || base_.expert_count <= 0 ||
+                           tensor.dims[2] != static_cast<uint64_t>(base_.expert_count) ||
+                           (is_a != down && base_.hidden_dim > 0 &&
+                            tensor.dims[is_a ? 0 : 1] != static_cast<uint64_t>(base_.hidden_dim)))
+                        : (tensor.n_dims != 2 && (is_a || tensor.n_dims != 1)))) {
+                fail(CompatCode::InvalidTensor, "invalid LoRA shape for '" + tensor.name + "'");
+                return;
+            }
+            if (expert && is_a == down) {
+                const auto ff = tensor.dims[is_a ? 0 : 1];
+                if (expert_ff && ff != expert_ff) {
+                    fail(CompatCode::InvalidTensor, "wrong expert feed-forward width for '" + tensor.name + "'");
+                    return;
+                }
+                expert_ff = ff;
+            }
             if (base_.layer_count > 0 && base_name.rfind("blk.", 0) == 0) {
                 const std::size_t dot = base_name.find('.', 4);
                 if (dot != std::string::npos && dot > 4) {
@@ -1115,6 +1134,7 @@ private:
                     }
                 }
             }
+            if (expert && !base_name.ends_with(".weight")) base_name += ".weight";
             PairInfo& info = pairs[base_name];
             if ((is_a && info.a != nullptr) || (!is_a && info.b != nullptr)) {
                 fail(CompatCode::InvalidTensor,
@@ -1124,6 +1144,24 @@ private:
             if (is_a) info.a = &tensor;
             else info.b = &tensor;
         }
+        std::unordered_set<std::string> overrides;
+        for (const auto& value : module_.values) {
+            std::string name;
+            if (value.key.starts_with("adapter.lora.alpha.")) name = value.key.substr(19);
+            else if (value.key.ends_with(".lora_alpha")) name = value.key.substr(0, value.key.size() - 11);
+            else continue;
+            if (!pairs.count(name) && !name.ends_with(".weight")) name += ".weight";
+            std::int64_t ival = 0;
+            double alpha = 0;
+            if (value.type == GgufValueType::Float32 || value.type == GgufValueType::Float64) alpha = value.f64;
+            else if ((value.type == GgufValueType::UInt32 || value.type == GgufValueType::Int32) &&
+                     value.to_int64(ival)) alpha = static_cast<double>(ival);
+            if (!pairs.count(name) || !overrides.insert(name).second || !(alpha > 0) ||
+                alpha > (std::numeric_limits<float>::max)() || !(static_cast<float>(alpha) > 0)) {
+                fail(CompatCode::InvalidTensor, "invalid LoRA alpha override for '" + name + "'");
+                return;
+            }
+        }
         for (const auto& entry : pairs) {
             if (entry.second.a == nullptr || entry.second.b == nullptr) {
                 fail(CompatCode::InvalidTensor,
@@ -1132,7 +1170,7 @@ private:
             }
             const ManifestTensor& a = *entry.second.a;
             const ManifestTensor& b = *entry.second.b;
-            if (a.n_dims != 2 || a.dims[1] == 0 || a.dims[1] > 256 || b.dims[0] != a.dims[1]) {
+            if (a.dims[1] == 0 || a.dims[1] > core::kMaxLoraRank || b.dims[0] != a.dims[1]) {
                 fail(CompatCode::InvalidTensor,
                      "LoRA pair '" + entry.first + "' has incompatible rank dimensions");
                 return;

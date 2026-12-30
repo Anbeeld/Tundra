@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-#include "tundra/gpu_plugins/lora_gpu.hpp"
+#include "tundra/gpu_plugins/lora_expert.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
+#include "strata/kernels/q8_1_finite.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +17,109 @@ namespace {
 __device__ __forceinline__ float to_f32(float v) noexcept { return v; }
 __device__ __forceinline__ float to_f32(__half v) noexcept { return __half2float(v); }
 __device__ __forceinline__ float to_f32(__nv_bfloat16 v) noexcept { return __bfloat162float(v); }
+
+// Entries are in group order until the down kernel scatters into slot order.
+// All bounds and expert IDs remain on the GPU throughout graph replay.
+__device__ __forceinline__ int moe_slice(RoutedRows p, int i, int count, const int32_t* map) {
+    const int dst = p.dst ? p.dst[i] : i;
+    if (static_cast<unsigned>(dst) >= static_cast<unsigned>(p.rows)) return -1;
+    const int e = p.ids[dst];
+    return static_cast<unsigned>(e) < static_cast<unsigned>(count) ? (map ? map[e] : e) : -1;
+}
+
+template<class W>
+struct alignas(2 * sizeof(W)) WeightPair { W x, y; };
+
+template<class W>
+__global__ void moe_a(RoutedRows p, const int32_t* map, int count, const W* a, const float* x,
+                      int width, int rank, bool down, float* tmp) {
+    __shared__ float sums[4];
+    const int tid = threadIdx.x;
+    const int begin = p.start ? p.start[0] : 0;
+    const int end = p.start ? p.start[*p.groups] : p.rows;
+    for (int i = begin + blockIdx.y; i < end; i += gridDim.y) {
+        const int e = moe_slice(p, i, count, map);
+        if (e < 0) continue;
+        const int t = down ? i : (p.tok ? p.tok[i] : i / p.top_k);
+        const float* v = x + static_cast<std::size_t>(t) * width;
+        const W* w = a + (static_cast<std::size_t>(e) * rank + blockIdx.x) * width;
+        float sum = 0;
+        if ((width & 1) == 0 && !(reinterpret_cast<uintptr_t>(v) & 7)) {
+            for (int j = tid; j < width / 2; j += 128) {
+                const float2 vx = reinterpret_cast<const float2*>(v)[j];
+                const auto aw = reinterpret_cast<const WeightPair<W>*>(w)[j];
+                sum = fmaf(vx.x, to_f32(aw.x), sum);
+                sum = fmaf(vx.y, to_f32(aw.y), sum);
+            }
+        } else {
+            for (int j = tid; j < width; j += 128) sum = fmaf(v[j], to_f32(w[j]), sum);
+        }
+        for (int d = 16; d; d >>= 1) sum += __shfl_down_sync(0xffffffffu, sum, d);
+        if (!(tid & 31)) sums[tid >> 5] = sum;
+        __syncthreads();
+        if (!tid) tmp[i * rank + blockIdx.x] = (sums[0] + sums[1]) + (sums[2] + sums[3]);
+        __syncthreads();
+    }
+}
+
+template<class W>
+__global__ void moe_b(RoutedRows p, const int32_t* map, int count, const W* b, float* y,
+                      int width, int rank, bool down, const float* tmp, float scale) {
+    const int o = blockIdx.x * blockDim.x + threadIdx.x;
+    if (o >= width) return;
+    const int begin = p.start ? p.start[0] : 0;
+    const int end = p.start ? p.start[*p.groups] : p.rows;
+    for (int i = begin + blockIdx.y; i < end; i += gridDim.y) {
+        const int e = moe_slice(p, i, count, map);
+        if (e < 0) continue;
+        const W* w = b + static_cast<std::size_t>(e) * rank * width + o;
+        float sum = 0;
+        for (int k = 0; k < rank; ++k) sum = fmaf(to_f32(w[k * width]), tmp[i * rank + k], sum);
+        const int dst = down && p.dst ? p.dst[i] : i;
+        float& out = y[static_cast<std::size_t>(dst) * width + o];
+        out = fmaf(scale, sum, out);
+    }
+}
+
+struct ActivationBlock {
+    half2 ds;
+    int8_t qs[32];
+};
+static_assert(sizeof(ActivationBlock) == 36);
+
+__global__ void routed_swiglu(const float* gate, const float* up, float* act, ActivationBlock* hq,
+                              const int32_t* start, const int32_t* groups, int ff) {
+    using namespace strata::kernels;
+    const int end = start[*groups] * ff;
+    for (int i = start[0] * ff + blockIdx.x * blockDim.x + threadIdx.x; i < end; i += blockDim.x * gridDim.x) {
+        const float g = gate[i];
+        const float h = __fmul_rn(g / (1.0f + __expf(-g)), up[i]);
+        act[i] = h;
+        float amax = fabsf(h), sum = h;
+        for (int d = 16; d; d >>= 1) {
+            amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, d));
+            sum += __shfl_xor_sync(0xffffffffu, sum, d);
+        }
+        const float scale = q8_1_finite(amax / 127.0f);
+        hq[i / 32].qs[i % 32] = q8_1_quant(h, scale, amax);
+        if (!(i & 31)) hq[i / 32].ds = q8_1_ds(scale, sum);
+    }
+}
+
+__global__ void sort_ids(const int32_t* ids, const int32_t* slot, int rows, int32_t* sorted, int32_t* identity) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < rows) {
+        sorted[slot[i]] = ids[i];
+        identity[i] = i;
+    }
+}
+
+__global__ void set_batch(PromptExpertBatch* dst, PromptExpertBatch src) {
+    const int i = threadIdx.x;
+    if (i < src.count) dst->ptr[i] = src.ptr[i];
+    if (i <= src.count) dst->bounds[i] = src.bounds[i];
+    if (!i) dst->count = src.count;
+}
 
 // Step 1: tmp[t * rank + k] = sum_{i = 0}^{n_in - 1} float(x[t * x_ld + i]) * float(a[k * n_in + i])
 // Grid: (rank, chunk_tok), Block: 128 (4 warps). Zero local arrays, zero stack frame.
@@ -177,6 +281,7 @@ void LoraBankGPU::clear() noexcept {
             if (img.slab != nullptr) (void)cudaFree(img.slab);
             if (img.tmp[0] != nullptr) (void)cudaFree(img.tmp[0]);
             if (img.tmp[1] != nullptr) (void)cudaFree(img.tmp[1]);
+            if (img.moe != nullptr) (void)cudaFree(img.moe);
             img = DeviceImage{};
         }
         if (had_prev && prev_dev >= 0) {
@@ -184,6 +289,8 @@ void LoraBankGPU::clear() noexcept {
         }
     }
 
+    moe_rows_ = moe_width_ = moe_ff_ = 0;
+    moe_bytes_ = prompt_offset_ = 0;
     active_ = false;
     any_gdn_ab_ = false;
     model_layers_ = 0;
@@ -193,14 +300,15 @@ void LoraBankGPU::clear() noexcept {
     layer_masks_.clear();
     slot_ranges_.clear();
     entries_.clear();
-    host_slab_.clear();
+    std::vector<uint8_t>().swap(host_slab_);
     primary_device_ = -1;
     num_devices_ = 0;
 }
 
 bool LoraBankGPU::init(const std::vector<core::LoraAdapterData>& adapters,
                        int32_t model_layers,
-                       std::string& err) {
+                       std::string& err,
+                       int prompt_top_k) {
     clear();
     if (model_layers <= 0) {
         err = "LoraBankGPU::init: invalid model_layers";
@@ -218,6 +326,7 @@ bool LoraBankGPU::init(const std::vector<core::LoraAdapterData>& adapters,
     struct StagedPair {
         const core::LoraPairData* pair = nullptr;
         float eff_scale = 0.0f;
+        std::vector<int32_t> slices;
     };
     std::vector<std::vector<StagedPair>> per_slot(total_slots);
     std::size_t slab_bytes = 0;
@@ -254,9 +363,12 @@ bool LoraBankGPU::init(const std::vector<core::LoraAdapterData>& adapters,
                 static_cast<uint64_t>(pair.n_in) * static_cast<uint64_t>(pair.rank) * static_cast<uint64_t>(a_elem);
             const uint64_t want_b_bytes =
                 static_cast<uint64_t>(pair.n_out) * static_cast<uint64_t>(pair.rank) * static_cast<uint64_t>(b_elem);
-            if (a_elem == 0u || b_elem == 0u ||
-                static_cast<uint64_t>(pair.a_bytes.size()) != want_a_bytes ||
-                static_cast<uint64_t>(pair.b_bytes.size()) != want_b_bytes) {
+            const auto count = static_cast<uint64_t>((std::max)(1, pair.n_experts));
+            if (pair.n_experts < 0 || (pair.n_experts > 0) != core::is_lora_expert(pair.target) ||
+                a_elem == 0u || b_elem == 0u ||
+                want_a_bytes > pair.a_bytes.size() / count || want_b_bytes > pair.b_bytes.size() / count ||
+                static_cast<uint64_t>(pair.a_bytes.size()) != count * want_a_bytes ||
+                static_cast<uint64_t>(pair.b_bytes.size()) != count * want_b_bytes) {
                 err = adapter.path + ": payload byte size mismatch on LoRA pair '" + pair.base_name + "'";
                 clear();
                 return false;
@@ -270,14 +382,22 @@ bool LoraBankGPU::init(const std::vector<core::LoraAdapterData>& adapters,
             if (eff_scale == 0.0f) continue;
             // Filter out pairs where A or B is identically zero before populating layer/head masks,
             // so a zero-delta adapter never alters fused kernel selection or floating-point reduction order.
-            if (core::is_lora_payload_all_zero(pair.a_bytes, pair.a_type) ||
-                core::is_lora_payload_all_zero(pair.b_bytes, pair.b_type)) {
-                continue;
+            auto slices = core::lora_active_slices(pair);
+            if (slices.empty()) continue;
+            if (pair.n_experts) {
+                const bool down = pair.target == core::LoraTarget::MoeDownExps;
+                moe_width_ = (std::max)(moe_width_, down ? pair.n_out : pair.n_in);
+                moe_ff_ = (std::max)(moe_ff_, down ? pair.n_in : pair.n_out);
+                if (prompt_top_k < 0 || prompt_top_k > 64) {
+                    err = "invalid LoRA prompt top-k";
+                    clear();
+                    return false;
+                }
+                moe_rows_ = kMoePromptChunk * (std::max)(1, prompt_top_k);
             }
-
-            const std::size_t sidx = slot_index(pair.layer, pair.target);
-            per_slot[sidx].push_back(StagedPair{&pair, eff_scale});
-            slab_bytes = align16(slab_bytes) + align16(pair.a_bytes.size()) + align16(pair.b_bytes.size());
+            slab_bytes += align16(want_a_bytes * slices.size()) + align16(want_b_bytes * slices.size());
+            if (slices.size() < count) slab_bytes += align16(count * sizeof(int32_t));
+            per_slot[slot_index(pair.layer, pair.target)].push_back({&pair, eff_scale, std::move(slices)});
             max_rank_ = (std::max)(max_rank_, pair.rank);
             adapter_has_effective_pair = true;
         }
@@ -302,13 +422,38 @@ bool LoraBankGPU::init(const std::vector<core::LoraAdapterData>& adapters,
             const core::LoraPairData& p = *sp.pair;
             cursor = align16(cursor);
             const std::size_t a_off = cursor;
-            std::memcpy(host_slab_.data() + a_off, p.a_bytes.data(), p.a_bytes.size());
-            cursor = align16(cursor + p.a_bytes.size());
-            const std::size_t b_off = cursor;
-            std::memcpy(host_slab_.data() + b_off, p.b_bytes.data(), p.b_bytes.size());
-            cursor = align16(cursor + p.b_bytes.size());
-
+            const auto count = static_cast<std::size_t>((std::max)(1, p.n_experts));
+            const auto sa = p.a_bytes.size() / count, sb = p.b_bytes.size() / count;
+            const auto b_off = align16(a_off + sa * sp.slices.size());
+            cursor = align16(b_off + sb * sp.slices.size());
             PairEntry entry;
+            entry.n_experts = p.n_experts;
+            if (sp.slices.size() < count) {
+                entry.map_offset = cursor;
+                std::vector<int32_t> index(count, -1);
+                for (std::size_t j = 0; j < sp.slices.size(); ++j) index[sp.slices[j]] = static_cast<int32_t>(j);
+                std::memcpy(host_slab_.data() + cursor, index.data(), count * sizeof(int32_t));
+                cursor += align16(count * sizeof(int32_t));
+            }
+            for (std::size_t j = 0; j < sp.slices.size(); ++j) {
+                const auto e = sp.slices[j];
+                std::memcpy(host_slab_.data() + a_off + sa * j, p.a_bytes.data() + sa * e, sa);
+                auto* b = host_slab_.data() + b_off + sb * j;
+                const auto* src = p.b_bytes.data() + sb * e;
+                if (!p.n_experts) {
+                    std::memcpy(b, src, sb);
+                } else {
+                    // Transpose B once for coalesced reads across adjacent outputs.
+                    const auto bytes = core::lora_dtype_bytes(p.b_type);
+                    for (int o = 0; o < p.n_out; ++o)
+                        for (int k = 0; k < p.rank; ++k) {
+                            auto* dst = b + (static_cast<std::size_t>(k) * p.n_out + o) * bytes;
+                            const auto* v = src + (static_cast<std::size_t>(o) * p.rank + k) * bytes;
+                            if (bytes == 2) std::memcpy(dst, v, 2);
+                            else std::memcpy(dst, v, 4);
+                        }
+                }
+            }
             entry.n_in = p.n_in;
             entry.n_out = p.n_out;
             entry.rank = p.rank;
@@ -331,6 +476,16 @@ bool LoraBankGPU::init(const std::vector<core::LoraAdapterData>& adapters,
         }
     }
 
+    if (moe_rows_) {
+        moe_bytes_ = align16(static_cast<std::size_t>(moe_rows_) * max_rank_ * sizeof(float));
+        if (prompt_top_k) {
+            prompt_offset_ = moe_bytes_;
+            // Group record, two row maps, Q8 input, three float projections and Q8 activation.
+            moe_bytes_ += align16(sizeof(PromptExpertBatch)) + 2ull * moe_rows_ * sizeof(int32_t) +
+                kMoePromptChunk * (moe_width_ / 32ull) * 36 +
+                moe_rows_ * (3ull * moe_ff_ * sizeof(float) + (moe_ff_ / 32ull) * 36);
+        }
+    }
     active_ = true;
     digest_ = combined_digest;
     if (!replicate_to_current_device(err)) {
@@ -378,10 +533,95 @@ bool LoraBankGPU::replicate_to_current_device(std::string& err) {
         }
     }
 
+    if (moe_bytes_ && (ce = cudaMalloc(reinterpret_cast<void**>(&img.moe), moe_bytes_)) != cudaSuccess) {
+        (void)cudaFree(img.tmp[0]);
+        (void)cudaFree(img.tmp[1]);
+        (void)cudaFree(img.slab);
+        img = DeviceImage{};
+        err = std::string("LoraBankGPU: cudaMalloc routed scratch failed: ") + cudaGetErrorString(ce);
+        return false;
+    }
     img.ready = true;
     if (num_devices_ == 0) primary_device_ = dev;
     ++num_devices_;
     return true;
+}
+
+cudaError_t routed_activation(const float* gate, const float* up, float* act, void* hq,
+                              const int32_t* start, const int32_t* groups, int rows, int ff,
+                              cudaStream_t stream) noexcept {
+    const int blocks = (rows * ff + 255) / 256;
+    routed_swiglu<<<(std::min)(blocks, 1024), 256, 0, stream>>>(gate, up, act,
+        static_cast<ActivationBlock*>(hq), start, groups, ff);
+    return cudaGetLastError();
+}
+
+cudaError_t LoraBankGPU::apply_moe(int layer, core::LoraTarget target, RoutedRows rows,
+                                   const float* x, int n_in, float* y, int n_out, cudaStream_t stream) const noexcept {
+    if (!core::is_lora_expert(target)) return cudaErrorInvalidValue;
+    if (!has(layer, target) || !rows.rows) return cudaSuccess;
+    if (!x || !y || !rows.ids || rows.rows < 0 || rows.rows > moe_rows_ || rows.top_k <= 0 ||
+        (rows.start == nullptr) != (rows.groups == nullptr)) return cudaErrorInvalidValue;
+    int dev = -1;
+    if (const auto ce = cudaGetDevice(&dev); ce != cudaSuccess) return ce;
+    if (dev < 0 || dev >= kLoraMaxDevices || !devices_[dev].ready) return cudaErrorInvalidDevice;
+    const auto& img = devices_[dev];
+    auto* tmp = reinterpret_cast<float*>(img.moe);
+    const auto range = slot_ranges_[slot_index(layer, target)];
+    const bool down = target == core::LoraTarget::MoeDownExps;
+    for (uint32_t idx = 0; idx < range.count; ++idx) {
+        const auto& pe = entries_[range.begin + idx];
+        if (pe.n_in != n_in || pe.n_out != n_out) return cudaErrorInvalidValue;
+        const auto* map = pe.map_offset ? reinterpret_cast<const int32_t*>(img.slab + pe.map_offset) : nullptr;
+        const unsigned ny = (std::min)(rows.rows, 256);
+        const auto launch_a = [&](auto weight) {
+            using W = decltype(weight);
+            moe_a<<<dim3(pe.rank, ny), 128, 0, stream>>>(rows, map, pe.n_experts,
+                reinterpret_cast<const W*>(img.slab + pe.a_offset), x, n_in, pe.rank, down, tmp);
+        };
+        const auto launch_b = [&](auto weight) {
+            using W = decltype(weight);
+            moe_b<<<dim3((n_out + 63) / 64, ny), 64, 0, stream>>>(rows, map, pe.n_experts,
+                reinterpret_cast<const W*>(img.slab + pe.b_offset), y, n_out, pe.rank, down, tmp, pe.scale);
+        };
+        switch (pe.a_type) {
+            case core::LoraDType::F32: launch_a(float{}); break;
+            case core::LoraDType::F16: launch_a(__half{}); break;
+            case core::LoraDType::BF16: launch_a(__nv_bfloat16{}); break;
+        }
+        if (const auto ce = cudaGetLastError(); ce != cudaSuccess) return ce;
+        switch (pe.b_type) {
+            case core::LoraDType::F32: launch_b(float{}); break;
+            case core::LoraDType::F16: launch_b(__half{}); break;
+            case core::LoraDType::BF16: launch_b(__nv_bfloat16{}); break;
+        }
+        if (const auto ce = cudaGetLastError(); ce != cudaSuccess) return ce;
+    }
+    return cudaSuccess;
+}
+
+cudaError_t LoraBankGPU::prepare_prompt(PromptExpertScratch& out, const int32_t* ids, const int32_t* slot,
+                                        int rows, int width, int ff, cudaStream_t stream) const noexcept {
+    if (!prompt_offset_ || rows <= 0 || rows > moe_rows_ || width != moe_width_ || ff != moe_ff_ ||
+        width % 32 || ff % 32 || !ids || !slot) return cudaErrorInvalidValue;
+    int dev = -1;
+    if (const auto ce = cudaGetDevice(&dev); ce != cudaSuccess) return ce;
+    if (dev < 0 || dev >= kLoraMaxDevices || !devices_[dev].ready) return cudaErrorInvalidDevice;
+    auto* base = devices_[dev].moe + prompt_offset_;
+    out.plan = reinterpret_cast<PromptExpertBatch*>(base);
+    out.sorted_ids = reinterpret_cast<int32_t*>(base + align16(sizeof(PromptExpertBatch)));
+    out.identity = out.sorted_ids + moe_rows_;
+    out.xq = out.identity + moe_rows_;
+    out.projections = static_cast<uint8_t*>(out.xq) + kMoePromptChunk * (width / 32ull) * 36;
+    sort_ids<<<(rows + 255) / 256, 256, 0, stream>>>(ids, slot, rows, out.sorted_ids, out.identity);
+    return cudaGetLastError();
+}
+
+cudaError_t LoraBankGPU::upload_batch(PromptExpertBatch* plan, const PromptExpertBatch& batch,
+                                      cudaStream_t stream) noexcept {
+    if (!plan || batch.count < 1 || batch.count > PromptExpertBatch::capacity) return cudaErrorInvalidValue;
+    set_batch<<<1, 256, 0, stream>>>(plan, batch);
+    return cudaGetLastError();
 }
 
 cudaError_t LoraBankGPU::apply_typed(int32_t layer,
@@ -394,6 +634,7 @@ cudaError_t LoraBankGPU::apply_typed(int32_t layer,
                                      int n_tok,
                                      cudaStream_t stream,
                                      LoraStreamLane lane) const noexcept {
+    if (core::is_lora_expert(target)) return cudaErrorInvalidValue;
     if (!has(layer, target) || n_tok <= 0) return cudaSuccess;
     if (x == nullptr || y == nullptr || x_ld <= 0 || y_ld <= 0) return cudaErrorInvalidValue;
 

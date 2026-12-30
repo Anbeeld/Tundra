@@ -93,7 +93,10 @@ enum class LoraTarget : uint8_t {
     // Model output head (layer == -1)
     LmHead = 19,        // output.weight
 
-    Count = 20
+    MoeGateExps = 20,
+    MoeUpExps = 21,
+    MoeDownExps = 22,
+    Count = 23
 };
 
 inline constexpr std::size_t kLoraTargetCount = static_cast<std::size_t>(LoraTarget::Count);
@@ -120,9 +123,16 @@ inline constexpr const char* lora_target_name(LoraTarget target) noexcept {
         case LoraTarget::SharedDown: return "ffn_down_shexp";
         case LoraTarget::SharedGateInp: return "ffn_gate_inp_shexp";
         case LoraTarget::LmHead: return "output";
+        case LoraTarget::MoeGateExps: return "ffn_gate_exps";
+        case LoraTarget::MoeUpExps: return "ffn_up_exps";
+        case LoraTarget::MoeDownExps: return "ffn_down_exps";
         case LoraTarget::Count: break;
     }
     return "unknown";
+}
+
+inline constexpr bool is_lora_expert(LoraTarget t) noexcept {
+    return t == LoraTarget::MoeGateExps || t == LoraTarget::MoeUpExps || t == LoraTarget::MoeDownExps;
 }
 
 // IEEE-754 bitwise finiteness, all-zero payload check, and host conversion helpers (immune to -ffast-math).
@@ -138,24 +148,28 @@ inline constexpr bool lora_bf16_bits_finite(uint16_t bits) noexcept {
     return ((bits >> 7) & 0xFFu) != 0xFFu;
 }
 
-inline bool is_lora_payload_all_zero(const std::vector<uint8_t>& bytes, LoraDType dt) noexcept {
+inline bool is_lora_payload_all_zero(const uint8_t* data, std::size_t size, LoraDType dt) noexcept {
     const std::size_t elem_bytes = lora_dtype_bytes(dt);
-    if (elem_bytes == 0u || bytes.empty() || (bytes.size() % elem_bytes) != 0u) return false;
-    const std::size_t count = bytes.size() / elem_bytes;
+    if (elem_bytes == 0u || !size || (size % elem_bytes) != 0u) return false;
+    const std::size_t count = size / elem_bytes;
     if (dt == LoraDType::F32) {
         for (std::size_t i = 0; i < count; ++i) {
             uint32_t bits = 0;
-            std::memcpy(&bits, bytes.data() + i * 4u, 4u);
+            std::memcpy(&bits, data + i * 4u, 4u);
             if ((bits & 0x7FFFFFFFu) != 0u) return false;
         }
         return true;
     }
     for (std::size_t i = 0; i < count; ++i) {
         uint16_t bits = 0;
-        std::memcpy(&bits, bytes.data() + i * 2u, 2u);
+        std::memcpy(&bits, data + i * 2u, 2u);
         if ((bits & 0x7FFFu) != 0u) return false;
     }
     return true;
+}
+
+inline bool is_lora_payload_all_zero(const std::vector<uint8_t>& bytes, LoraDType dt) noexcept {
+    return is_lora_payload_all_zero(bytes.data(), bytes.size(), dt);
 }
 
 inline float lora_bf16_to_f32(uint16_t bits) noexcept {
@@ -252,6 +266,7 @@ struct LoraTargetShape {
 struct LoraModelSchema {
     int32_t n_layers = 0;
     int32_t n_mtp_layers = 0;
+    int32_t n_experts = 0;
     std::vector<std::string> accepted_architectures;
     std::unordered_map<std::string, LoraTargetShape> targets;
 
@@ -271,11 +286,26 @@ struct LoraPairData {
     int32_t n_in = 0;
     int32_t n_out = 0;
     int32_t rank = 0;
+    int32_t n_experts = 0; // zero for 2D matrices
+    float alpha_override = 0.0f;
     LoraDType a_type = LoraDType::F32;
     LoraDType b_type = LoraDType::F32;
     std::vector<uint8_t> a_bytes;
     std::vector<uint8_t> b_bytes;
 };
+
+// Only experts with both factors non-zero contribute. An empty intersection
+// must not select the split expert path, even if neither tensor is all zero.
+inline std::vector<int32_t> lora_active_slices(const LoraPairData& p) {
+    const int count = (std::max)(1, p.n_experts);
+    const auto a = p.a_bytes.size() / count, b = p.b_bytes.size() / count;
+    std::vector<int32_t> active;
+    for (int e = 0; e < count; ++e) {
+        if (!is_lora_payload_all_zero(p.a_bytes.data() + e * a, a, p.a_type) &&
+            !is_lora_payload_all_zero(p.b_bytes.data() + e * b, b, p.b_type)) active.push_back(e);
+    }
+    return active;
+}
 
 struct LoraAdapterData {
     std::string path;
@@ -294,7 +324,8 @@ struct LoraAdapterData {
     }
 
     float pair_effective_scale(const LoraPairData& pair) const noexcept {
-        return effective_scale_for_rank(pair.rank);
+        if (pair.alpha_override == 0.0f) return effective_scale_for_rank(pair.rank);
+        return static_cast<float>((static_cast<double>(pair.alpha_override) / pair.rank) * user_scale);
     }
 };
 
@@ -302,7 +333,7 @@ namespace lora_detail {
 
 inline constexpr uint32_t kGgufMagicLE = 0x46554747u; // "GGUF"
 inline constexpr uint64_t kMaxLoraHeaderBytes = 64ULL << 20;
-inline constexpr uint64_t kMaxLoraPayloadBytes = 2ULL << 30;
+inline constexpr uint64_t kMaxLoraPayloadBytes = 16ULL << 30; // full routed adapters can exceed 2 GiB
 inline constexpr uint64_t kMaxLoraKvCount = 65536ULL;
 inline constexpr uint64_t kMaxLoraTensorCount = 65536ULL;
 
@@ -673,6 +704,7 @@ inline bool load_lora_gguf_reader(LoraByteReader& r,
     bool has_architecture = false;
     bool has_alpha = false;
     double alpha_f64 = 0.0;
+    std::unordered_map<std::string, float> overrides;
     std::unordered_set<std::string> seen_keys;
 
     for (uint64_t i = 0; i < n_kv; ++i) {
@@ -735,26 +767,40 @@ inline bool load_lora_gguf_reader(LoraByteReader& r,
                 return false;
             }
             alignment = al;
-        } else if (key == "adapter.lora.alpha") {
+        } else if (key == "adapter.lora.alpha" || key.rfind("adapter.lora.alpha.", 0) == 0 ||
+                   (key.size() > 11 && key.compare(key.size() - 11, 11, ".lora_alpha") == 0)) {
+            double value = 0.0;
             if (vtype == 6u) {
                 float f = 0.0f;
                 if (!r.read_f32(f)) { err = label + ": truncated adapter.lora.alpha"; return false; }
-                alpha_f64 = static_cast<double>(f);
+                value = static_cast<double>(f);
             } else if (vtype == 12u) {
-                if (!r.read_f64(alpha_f64)) { err = label + ": truncated adapter.lora.alpha"; return false; }
+                if (!r.read_f64(value)) { err = label + ": truncated adapter.lora.alpha"; return false; }
             } else if (vtype == 4u) {
                 uint32_t v = 0;
                 if (!r.read_le(v)) { err = label + ": truncated adapter.lora.alpha"; return false; }
-                alpha_f64 = static_cast<double>(v);
+                value = static_cast<double>(v);
             } else if (vtype == 5u) {
                 int32_t v = 0;
                 if (!r.read_le(v)) { err = label + ": truncated adapter.lora.alpha"; return false; }
-                alpha_f64 = static_cast<double>(v);
+                value = static_cast<double>(v);
             } else {
                 err = label + ": adapter.lora.alpha must be a numeric scalar";
                 return false;
             }
-            has_alpha = true;
+            if (key == "adapter.lora.alpha") {
+                alpha_f64 = value;
+                has_alpha = true;
+            } else {
+                std::string name = key.rfind("adapter.lora.alpha.", 0) == 0 ?
+                    key.substr(19) : key.substr(0, key.size() - 11);
+                if (!schema.targets.count(name)) name += ".weight";
+                if (!(value > 0) || value > (std::numeric_limits<float>::max)() ||
+                    !(static_cast<float>(value) > 0) || !overrides.emplace(name, static_cast<float>(value)).second) {
+                    err = label + ": invalid or duplicate LoRA alpha override for " + name;
+                    return false;
+                }
+            }
         } else {
             if (!r.skip_gguf_value(vtype)) {
                 err = label + ": malformed GGUF metadata value for key '" + key + "'";
@@ -874,19 +920,14 @@ inline bool load_lora_gguf_reader(LoraByteReader& r,
             return false;
         }
 
-        if (n_dims == 3u || is_moe_expert_tensor_name(raw_base)) {
-            err = label + ": unsupported 3D MoE expert LoRA tensor '" + tname +
-                  "' (Phase 1 supports dense 2D projections only)";
-            return false;
-        }
         if (raw_base.rfind("token_embd", 0) == 0) {
             err = label + ": unsupported token embedding LoRA tensor '" + tname +
                   "' (Phase 1 supports linear projections only)";
             return false;
         }
-        if (n_dims > 2u) {
+        if (n_dims > 3u) {
             err = label + ": tensor '" + tname + "' has " + std::to_string(n_dims) +
-                  " dimensions (expected 2D LoRA matrix)";
+                  " dimensions (expected 2D or 3D LoRA matrix)";
             return false;
         }
 
@@ -928,6 +969,12 @@ inline bool load_lora_gguf_reader(LoraByteReader& r,
             return false;
         }
 
+        const bool expert = is_lora_expert(target_it->second.target);
+        if (expert != (n_dims == 3u) || expert != is_moe_expert_tensor_name(canonical) ||
+            (expert && (schema.n_experts <= 0 || dims[2] != static_cast<uint64_t>(schema.n_experts)))) {
+            err = label + ": invalid dimensions or expert count for '" + tname + "'";
+            return false;
+        }
         PendingPair& slot = pending[canonical];
         if (slot.canonical_base.empty()) {
             slot.canonical_base = canonical;
@@ -948,6 +995,12 @@ inline bool load_lora_gguf_reader(LoraByteReader& r,
         half.byte_size = byte_size;
     }
 
+    for (const auto& entry : overrides) {
+        if (pending.count(entry.first) == 0) {
+            err = label + ": alpha override has no LoRA pair for " + entry.first;
+            return false;
+        }
+    }
     const uint64_t header_end = r.tell();
     if (header_end > (std::numeric_limits<uint64_t>::max)() - (alignment - 1ULL)) {
         err = label + ": GGUF data offset overflows";
@@ -979,7 +1032,8 @@ inline bool load_lora_gguf_reader(LoraByteReader& r,
         }
         const int64_t want_in = pp->target_shape.n_in;
         const int64_t want_out = pp->target_shape.n_out;
-        if (pp->a.n_dims != 2u || pp->a.dims[0] != static_cast<uint64_t>(want_in)) {
+        const uint32_t ndim = is_lora_expert(pp->target_shape.target) ? 3u : 2u;
+        if (pp->a.n_dims != ndim || pp->a.dims[0] != static_cast<uint64_t>(want_in)) {
             err = label + ": tensor '" + pp->a.raw_name + "' has shape [" + std::to_string(pp->a.dims[0]) +
                   ", " + std::to_string(pp->a.dims[1]) + "], expected [" + std::to_string(want_in) + ", r]";
             return false;
@@ -991,8 +1045,8 @@ inline bool load_lora_gguf_reader(LoraByteReader& r,
             return false;
         }
         const bool b_shape_ok =
-            (pp->b.n_dims == 2u && pp->b.dims[0] == rank_u64 && pp->b.dims[1] == static_cast<uint64_t>(want_out)) ||
-            (want_out == 1 && pp->b.n_dims == 1u && pp->b.dims[0] == rank_u64);
+            (pp->b.n_dims == ndim && pp->b.dims[0] == rank_u64 && pp->b.dims[1] == static_cast<uint64_t>(want_out)) ||
+            (ndim == 2 && want_out == 1 && pp->b.n_dims == 1u && pp->b.dims[0] == rank_u64);
         if (!b_shape_ok) {
             err = label + ": tensor '" + pp->b.raw_name + "' has shape [" + std::to_string(pp->b.dims[0]) +
                   ", " + std::to_string(pp->b.dims[1]) + "], expected [" + std::to_string(rank_u64) +
@@ -1015,8 +1069,10 @@ inline bool load_lora_gguf_reader(LoraByteReader& r,
             total_payload_bytes += h->byte_size;
         }
 
+        const auto it = overrides.find(pp->canonical_base);
+        const float alpha = it == overrides.end() ? out.alpha : it->second;
         const double eff_scale_f64 =
-            (static_cast<double>(out.alpha) / static_cast<double>(rank_u64)) * static_cast<double>(user_scale);
+            (static_cast<double>(alpha) / static_cast<double>(rank_u64)) * static_cast<double>(user_scale);
         const float eff_scale_f32 = static_cast<float>(eff_scale_f64);
         if (!std::isfinite(eff_scale_f64) ||
             std::fabs(eff_scale_f64) > static_cast<double>((std::numeric_limits<float>::max)()) ||
@@ -1068,6 +1124,12 @@ inline bool load_lora_gguf_reader(LoraByteReader& r,
         pair.n_in = static_cast<int32_t>(pp->target_shape.n_in);
         pair.n_out = static_cast<int32_t>(pp->target_shape.n_out);
         pair.rank = static_cast<int32_t>(pp->a.dims[1]);
+        if (pp->a.n_dims == 3) pair.n_experts = schema.n_experts;
+        const auto override_it = overrides.find(pair.base_name);
+        if (override_it != overrides.end()) {
+            pair.alpha_override = override_it->second;
+            digest = fnv1a64(digest, &pair.alpha_override, sizeof(pair.alpha_override));
+        }
         pair.a_type = pp->a.dtype;
         pair.b_type = pp->b.dtype;
         pair.a_bytes.resize(static_cast<std::size_t>(pp->a.byte_size));

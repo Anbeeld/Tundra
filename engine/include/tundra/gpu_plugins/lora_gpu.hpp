@@ -33,6 +33,36 @@ enum class LoraStreamLane : int {
     SharedAux = 1,
 };
 
+// A grouped launch owns [start[0], start[*groups]). For decode and
+// verification dst maps a sorted row back to a token/slot. Prefill keeps
+// the sorted rows through the down projection and supplies sorted ids.
+// With no plan, rows are contiguous in token/slot order.
+struct RoutedRows {
+    const int32_t* ids;
+    int rows;
+    int top_k;
+    const int32_t* tok = nullptr;
+    const int32_t* dst = nullptr;
+    const int32_t* start = nullptr;
+    const int32_t* groups = nullptr;
+};
+
+inline constexpr int kMoePromptChunk = 2048;
+struct PromptExpertBatch {
+    static constexpr int capacity = 128;
+    unsigned long long ptr[capacity];
+    int32_t bounds[capacity + 1];
+    int32_t count;
+};
+
+struct PromptExpertScratch {
+    PromptExpertBatch* plan;
+    int32_t* sorted_ids;
+    int32_t* identity;
+    void* xq;
+    void* projections;
+};
+
 class LoraBankGPU {
 public:
     LoraBankGPU() = default;
@@ -49,7 +79,8 @@ public:
     // current CUDA device when at least one active pair exists.
     bool init(const std::vector<core::LoraAdapterData>& adapters,
               int32_t model_layers,
-              std::string& err);
+              std::string& err,
+              int prompt_top_k = 0);
 
     // Ensure the active LoRA slab and scratch buffers are replicated onto the
     // caller's current CUDA device (used by `--layer-split` multi-GPU stages).
@@ -75,6 +106,22 @@ public:
         if (!active_ || layer < 0 || static_cast<std::size_t>(layer) >= layer_masks_.size()) return false;
         return layer_masks_[static_cast<std::size_t>(layer)] != 0u;
     }
+
+    bool has_moe_exps(int32_t layer) const noexcept {
+        return has(layer, core::LoraTarget::MoeGateExps) || has(layer, core::LoraTarget::MoeUpExps) ||
+               has(layer, core::LoraTarget::MoeDownExps);
+    }
+    bool any_moe_exps() const noexcept { return moe_rows_ > 0; }
+    std::size_t device_bytes() const noexcept {
+        return host_slab_.size() + 2ull * kLoraChunkTok * max_rank_ * sizeof(float) + moe_bytes_;
+    }
+
+    cudaError_t apply_moe(int layer, core::LoraTarget target, RoutedRows rows,
+                          const float* x, int n_in, float* y, int n_out, cudaStream_t stream) const noexcept;
+    cudaError_t prepare_prompt(PromptExpertScratch& out, const int32_t* ids, const int32_t* slot,
+                               int rows, int width, int ff, cudaStream_t stream) const noexcept;
+    static cudaError_t upload_batch(PromptExpertBatch* plan, const PromptExpertBatch& batch,
+                                    cudaStream_t stream) noexcept;
 
     bool has_head() const noexcept { return has(-1, core::LoraTarget::LmHead); }
 
@@ -184,6 +231,8 @@ private:
         float scale = 0.0f;
         std::size_t a_offset = 0;
         std::size_t b_offset = 0;
+        int n_experts = 0;
+        std::size_t map_offset = 0; // zero for a fully populated tensor
     };
 
     struct SlotRange {
@@ -194,6 +243,7 @@ private:
     struct DeviceImage {
         uint8_t* slab = nullptr;
         float* tmp[2] = {nullptr, nullptr};
+        uint8_t* moe = nullptr;
         bool ready = false;
     };
 
@@ -214,6 +264,9 @@ private:
         return static_cast<std::size_t>(layer) * core::kLoraTargetCount + t;
     }
 
+    int moe_rows_ = 0;
+    int moe_width_ = 0, moe_ff_ = 0;
+    std::size_t moe_bytes_ = 0, prompt_offset_ = 0;
     bool active_ = false;
     bool any_gdn_ab_ = false;
     int32_t model_layers_ = 0;

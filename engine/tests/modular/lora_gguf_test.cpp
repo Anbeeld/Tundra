@@ -244,6 +244,10 @@ LoraGgufBuilder standard_lora_header(float alpha = 16.0f,
 LoraModelSchema make_test_schema() {
     LoraModelSchema s;
     s.n_layers = 4;
+    s.n_experts = 8;
+    s.add_layer_target(0, "ffn_gate_exps.weight", LoraTarget::MoeGateExps, 16, 32);
+    s.add_layer_target(0, "ffn_up_exps.weight", LoraTarget::MoeUpExps, 16, 32);
+    s.add_layer_target(0, "ffn_down_exps.weight", LoraTarget::MoeDownExps, 32, 16);
     s.n_mtp_layers = 1;
     s.accepted_architectures = {"qwen4moe", "qwen3next"};
 
@@ -712,12 +716,44 @@ void test_negative_cases(const TempDir& tmp) {
         expect_fail(b.build(), "unsupported GGUF tensor type");
     }
 
-    // Case 13: Phase 1 explicit rejection of 3D MoE expert LoRA tensors and token_embd
-    {
-        LoraGgufBuilder b = standard_lora_header();
-        b.raw_tensor("blk.0.ffn_gate_exps.weight.lora_a", {16, 4, 8}, 1u, std::vector<uint8_t>(1024, 0u));
-        b.raw_tensor("blk.0.ffn_gate_exps.weight.lora_b", {4, 32, 8}, 1u, std::vector<uint8_t>(2048, 0u));
-        expect_fail(b.build(), "unsupported 3D MoE expert LoRA tensor");
+    // Routed pairs, mixed spans, disjoint zero slices and per-projection scaling.
+    const std::string gate = "blk.0.ffn_gate_exps.weight";
+    for (const auto dt : {LoraDType::F32, LoraDType::F16, LoraDType::BF16}) {
+        auto b = standard_lora_header();
+        b.kv_f32("adapter.lora.alpha." + gate, 12);
+        std::vector<float> a(16 * 4 * 8, -0.0f), w(4 * 32 * 8);
+        a[0] = w[128] = 1;
+        b.typed_tensor(gate + ".lora_a", {16, 4, 8}, dt, a);
+        b.typed_tensor(gate + ".lora_b", {4, 32, 8}, dt, w);
+        b.typed_tensor("blk.1.attn_q.weight.lora_a", {16, 4}, dt, make_pattern(64, 0.1f, 2));
+        b.typed_tensor("blk.1.attn_q.weight.lora_b", {4, 16}, dt, make_pattern(64, 0.1f, 3));
+        const auto image = b.build();
+        for (float scale : {0.7f, 0.5f}) {
+            CHECK_MSG(load_lora_gguf_memory(image.data(), image.size(), "mixed", scale, schema, out, err), err);
+            CHECK(out.pairs.size() == 2);
+            for (const auto& pair : out.pairs) {
+                if (pair.target != LoraTarget::MoeGateExps) continue;
+                CHECK(pair.n_experts == 8);
+                CHECK(out.pair_effective_scale(pair) == 3.0f * scale);
+                CHECK(lora_active_slices(pair).empty());
+            }
+        }
+    }
+    for (int problem = 0; problem < 8; ++problem) {
+        auto b = standard_lora_header();
+        if (problem == 7) b.kv_f32(gate + ".lora_alpha", -1);
+        const auto name = problem == 5 ? "blk.0.ssm_alpha.weight" : gate;
+        b.raw_tensor(name + ".lora_a", {problem == 2 ? 15u : 16u, 4, 8}, 1u, std::vector<uint8_t>(1024));
+        if (problem != 0)
+            b.raw_tensor(name + ".lora_b", {problem == 3 ? 5u : 4u, 32, problem == 1 ? 7u : 8u},
+                         1u, std::vector<uint8_t>(2560), problem == 4 ? 32 : -1);
+        if (problem == 6) {
+            b.raw_tensor("blk.1.attn_q.weight.lora_a", {16, 4}, 1u, std::vector<uint8_t>(128), 512);
+            b.raw_tensor("blk.1.attn_q.weight.lora_b", {4, 16}, 1u, std::vector<uint8_t>(128), 3840);
+        }
+        const char* errors[] = {"incomplete", "expert count", "shape", "shape", "overlap",
+                                "dimensions", "overlap", "alpha override"};
+        expect_fail(b.build(), errors[problem]);
     }
     {
         LoraGgufBuilder b = standard_lora_header();

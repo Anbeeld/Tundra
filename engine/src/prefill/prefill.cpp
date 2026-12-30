@@ -10,7 +10,7 @@
 #endif
 #include "strata/prefill/prefill.hpp"
 #ifdef TUNDRA_WITH_LORA
-#include "tundra/gpu_plugins/lora_gpu.hpp"
+#include "tundra/gpu_plugins/lora_expert.hpp"
 #endif
 #include "strata/prefill/hc_pad_policy.hpp"
 #include "strata/prefill/pp_pool_tracker.hpp"
@@ -5295,7 +5295,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         return false;
     }
     const int64_t planned_C = forced > 0 ? 0 : plan_chunk(n);
-    const int64_t C = forced > 0 ? forced : planned_C > 0 ? planned_C : m.T;
+    int64_t C = forced > 0 ? forced : planned_C > 0 ? planned_C : m.T;
+#ifdef TUNDRA_WITH_LORA
+    if (tundra::gpu_plugins::global_lora_bank().any_moe_exps())
+        C = (std::min)(C, int64_t{tundra::gpu_plugins::kMoePromptChunk});
+#endif
     if (planned_C > 0 && C < std::min(n, m.T)) log_plan(n, C, stage_count());
     const bool single_chunk = hand_in_ == nullptr ? (forced > 0 ? forced_single : n <= C) : single_chunk_;
     // a read the pipe chunked takes no CPU share: its chunks overlap on the stages by design, and which stage won the
@@ -6615,7 +6619,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 const bool rt_has_qsa = rt_lora.has_qsa(rt_l32);
                 const bool rt_has_router = rt_lora.has_router(rt_l32);
                 const bool rt_has_shared = rt_lora.has_shared(rt_l32);
-                if (half == 0 ? (rt_has_gdn || rt_has_qsa) : (rt_has_router || rt_has_shared))
+                const bool rt_moe = rt_lora.has_moe_exps(rt_l32);
+                if (half == 0 ? (rt_has_gdn || rt_has_qsa) : (rt_has_router || rt_has_shared || rt_moe))
                     need_mixed_f32 = true;
 #else
                 const bool rt_has_gdn = false;
@@ -6623,6 +6628,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 const bool rt_has_qsa = false;
                 const bool rt_has_router = false;
                 const bool rt_has_shared = false;
+                constexpr bool rt_moe = false;
 #endif
 #if defined(STRATA_HAVE_DFLASH2)
 #ifdef STRATA_WITH_LOOP
@@ -7743,11 +7749,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     const bool q4s_l = layer_is_q4s(lay, l);
                     const bool had_gu = lay.native && lay.fmt[(size_t) l].had_gu;
                     const bool had_d = lay.native && lay.fmt[(size_t) l].had_d;
-                    const bool use_mmq = !q4s_l && mmq_plan().any && mmq_plan().layer[(size_t) l];
+                    const bool use_mmq = !rt_moe && !q4s_l && mmq_plan().any && mmq_plan().layer[(size_t) l];
 #else
                     const bool had_gu = lay.native && lay.fmt[(size_t) l].had_gu;
                     const bool had_d = lay.native && lay.fmt[(size_t) l].had_d;
-                    const bool use_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
+                    const bool use_mmq = !rt_moe && mmq_plan().any && mmq_plan().layer[(size_t) l];
 #endif
                     // STRATA_EXPERT_NIBBLE=1: a layer whose gate/up experts are 4-bit codes in their slots is gathered
                     // for MMQ as the GGUF blocks rebuilt from them (core::nibble::gather_gguf); every other expert path
@@ -7764,15 +7770,15 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // fused_ring() chose MMQ's buffer layout.  Without MMQ the share is always declined: the
                     // kernels the walk picks without the flag, in MMQ's buffer layout (own_only_line.hpp peer_keeps_mmq)
                     const bool no_peer = !m.pp && !strata::prefill::peer_keeps_mmq(core::peer_portable(), kPfOwnOnlyBuild);
-                    const bool fused_only = mmq_plan().any && mmq_plan().fo[(size_t) l];
+                    const bool fused_only = !rt_moe && mmq_plan().any && mmq_plan().fo[(size_t) l];
                     // a Hadamard-folded layer (APR / Gyro) on the fused kernels: only the trellis pairs (CUDA, STRATA_PF_FUSED_TQ=1: native_supported
                     // answers for them only with it), block 128: the gate/up input rotated into m.Xr as the MMQ path does, the down input
                     // rotated inside experts_native (fused::set_down_rotation); every other folded layer keeps MMQ
                     const bool fold_ok = had_block == 128 && ((mmq_gt == 145 && mmq_dt == 146) || (mmq_gt == 144 && mmq_dt == 144)) &&
                                          (!had_gu || m.Xr != nullptr);
                     const bool fp8_supported = lay.native && !had_gu && !had_d && !lay.fmt[(size_t) l].tail_off && fp8_mxf_prefill_wanted(mmq_gt, mmq_dt);
-                    const bool fused_nat = (use_mmq || fused_only) && stream_all && no_peer && lay.native &&
-                                           ((((!had_gu && !had_d) || fold_ok) && fused::native_supported(mmq_gt, mmq_dt)) || fp8_supported);
+                    const bool fused_nat = (rt_moe && stream_all && fused::built()) || ((use_mmq || fused_only) && stream_all && no_peer && lay.native &&
+                                           ((((!had_gu && !had_d) || fold_ok) && fused::native_supported(mmq_gt, mmq_dt)) || fp8_supported));
 #if defined(STRATA_PF_OWN_ONLY)
                     const bool fused_l = ((use_mmq || fused_only) && stream_all && no_peer && !lay.native && fused::enabled()) || fused_nat;
 #else
@@ -7789,7 +7795,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #endif
                     bool dm16_used = false;   // STRATA_PF_DM16: this layer's down rows are FP16 (fused::dm_f16_used() after the experts)
                     bool fz_staged_l = false;   // P4-SMALL: this staged chunk's groups ran on the fused kernels (GU / H hold their tables and int8 rows)
-                    if (m.group_cap > 0 && (fused_l || !use_mmq)) {   // GU / H / Hq are one group's size
+                    if (!rt_moe && m.group_cap > 0 && (fused_l || !use_mmq)) {   // GU / H / Hq are one group's size
                         err = "prefill: STRATA_PF_GROUP_SCRATCH needs MMQ on every layer (a layer took the fused or FP16 path)";
                         return false;
                     }
@@ -7825,12 +7831,58 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #if STRATA_EXPERT_NIBBLE_BUILT
                     if (fused_l && nib_l.on) core::nibble::fatal(l, "the prompt path's fused experts", "they read GGUF blocks");
 #endif
+#ifdef TUNDRA_WITH_LORA
+                    // The streamed walk builds GPU bounds. Short prompts already
+                    // have host bounds and stage only the experts they route.
+                    tundra::gpu_plugins::PromptExpertScratch routed{};
+                    tundra::gpu_plugins::PromptExpertBatch batch{};
+                    if (rt_moe && (!lay.native || had_gu || had_d || strata::kernels::cpu::expert_layer_is_asym((int)l) ||
+#if STRATA_EXPERT_NIBBLE_BUILT
+                                   nib_l.on ||
+#endif
+#if defined(STRATA_HAVE_Q4S)
+                                   q4s_l ||
+#endif
+                                   !strata::kernels::native_expert_supported(mmq_gt, mmq_dt, N, kFF))) {
+                        err = "prefill: unsupported routed LoRA weight layout";
+                        return false;
+                    }
+                    auto prepare_routed = [&] {
+                        if (rt_lora.prepare_prompt(routed, m.ids, m.slot_dev, (int)(T * K), (int)N,
+                                                   kFF, m.cs) != cudaSuccess) {
+                            err = "prefill: routed LoRA row map failed";
+                            return false;
+                        }
+                        strata::kernels::quantize_q8_1_rows(m.mixed, T, N, routed.xq, m.cs);
+                        return true;
+                    };
+                    auto run_routed = [&](const int32_t* bounds) {
+                        const auto layout = strata::kernels::native_expert_layout(mmq_gt, mmq_dt, N, kFF);
+                        auto* plan = routed.plan;
+                        if (rt_lora.upload_batch(plan, batch, m.cs) != cudaSuccess ||
+                            !tundra::gpu_plugins::grouped_experts(
+                                layout, rt_l32, (int)K, plan->ptr, bounds ? bounds : plan->bounds, &plan->count,
+                                routed.identity, m.src_dev, batch.count, (int)(T * K), routed.sorted_ids,
+                                m.mixed, routed.xq, routed.projections, m.Dm, m.cs)) {
+                            err = "prefill: routed LoRA launch failed";
+                            return false;
+                        }
+                        batch.count = 0;
+                        return true;
+                    };
+#endif
                     if (fused_l) {
                         constexpr int kTypeNvfp4 = (int) strata::quant::Type::NVFP4;
                         const bool fp4_nat = fused_nat && !had_gu && !had_d && mmq_gt == kTypeNvfp4 &&
                                              mmq_dt == kTypeNvfp4 && fp4_tc::wanted();
                         const bool fp8_nat = !fp4_nat && fused_nat && fp8_supported;
-                        if (fp4_nat) {
+                        if (rt_moe) {
+                            static bool said_routed = false;
+                            if (!said_routed) {
+                                said_routed = true;
+                                std::fprintf(stderr, "strata: routed LoRA uses grouped gate, up and down projections\n");
+                            }
+                        } else if (fp4_nat) {
                             if (static bool said_fp4 = false; !said_fp4) {
                                 said_fp4 = true;
                                 std::fprintf(stderr, "strata: prompt NVFP4 experts on the Blackwell mxf4nvf4 tensor-core "
@@ -7849,23 +7901,26 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         }
                         pt.mark(kPfGather, cs);
                         // the layer's input to NVFP4 (Blackwell w4a4), MXFP8 (Blackwell mxf8f6f4), or int8 once per token
-                        if (fp4_nat) fp4_tc::quantize_act(m.mixed, T, N, m.Xq, m.cs);
-                        else if (fp8_nat) fp8_mxf_tc::quantize_act(m.mixed, T, N, m.Xq, m.cs);
+                        if (!rt_moe && fp4_nat) fp4_tc::quantize_act(m.mixed, T, N, m.Xq, m.cs);
+                        else if (!rt_moe && fp8_nat) fp8_mxf_tc::quantize_act(m.mixed, T, N, m.Xq, m.cs);
                         else if (fused_nat && had_gu) {   // (a folded trellis gate/up: its input rotated, as the MMQ path's xsrc = m.Xr)
                             strata::kernels::hadamard_rows(m.mixed, m.Xr, T, N, had_block, had_sx, m.cs);
                             fused::quantize_act_native(m.Xr, T, N, m.Xq, m.cs);
-                        } else if (fused_nat) {
+                        } else if (!rt_moe && fused_nat) {
                             // When native_h12p/h11p (FP16 WMMA on m.mixed_h) handles this layer, skip unused INT8 activation quant
                             if (!((strata::core::r9700_pf_active() || (strata::core::kqp_amd_pf() && m.mixed_h != nullptr)) && !had_gu && !had_d && fused::h11p_wanted() && fused::h11p_takes_pair(mmq_gt, mmq_dt)))
                                 fused::quantize_act_native(m.mixed, T, N, m.Xq, m.cs);
                         }
-                        else fused::quantize_act(m.mixed, T, N, m.Xq, m.cs);
+                        else if (!rt_moe) fused::quantize_act(m.mixed, T, N, m.Xq, m.cs);
                         // (a folded trellis down: H rotated inside experts_native; off again after the layer's launches)
                         if (fused_nat && had_d) fused::set_down_rotation(true, had_sh);
                         // STRATA_PF_P1A=1 (gfx1151): the layer input's FP16 rows for the P1A kernels (p1a_input keeps nullptr otherwise)
                         if (fused_nat && !fp4_nat && !fp8_nat) fused::p1a_input(had_gu ? nullptr : m.mixed_h, m.H_bytes);
                         bool p1a_layer = false;
                         fused::group(m.ids, T * K, (int) K, (int) m.g->n_expert, m.GU, m.slot_dev, m.src_dev, m.cs);
+#ifdef TUNDRA_WITH_LORA
+                        if (rt_moe && !prepare_routed()) return false;
+#endif
                         // launches over the experts in id order, each at most kMaxBatch experts (STRATA_PF_BATCH: below)
                         // of which at most a third of the ring streamed: the next batch's blobs arrive while one computes.
                         // An expert the routing did not pick has no tiles; its ring slot is given back with its batch.
@@ -7887,7 +7942,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             return n > 0 ? std::min(n, fused::kBatchRoom) : fused::kMaxBatch;
                         }();
                         const bool wide = fused_nat && !fp4_nat && !fp8_nat && pf_batch > fused::kMaxBatch && fused::native_wide();
-                        const int per_launch = wide ? pf_batch : std::min(pf_batch, fused::kMaxBatch);
+                        const int per_launch =
+#ifdef TUNDRA_WITH_LORA
+                            rt_moe ? batch.capacity :
+#endif
+                            wide ? pf_batch : (std::min)(pf_batch, fused::kMaxBatch);
                         for (int32_t e = 0; e < m.g->n_expert;) {
                             fused::Batch b;
                             std::optional<fused::WideBatch> wb;   // wide: the launch's pointers (b keeps e0 / e1)
@@ -7915,6 +7974,16 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 wait_copied(k - 1, (k - 1) % (size_t) m.ring);
                             }
                             pt.mark(kPfGemmGU, cs);
+#ifdef TUNDRA_WITH_LORA
+                            if (rt_moe) {
+                                batch.count = b.e1 - b.e0;
+                                for (int j = 0; j < batch.count; ++j)
+                                    batch.ptr[j] = reinterpret_cast<unsigned long long>(blob[j]);
+                                // fused::group stores offsets after the NE counts.
+                                const auto* offsets = reinterpret_cast<const int32_t*>(m.GU) + NE;
+                                if (!run_routed(offsets + b.e0)) return false;
+                            } else
+#endif
                             if (fp4_nat) {
                                 const auto& f = lay.fmt[(size_t) l];
                                 const fused::NativeGeom ng{f.gu_type, f.d_type, f.gu_row, f.d_row, f.up_off, f.down_off};
@@ -7986,7 +8055,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             err = "prefill: the routed ids' download failed";   // #1996
                             return false;
                         }
-                        bool cpu_maybe = pool_hold.held && !stream_all && m.src != nullptr && !m.cpu_dead &&
+                        bool cpu_maybe = !rt_moe && pool_hold.held && !stream_all && m.src != nullptr && !m.cpu_dead &&
                                          lay.native && (!m.pp || pf_peer_cpu()) && !lay.fmt.empty();
                         if (strata::core::rdna23_exact() && strata::core::rdna23_cpu_active()) {   // (EXACT alone, a refused card or a CUDA build: the default share)
                             bool exact_i8_pair = false;
@@ -8638,7 +8707,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         // src_dev, the groups' relative bounds MMQ's own, H into H, the down rows into Dm at the group's rows (the combine is MMQ's).
                         // The staging is the resident groups' (STAGE_GRP slots held until the group's launch).  Not (in a build with MMQ) with a layer the CPU share took experts of (share_own_rule.hpp), nor with a peer,
                         // STRATA_MMQ_DIRECT / _WS, the WMMA tiles, STRATA_PF_GROUP_SCRATCH, NVFP4 tails, Hadamard-folded or nibble layers.
-                        const bool fz_staged = !stream_all && strata::prefill::staged_entry_layer(use_mmq, fused_only, staged_fo_on()) && lay.native && !fused_l && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) &&
+                        const bool fz_staged = !rt_moe && !stream_all && strata::prefill::staged_entry_layer(use_mmq, fused_only, staged_fo_on()) && lay.native && !fused_l && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) &&
                                                on_peer.empty() && !m.pp && m.group_cap == 0 && (!lay.fmt[(size_t) l].tail_off || fused::native_supported(mmq_gt, mmq_dt)) && ws::mode() == 0 &&   // (an NVFP4 tail: only where the fused kernels take the pair - they apply s_gate / s_up / s_down inside, so the entry needs no row_sd)
                                                !(m.cache && mmq_plan().direct[(size_t) l]) && staged_group_gather() && staged_group_entry_on() &&
                                                MMQ_GROUP <= mmq::kGatherGroupMax && MMQ_GROUP <= fused::kMaxBatch &&
@@ -8666,9 +8735,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                     ? (!m.pp || (m.pp->compact && m.pp->fr_xq != nullptr && m.pp->i8_rec != nullptr))
                                                     : (m.pp && m.pp->compact && m.pp->fr_xq != nullptr && m.pp->i8_rec != nullptr);
 #if defined(STRATA_HAVE_Q4S)
-                        if (lay.native && !q4s_l && strata::kernels::i8_order_allows(fused_l, fz_staged) && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) && i8_peer_ok &&
+                        if (!rt_moe && lay.native && !q4s_l && strata::kernels::i8_order_allows(fused_l, fz_staged) && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) && i8_peer_ok &&
 #else
-                        if (lay.native && strata::kernels::i8_order_allows(fused_l, fz_staged) && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) && i8_peer_ok &&
+                        if (!rt_moe && lay.native && strata::kernels::i8_order_allows(fused_l, fz_staged) && !wmma_l && !had_gu && !had_d && share_keeps_own_kernels(rows_cpu) && i8_peer_ok &&
 #endif
                             m.group_cap == 0 && (!m.fused_bufs || !stream_all) && !lay.fmt[(size_t) l].tail_off && ws::mode() == 0 &&
                             !(m.cache && mmq_plan().direct[(size_t) l]) && i8_group_env && (!order.empty() || !order_peer.empty()) &&
@@ -8913,6 +8982,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                     wl.rows = T * K; wl.n = (int) n; wl.xq = m.Xq; wl.gu = m.GU; wl.hq = m.Hq; wl.dm = m.Dm;
                                 }
                             }
+#ifdef TUNDRA_WITH_LORA
+                        } else if (rt_moe) {
+                            if (!prepare_routed()) return false;
+                            fz_staged_l = true;
+#endif
                         } else if (i8_l) {
                             // (the int8 kernels read the tokens' q8_1 rows through src_dev: no per-row copy at all)
 #if defined(STRATA_HAVE_Q4S)
@@ -9639,6 +9713,24 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         bool fr_q_done = false;   // the layer's rows quantized to q8_1 (once per layer)
                         auto compute = [&](size_t j, const uint8_t* blob_dev, int slot, int32_t cslot) -> bool {
                             const int32_t e = order[j];
+#ifdef TUNDRA_WITH_LORA
+                            if (rt_moe) {
+                                const int start = m.off[(size_t)e];
+                                if (batch.count && batch.bounds[batch.count] != start && !run_routed(nullptr)) return false;
+                                batch.bounds[batch.count] = start;
+                                batch.ptr[batch.count++] = reinterpret_cast<unsigned long long>(blob_dev);
+                                batch.bounds[batch.count] = start + m.cnt[(size_t)e];
+                                // A ring slot cannot be reused until its down product completes.
+                                if ((slot >= 0 || j + 1 == order.size() || batch.count == batch.capacity) &&
+                                    !run_routed(nullptr)) return false;
+                                if (slot >= 0) {
+                                    cudaEventRecord(m.used[slot], m.cs);
+                                    m.used_of[slot] = slot;
+                                    if (!stream_all && pending) --pending;
+                                }
+                                return true;
+                            }
+#endif
 #if STRATA_EXPERT_NIBBLE_BUILT
                             if (nib_l.on && (!use_mmq || direct || wmma_l || cslot < 0 || !lay.native ||
                                              mmq_gub != (size_t) core::nibble::kRows * nib_l.raw_gu_row ||
@@ -13828,6 +13920,10 @@ bool Prefill::run_cyclic(const int64_t* tokens, int64_t n, int64_t pos0, std::st
     const bool forced_single = force_single_, forced_planned = force_planned_;
     const int64_t planned = forced > 0 ? 0 : plan_chunk(n);
     int64_t C = forced > 0 ? forced : planned > 0 ? planned : impl_->T;
+#ifdef TUNDRA_WITH_LORA
+    if (tundra::gpu_plugins::global_lora_bank().any_moe_exps())
+        C = (std::min)(C, int64_t{tundra::gpu_plugins::kMoePromptChunk});
+#endif
     // run_impl's rule: a read the pipe chunked (here, or the engine's planned segment) takes no CPU share
     const bool plan_chunked = forced > 0 ? forced_planned : planned > 0 && planned < std::min(n, impl_->T);
     for (const Prefill* p : cy.paths) {
@@ -14056,6 +14152,9 @@ bool Prefill::run(const int64_t* tokens, int64_t n, int64_t pos0, std::string& e
     if (hand_in_ == nullptr && impl_ && !strata::kernels::loop_adapter().loaded() &&
 #else
     if (hand_in_ == nullptr && impl_ &&
+#endif
+#ifdef TUNDRA_WITH_LORA
+        !tundra::gpu_plugins::global_lora_bank().any_moe_exps() &&
 #endif
 #ifdef STRATA_RTX30_CUDA
         (strata::prefill_layer_major_resolve(lm_env_text(), lm_hip, stage_count(), strata::qwen_defaults_026()) ||

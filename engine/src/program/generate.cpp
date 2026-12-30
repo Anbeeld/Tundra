@@ -6201,7 +6201,7 @@ int main(int argc, char** argv) {
         o.pcie_frac = 0.0;
     }
 #endif
-    const bool pcie_given = o.pcie_frac >= 0.0;
+    bool pcie_given = o.pcie_frac >= 0.0;
     std::vector<int64_t> split_at;
     std::vector<int> split_devs;
     bool split_auto = false, split_same = false;
@@ -7425,6 +7425,7 @@ int main(int argc, char** argv) {
             return 2;
         }
         tundra::core::LoraModelSchema lora_schema;
+        lora_schema.n_experts = static_cast<int32_t>(g.n_expert);
         lora_schema.n_layers = static_cast<int32_t>(g.n_layers);
         lora_schema.n_mtp_layers = static_cast<int32_t>((std::max)(int64_t{1}, g.n_mtp_layers));
         if (g.n_embd == 2560) {
@@ -7454,6 +7455,9 @@ int main(int argc, char** argv) {
                     lora_schema.add_layer_target(l, "indexer.k_proj.weight", tundra::core::LoraTarget::IdxKProj, g.n_embd, g.idx_key_dim);
                 }
             }
+            lora_schema.add_layer_target(l, "ffn_gate_exps.weight", tundra::core::LoraTarget::MoeGateExps, g.n_embd, g.n_ff);
+            lora_schema.add_layer_target(l, "ffn_up_exps.weight", tundra::core::LoraTarget::MoeUpExps, g.n_embd, g.n_ff);
+            lora_schema.add_layer_target(l, "ffn_down_exps.weight", tundra::core::LoraTarget::MoeDownExps, g.n_ff, g.n_embd);
             lora_schema.add_layer_target(l, "ffn_gate_inp.weight", tundra::core::LoraTarget::MoeRouter, g.n_embd, g.n_expert);
             lora_schema.add_layer_target(l, "ffn_gate_shexp.weight", tundra::core::LoraTarget::SharedGate, g.n_embd, g.n_ff_shexp);
             lora_schema.add_layer_target(l, "ffn_up_shexp.weight", tundra::core::LoraTarget::SharedUp, g.n_embd, g.n_ff_shexp);
@@ -7475,9 +7479,22 @@ int main(int argc, char** argv) {
             loaded_loras.push_back(std::move(ad));
         }
         std::string lerr;
-        if (!tundra::gpu_plugins::global_lora_bank().init(loaded_loras, static_cast<int32_t>(g.n_layers), lerr)) {
+        if (!tundra::gpu_plugins::global_lora_bank().init(loaded_loras, static_cast<int32_t>(g.n_layers), lerr, (int) K)) {
             std::fprintf(stderr, "strata generate: %s\n", lerr.c_str());
             return 1;
+        }
+        const auto& bank = tundra::gpu_plugins::global_lora_bank();
+        if (bank.any_moe_exps()) {
+            // Route RAM misses through the native GPU projections. Only the
+            // host-backed weight bytes move over PCIe, never adapter results.
+            if (o.peer_device >= 0) {
+                std::fprintf(stderr, "strata generate: routed LoRA does not support a peer expert tier\n");
+                return 2;
+            }
+            o.pcie_frac = 1.0;
+            o.pcie_frac_auto = false;
+            pcie_given = true;
+            std::fprintf(stderr, "strata generate: routed LoRA, %zu device bytes, RAM experts via PCIe\n", bank.device_bytes());
         }
     }
 #endif

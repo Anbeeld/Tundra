@@ -126,7 +126,7 @@ bool batch_wide_commit_groups_enabled() {
 #include "strata/kernels/router_top10.hpp"
 #endif
 #ifdef TUNDRA_WITH_LORA
-#include "tundra/gpu_plugins/lora_gpu.hpp"
+#include "tundra/gpu_plugins/lora_expert.hpp"
 #endif
 #include "strata/kernels/native_moe.hpp"
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_USE_SYCL)
@@ -2097,6 +2097,14 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
                        device_hits_env_on(std::getenv("STRATA_VERIFY_DEVICE_HITS"));
 #endif
         device_pcie_fill_ = false;
+#ifdef TUNDRA_WITH_LORA
+        // The device-only hit plan omits PCIe rows. Publish one complete plan
+        // on partial residency, including windows whose routes all hit.
+        if (tundra::gpu_plugins::global_lora_bank().any_moe_exps()) {
+            device_hits_ = false;
+            device_plan_ = false;
+        }
+#endif
         if (device_hits_) device_plan_ = false;
     }
     // (halo's STRATA_VERIFY_RESIDENT=1 is this window's all_resident_ graph above, which 0.1.39 has on by default)
@@ -4726,7 +4734,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         {
             const auto& lay_sh9 = strata::kernels::cpu::expert_layout();
             const int sh9_max_n = (strata::core::kqp_cuda_active() && !strata::core::kqp_parallel_active()) ? 16 : 8;
-            if (ar_on() && !rt_has_shared_l && n >= 1 && n <= sh9_max_n && N == 2048 && g.n_ff == 512 && lfuse_on(n) && g_lfuse_gate() &&
+            if (ar_on() && !rt_has_shared_l &&
+#ifdef TUNDRA_WITH_LORA
+                !rt_lora_ffn.has_moe_exps(l32_ffn) &&
+#endif
+                n >= 1 && n <= sh9_max_n && N == 2048 && g.n_ff == 512 && lfuse_on(n) && g_lfuse_gate() &&
                 lay_sh9.native && (size_t) l < lay_sh9.fmt.size() &&
 #if defined(STRATA_HAVE_Q4S)
                 lay_sh9.fmt[(size_t) l].gu_type != strata::core::kNativeTypeQ4s &&
@@ -4902,7 +4914,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             try {
 #ifdef STRATA_Q4_OPT
                 const int ar_router_exact = strata::core::ar_router_exact_mode();
-                const bool rp_supported = (ar_on() && !rs_on_ && hits_.d_res != nullptr) && route_and_plan_256x8_supported();
+                // The stock all-resident router+plan uses different division
+                // and exp instructions from the partial-residency router. Keep
+                // the same router for both placements and build the plan below.
+                const bool rp_supported =
+#ifdef TUNDRA_WITH_LORA
+                    !rt_lora_ffn.has_moe_exps(l32_ffn) &&
+#endif
+                    (ar_on() && !rs_on_ && hits_.d_res != nullptr) && route_and_plan_256x8_supported();
                 const bool ar_want_fused_plan = strata::core::ar_router_want_fused_plan(
                     ar_on(), rs_on_, hits_.d_res != nullptr, rp_supported, ar_router_exact);
                 if (ar_router_exact != 0 && ar_on() && NE == 256 && K == 8) {
@@ -5317,8 +5336,31 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
         bool routed_ok = true;
 #endif
+#ifdef TUNDRA_WITH_LORA
+        const bool routed_adapter = tundra::gpu_plugins::global_lora_bank().has_moe_exps((int)l);
+        bool adapter_ok = true;
+#endif
         auto grouped = [&](const unsigned long long* gp, const int32_t* gs, const int32_t* gn, int64_t gy, float* dst_buf,
                            bool vram) {
+#ifdef TUNDRA_WITH_LORA
+            if (routed_adapter) {
+                if (!lay.native || (size_t)l >= lay.fmt.size()
+#if STRATA_EXPERT_NIBBLE_BUILT
+                    || (vram && strata::core::nibble::layer(l).on)
+#endif
+                ) {
+                    adapter_ok = false;
+                    return;
+                }
+                const auto& f = lay.fmt[(size_t)l];
+                const auto layout = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff);
+                adapter_ok = adapter_ok && !f.had_gu && !f.had_d && !cpu::expert_layer_is_asym((int)l) &&
+                    tundra::gpu_plugins::grouped_experts(layout, (int)l, (int)K, gp, gs, gn, p_dst, p_tok,
+                        (int)cap, (int)cap, ids_ + tb * K, mixed_ + tb * N,
+                        nat_xq_ + (size_t)tb * (N / 32) * 36, hit_scratch_, dst_buf, cs);
+                return;
+            }
+#endif
             if (lay.native) {
                 if (strata::kernels::cpu::expert_layout_has_asym() && strata::kernels::cpu::expert_layer_is_asym((int) l)) {
                     const auto& f = lay.fmt[(size_t) l];
@@ -5486,7 +5528,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             }
             // STRATA_PCIE_SIDE=1: the PCIe share (disjoint entries and hit_out rows after the VRAM ones)
             // runs on pc_cs_ beside the hit experts instead of serially after them; cs joins before combine.
-            const bool pc_side = pc_cs_ != nullptr && !pcie_fetch_ov && !prof_on_ && !device_plan_ && !use_skip && m_bal_ == nullptr && !remote_opt_;
+            const bool pc_side =
+#ifdef TUNDRA_WITH_LORA
+                !routed_adapter &&
+#endif
+                pc_cs_ != nullptr && !pcie_fetch_ov && !prof_on_ && !device_plan_ && !use_skip && m_bal_ == nullptr && !remote_opt_;
             auto pcie_share = [&] {
                 if (use_skip) wait_flag_ge_or(m_flagB_, ring, skip_ + grp, cs);
                 else if (m_bal_ != nullptr)   // set_pcie_balance: the PCIe part starts
@@ -5623,6 +5669,12 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         }
 #if defined(STRATA_Q4_OPT) && !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
         sh9_[grp] = {};
+#endif
+#ifdef TUNDRA_WITH_LORA
+        if (!adapter_ok) {
+            err = "verify: unsupported routed LoRA layout or kernel launch failure";
+            return false;
+        }
 #endif
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
         if (!routed_ok) {
