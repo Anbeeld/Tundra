@@ -265,7 +265,7 @@ def stage(build, folder, version, archs):
     if (folder / "tundra-glimmer-sm86").is_file():
         for name in ("glimmer_protocol.py", "glimmer_serve.py", "glimmer_vision.py"):
             shutil.copy2(ROOT / "engine/src/glimmer/sm86" / name, folder)
-    for sub in ("strata_control", "strata_cli", "serve", "data"):
+    for sub in ("strata_control", "strata_cli", "serve", "data", "bench/prompts/standard-v1"):
         shutil.copytree(
             ROOT / "terminal" / sub,
             folder / "terminal" / sub,
@@ -274,6 +274,7 @@ def stage(build, folder, version, archs):
     if build_version() == "unknown":
         raise ValueError("No engine build number")
     (folder / "terminal/VERSION").write_text(build_version() + "\n", encoding="utf-8")
+    (folder / "terminal/COMMIT").write_text(revision + "\n", encoding="utf-8")
     tools = folder / "terminal/tools"
     tools.mkdir()
     entries = tuple(Path(item).stem for item in terminal.TOOLS_SUBSET) + (
