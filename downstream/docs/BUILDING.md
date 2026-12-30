@@ -154,6 +154,32 @@ The setup command writes a JSON profile with absolute paths. Run it again if you
 Use a fresh model directory for each quant. Add `--plan` to a serve command to see the launch without loading weights.
 Run one server at a time. Stop it with Ctrl+C before changing modes.
 
+### Let the setup wizard choose
+
+Not sure which model fits your card? One command looks at your GPUs, RAM and drive, offers the setups that fit,
+downloads the weights together with the image file, writes the profile and starts the server.
+
+```sh
+./start.sh                  # Linux
+```
+
+```bat
+powershell -ExecutionPolicy Bypass -File .\start.ps1
+```
+
+Press Enter at any question to take the recommended answer, or type `c` to pick the model, quant, KV format, context and cards yourself.
+Both scripts pass their options to `configs/wizard.py`, which you can also run directly with Python 3.10 or newer.
+
+- `--plan` shows your hardware and every offer and changes nothing. `--json` prints the same for a script.
+- `--yes` takes the recommended offer without questions. `--dry-run` prints each step and runs nothing.
+- `--model qwen4` keeps one model (`qwen4`, `glimmer`, `flash`, `hy41`, `inkling`, `nano` or `dsv41`). `--option ID` names one setup from the `--plan` list.
+- `--kv-type`, `--context` and `--gpus 0,1` change the KV format, the window and the cards. `--no-serve` stops after the profile is written.
+- `--mock-hardware FILE.json` plans for another computer. Examples are in `downstream/ci/wizard/hardware/` of the source tree.
+
+Speeds are quoted from the [benchmarks](BENCHMARKS.md) and the model guides only when that exact setup was measured on that kind of card.
+Everything else is marked `estimated / not measured`. Run the install steps first: the wizard uses their `.venv` folder and its `hf` downloader.
+The scripts are in the source tree and in packages built from it. The v0.2.2 archives were made before the wizard was added.
+
 ### Qwen4 and Flash-Next
 
 For [Qwen4 GSQ-RCO](https://huggingface.co/alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF), setup splits the 40-layer trunk and builds the native pack and tokenizer.

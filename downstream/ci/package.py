@@ -222,6 +222,9 @@ def stage(build, folder, version, archs):
     stage_guides(folder, revision)
     (folder / "configs").mkdir(exist_ok=True)
     patterns = ["prepare.py", "launch.py", "[124]gpu.json"]
+    # The setup wizard: its three programs, the model catalog and the one-command starter.
+    patterns += ["wizard.py", "hardware_probe.py", "recommend.py", "catalog.json"]
+    shutil.copy2(ROOT / ("start.ps1" if WIN else "start.sh"), folder)
     if not WIN:
         patterns.append("hy41-*gpu-256k*.sh")
     for pattern in patterns:
