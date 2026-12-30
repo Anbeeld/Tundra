@@ -1,4 +1,7 @@
 #include "../../backends/cuda/native_bf16.cuh"
+#ifdef STRATA_QSA_EXT
+#include "strata/core/kv_ext_runtime.hpp"
+#endif
 #include "strata/core/dispatch_stats.hpp"
 // src/kernels/cuda/qsa_decode_attn.cu - see include/strata/kernels/qsa_decode_attn.hpp.
 #include "strata/kernels/qsa_decode_attn.hpp"
@@ -3527,9 +3530,47 @@ void launch_merge_batch(const int32_t* steps, int64_t cap, const QsaShapes& s, c
 
 }  // namespace
 
+#ifdef STRATA_QSA_EXT
+// A captured run reads its frontier from the device step on every replay.
+static bool decode_extended_rows(const float* q, const QsaAttnPools* rows, const int32_t* ids,
+                                 const int32_t* steps, int64_t cap, const QsaShapes& s,
+                                 float* scratch, float* attn, int n, void* stream) {
+    int r = 0;
+    while (r < n && !rows[r].ext) ++r;
+    if (r == n) return false;
+    const size_t stride = qsa_decode_attn_scratch_floats(cap, s);
+    for (r = 0; r < n; ++r) {
+        const size_t offset = size_t(r) * s.n_head * HD;
+        const int* step = steps + r * kStepCount;
+        if (!rows[r].ext) {
+            qsa_decode_attn_batch(q + offset, rows[r], ids + r * cap, step, cap, s,
+                                  scratch + r * stride, attn + offset, 1, stream);
+            continue;
+        }
+        int first = 0;
+        while (rows[first].ext != rows[r].ext) ++first;
+        if (!core::qsa_ext_decode(q + offset, rows[r], ids + r * cap, step, cap, s.page_size,
+                                  scratch + r * stride, attn + offset, 1, stream, steps + first * kStepCount)) {
+            std::fprintf(stderr, "extended QSA row launch failed\n");
+            std::exit(1);
+        }
+    }
+    return true;
+}
+#endif
+
 void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps,
                            int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream) {
     if (n_q <= 0) return;
+#ifdef STRATA_QSA_EXT
+    if (pools.ext) {
+        if (!core::qsa_ext_decode(q, pools, ids, steps, cap, s.page_size, scratch, attn, n_q, stream)) {
+            std::fprintf(stderr, "extended QSA batch launch failed\n");
+            std::exit(1);
+        }
+        return;
+    }
+#endif
     if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !steps ||
         !pools.page_table || n_q > 65535) {
         std::fprintf(stderr, "qsa_decode_attn_batch: unsupported geometry or missing buffers\n");
@@ -3688,6 +3729,9 @@ bool qsa_decode_attn_slots(const float* q, const QsaAttnSlotPools& pools, const 
         std::fprintf(stderr, "qsa_decode_attn_slots: unsupported geometry or missing buffers\n");
         std::exit(1);
     }
+#ifdef STRATA_QSA_EXT
+    if (decode_extended_rows(q, pools.p, ids, steps, cap, s, scratch, attn, n_q, stream)) return true;
+#endif
     static const bool batch64 = [] {
         const char* v = std::getenv("STRATA_QSA_ATTN_BATCH64");
         if (!v || !*v) {
@@ -3973,6 +4017,9 @@ void qsa_decode_attn_batch_rows(const float* q, const QsaAttnPoolsRows& rows, co
         std::fprintf(stderr, "qsa_decode_attn_batch_rows: unsupported geometry or missing buffers\n");
         std::exit(1);
     }
+#ifdef STRATA_QSA_EXT
+    if (decode_extended_rows(q, rows.p, ids, steps, cap, s, scratch, attn, n_q, stream)) return;
+#endif
     const int kv_mode = attn_kernel_mode(pools);
     const int n_chunks = (int) ((cap + CHUNK - 1) / CHUNK);
     const long long stride = (long long) qsa_decode_attn_scratch_floats(cap, s);

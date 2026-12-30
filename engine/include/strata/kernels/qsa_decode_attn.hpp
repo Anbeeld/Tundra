@@ -21,6 +21,7 @@
 
 #include <cstdint>
 
+namespace strata::core { struct QsaExtState; }
 namespace strata::kernels {
 
 struct QsaAttnPools {
@@ -39,6 +40,7 @@ struct QsaAttnPools {
     bool fp8 = kv_fp8_enabled();
 #endif
     memory::KvFormat storage=memory::KvFormat::Fp16;
+    core::QsaExtState* ext = nullptr;
 };
 /// True when the pools hold E4M3 bytes (--kv fp8); constant false in a build without STRATA_KV_FP8.
 STRATA_KVF8_HD bool qsa_pools_fp8(const QsaAttnPools& p) {

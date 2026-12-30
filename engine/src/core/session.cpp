@@ -1,5 +1,9 @@
 // src/core/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
 #include "strata/core/session.hpp"
+#ifdef STRATA_QSA_EXT
+#include "strata/core/kv_ext_rollback.hpp"
+#endif
+
 #include "strata/core/pin_budget.hpp"
 #include "strata/core/vmm.hpp"
 #include "strata/kernels/mrope.hpp"
@@ -775,6 +779,9 @@ bool session_replay(const ModelGeometry& g, int64_t pos, int32_t pos_base, Sessi
             return false;
         }
     }
+#ifdef STRATA_QSA_EXT
+    if (!kv_ext_accept(s,pos,1,1,cs,err)) return false;
+#endif
     return true;
 }
 
@@ -801,6 +808,9 @@ bool session_replay_full(const ModelGeometry& g, int64_t pos, int32_t pos_base, 
             return false;
         }
     }
+#ifdef STRATA_QSA_EXT
+    if (!kv_ext_accept(s,pos,1,1,cs,err)) return false;
+#endif
     return true;
 }
 
@@ -1286,6 +1296,9 @@ bool session_loop(const ModelGeometry& g, int64_t pos, int32_t pos_base, Session
         gr.ms_host += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_ring).count();
     }
     if (cudaStreamSynchronize(cs) != cudaSuccess) { err = "session_loop: final sync"; return false; }
+#ifdef STRATA_QSA_EXT
+    if (!kv_ext_accept(s,pos,1,1,cs,err)) return false;
+#endif
     return true;
 }
 
@@ -1331,6 +1344,9 @@ bool session_token(const WeightTable& tables, const ModelGeometry& g, int64_t po
             }
         }
     }
+#ifdef STRATA_QSA_EXT
+    if (!kv_ext_accept(s,pos,1,1,cs,err)) return false;
+#endif
     return true;
 }
 
@@ -1493,6 +1509,9 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
     if (se != cudaSuccess) { err = std::string("session_run_token: ") + cudaGetErrorString(se); return false; }
     progress_at("decode");
     progress_beat();
+#ifdef STRATA_QSA_EXT
+    if (!kv_ext_accept(s,pos,1,1,cs,err)) return false;
+#endif
     return true;
 }
 

@@ -37,6 +37,10 @@
 #include "strata/core/kfd_quiet.hpp"
 #include "strata/core/kpack_path.hpp"
 #include "strata/core/kv_type.hpp"
+#ifdef STRATA_QSA_EXT
+#include "strata/core/kv_ext_rollback.hpp"
+#endif
+
 #include "strata/core/volta_forever.hpp"
 #include "strata/core/device_error_exit.hpp"
 #if defined(STRATA_USE_HIP) && defined(__linux__)
@@ -1624,7 +1628,10 @@ void usage() {
                  "  --ple-inflight N     outstanding SSD reads (default 256)\n"
                  "  --ple-delay-us U     fault injection: each row read completes no earlier than U us\n"
                  "  --ple-sync-submit    A/B arm: submit table reads on the token thread (default: an I/O thread)\n"
+                 "  --kv-tail N            Keep N exact KV tokens (default 0). KVarN types: kvarn2..kvarn8.\n"
                  "  --kv-type FMT, --kv FMT  KV storage (case-insensitive). Overrides TUNDRA_KV_TYPE, then STRATA_KV_TYPE.\n"
+                 "  --k-type FMT, --k FMT    Per-side K format override (e.g. --k kvarn6 --v kvarn4 or --k int8 --v q4_0).\n"
+                 "  --v-type FMT, --v FMT    Per-side V format override. Overrides TUNDRA_{K,V}_TYPE, then STRATA_{K,V}_TYPE.\n"
                  "                       auto (default): int8 for --serve with context >= 131072, otherwise fp16\n"
                  "                       fp16 (f16), bf16, q8 (int8, q8_0, i8: one fp16 scale per 64 values)\n"
                  "                       q4 (int4, q4_0, q4_1, i4): all use rotated Q4_0, 18 bytes per 32 values\n"
@@ -1639,7 +1646,7 @@ void usage() {
                  "  --kv-grow            the K/V takes VRAM only for the cells the requests reach and the expert\n"
                  "                       cache holds the rest, giving slots back as the context grows (one GPU, with\n"
                  "                       --expert-profile; STRATA_KV_GROW=1/0 also). Default: the whole --max-context\n"
-                 "                       allocated at start\n"
+                 "                       allocated at start. Extended KV can grow from free VRAM without a profile.\n"
                  "  --stream-token       enqueue token work on the session stream (experimental)\n"
                  "  --check-logits       copy and check all logits in the stream-token path\n"
                  "  --gr-fp32-activations  experimental CUDA-oracle GR activation precision\n"
@@ -4707,9 +4714,14 @@ int main(int argc, char** argv) {
             return true;
         }
         std::fprintf(stderr, "strata generate: unknown KV type '%s' (--kv-type/--kv): expected "
-                             "auto, fp16, bf16, fp8, q8/int8, q4/int4 or k8v4\n", raw);
+                             "auto, fp16, bf16, fp8, q8/int8, q4/int4, k8v4 or kvarn2..kvarn8\n", raw);
         return false;
     };
+    std::string k_type_arg, v_type_arg;
+    bool k_type_given = false, v_type_given = false;
+    int64_t kv_tail = 0;
+    bool tail_given = false;
+    bool extended_kv = false;
     bool have_tokens = false;
     bool have_logits_stride = false;
     bool ram_keep_by_flag = false;
@@ -4777,6 +4789,21 @@ int main(int argc, char** argv) {
         else if (a == "--ple-inflight") { o.ple_inflight = std::atoi(next("--ple-inflight")); o.ple_inflight_explicit = true; }
         else if (a == "--ple-delay-us") o.ple_delay_us = std::atof(next("--ple-delay-us"));
         else if (a == "--ple-sync-submit") o.ple_sync_submit = true;
+        else if (strata::core::kv_type::is_tail_option(a)) {
+            if (!strata::core::kv_type::parse_tail(next(a.c_str()),kv_tail)) {
+                std::fprintf(stderr,"invalid --kv-tail, expected a nonnegative token count\n");
+                return 2;
+            }
+            tail_given=true;
+        }
+        else if (strata::core::kv_type::is_k_option(a)) {
+            k_type_arg = next(a.c_str());
+            k_type_given = true;
+        }
+        else if (strata::core::kv_type::is_v_option(a)) {
+            v_type_arg = next(a.c_str());
+            v_type_given = true;
+        }
         else if (strata::core::kv_type::is_option(a)) {
             if (!set_kv(next(a.c_str()))) return 2;
             o.kv_given = true;
@@ -5344,7 +5371,58 @@ int main(int argc, char** argv) {
         if (!o.kv_given && !set_kv(strata::core::kv_type::environment(
                 strata::program::RuntimeConfig::value("TUNDRA_KV_TYPE"),
                 strata::program::RuntimeConfig::value("STRATA_KV_TYPE")))) return 2;
+        if (!k_type_given) {
+            k_type_arg = strata::core::kv_type::side_environment(
+                strata::program::RuntimeConfig::value("TUNDRA_K_TYPE"),
+                strata::program::RuntimeConfig::value("STRATA_K_TYPE"));
+        }
+        if (!v_type_given) {
+            v_type_arg = strata::core::kv_type::side_environment(
+                strata::program::RuntimeConfig::value("TUNDRA_V_TYPE"),
+                strata::program::RuntimeConfig::value("STRATA_V_TYPE"));
+        }
+        using namespace strata::core;
+        const auto resolved = kv_type::resolve_pair(o.kv, k_type_arg, v_type_arg);
+        if (!resolved.ok) {
+            std::fprintf(stderr, "strata generate: invalid KV type combination (--kv-type '%s', --k-type '%s', --v-type '%s')\n",
+                         o.kv.c_str(), k_type_arg.c_str(), v_type_arg.c_str());
+            return 2;
+        }
+        o.kv = resolved.k_bits ? kv_type::kvarn_pair_label(resolved.k_bits, resolved.v_bits) : resolved.format;
         o.kv_given = o.kv != "auto";
+        if (!tail_given && !kv_type::parse_tail(kv_type::tail_environment(
+                strata::program::RuntimeConfig::value("TUNDRA_KV_TAIL"),
+                strata::program::RuntimeConfig::value("STRATA_KV_TAIL")),kv_tail)) {
+            std::fprintf(stderr,"invalid KV tail environment value\n");
+            return 2;
+        }
+        const int kb = resolved.k_bits, vb = resolved.v_bits;
+        const bool tiled = kb != 0;
+        extended_kv=tiled || kv_tail;
+        if (extended_kv) {
+#ifdef STRATA_QSA_EXT
+            const KvExtConfig cfg{tiled ? KvExtCodec::KVarN : KvExtCodec::Standard,kb,vb,kv_tail};
+            const auto context=o.serve && !o.max_context_given ? 262144 : o.max_context;
+            const auto fmt=tiled ? std::string("kvarn") : (o.kv_given ? o.kv : std::string(kv_type::automatic(o.serve,context)));
+            const char* tree=strata::program::RuntimeConfig::value("STRATA_UBTREE");
+            const int mode=(tree && std::atoi(tree)>0) || o.spec<0 || o.spec>strata::kernels::kWindowMaxT ? 1 :
+                o.draft=="dflash2" ? kKvExtDFlash2 : !o.mtp.empty() || o.draft=="mtp" ? kKvExtMtp :
+                !o.draft.empty() ? 1 : o.spec ? kKvExtLinear : 0;
+            const auto capability=validate_kv_ext_capability(cfg,fmt,o.kv_resident ? 1 : 0,mode);
+            if (!capability.ok) {
+                std::fprintf(stderr,"extended KV: %s\n",capability.error_message.c_str());
+                return 2;
+            }
+            if (o.kv_grow && (o.batch || !o.layer_split.empty() || o.vram_elastic || o.peer_device >= 0)) {
+                std::fprintf(stderr,"extended KV: --kv-grow requires a single GPU without batch, --vram-elastic or --peer-device\n");
+                return 2;
+            }
+            qsa_ext_config=cfg;
+#else
+            std::fprintf(stderr,"extended KV requires a CUDA build\n");
+            return 2;
+#endif
+        }
         if (o.kv == "fp8" && !strata::kernels::kKvFp8Built) {
             std::fprintf(stderr, "strata generate: --kv-type fp8 needs an E4M3-enabled engine build\n");
             return 2;
@@ -8088,7 +8166,7 @@ int main(int argc, char** argv) {
             set_rtx30_dflt("STRATA_SLOT_COPY_BATCHSYNC", "1");
             set_rtx30_dflt("STRATA_SLOT_SLIM", "1");
         }
-        if (o.kv_resident <= 0 && strata::core::rtx30_q4_feature_exact("STRATA_RTX30_Q4_SHARED_KV", true)) {
+        if (!extended_kv && o.kv_resident <= 0 && strata::core::rtx30_q4_feature_exact("STRATA_RTX30_Q4_SHARED_KV", true)) {
             set_rtx30_dflt("STRATA_SHARED_KV_POOL", "1");
             set_rtx30_dflt("STRATA_PREFIX_COW", "1");
         }
@@ -9791,7 +9869,7 @@ int main(int argc, char** argv) {
         // THE LAYER SPLIT'S SPILL WALK, STEP 2: THE KV WINDOW DOWN.  No placement can start the prompt path with the window asked for: the sessions of the cards are smaller with a
         // smaller one (the rest of the K/V streams from pinned RAM), so the search runs again at 20480, 8192, 4096 cells a layer (the engine's smallest) and keeps the first window
         // that has a startable placement.  The context and the number of requests are not touched.  Never reached by a start that has a placement.
-        if (best.empty() && ::strata::program::RuntimeConfig::value("STRATA_SPILL_OFF") == nullptr && spill_discrete_gpu()) {
+        if (!extended_kv && best.empty() && ::strata::program::RuntimeConfig::value("STRATA_SPILL_OFF") == nullptr && spill_discrete_gpu()) {
             const int64_t kv_asked = o.kv_resident;
             for (int64_t w; (w = strata::program::split_walk::next_kv_window(o.kv_resident, o.max_context, strata::core::qsa_kv_resident_min())) > 0;) {
                 o.kv_resident = w;
@@ -10066,7 +10144,7 @@ int main(int argc, char** argv) {
         if (have_kas_prop && kas_prop.integrated != 0) is_uma_or_metal = true;
 #endif
         const bool kv_grow_eff = kv_grow_want && !multi_gpu && o.kv_resident <= 0 &&
-                                 !o.expert_profile.empty() && !o.resident_cpu_experts && o.expert_cache != 0 &&
+                                 (extended_kv || (!o.expert_profile.empty() && !o.resident_cpu_experts && o.expert_cache != 0)) &&
                                  !any_remote && strata::core::vmm_available() &&
                                  o.batch == 0 && !o.vram_elastic && o.peer_device < 0;
 
@@ -10098,7 +10176,8 @@ int main(int argc, char** argv) {
         const bool kve3_explicit = strata::program::kve3_auto::enabled();
 
         strata::program::kv_auto_spill::AutoKvSpillInput ki{};
-        ki.auto_enabled = kve3_explicit || strata::program::kv_auto_spill::auto_resident_enabled(auto_kv_env);
+        ki.auto_enabled = !extended_kv &&
+            (kve3_explicit || strata::program::kv_auto_spill::auto_resident_enabled(auto_kv_env));
         ki.is_unified_or_metal = is_uma_or_metal;
         ki.single_gpu = !multi_gpu && stages.empty() && o.peer_device < 0 && !any_remote;
         ki.split_same = split_same;
@@ -10346,7 +10425,7 @@ int main(int argc, char** argv) {
         }
 #endif
         cfg.spec_prob = strata::core::spec_prob_env();
-        cfg.shared_kv_pool = strata::core::shared_kv_pool_enabled() || kqp_skv_default_on();
+        cfg.shared_kv_pool = !extended_kv && (strata::core::shared_kv_pool_enabled() || kqp_skv_default_on());
         {
             const char* slim_env = ::strata::program::RuntimeConfig::value("STRATA_SLOT_SLIM");
             cfg.slot_slim = strata::program::slot_slim_enabled(slim_env) ||
@@ -10372,7 +10451,7 @@ int main(int argc, char** argv) {
             // On 96 GiB Strix Halo (STRATA_KQP_STRIX), keep per-slot KV so auto-coalesced BGEN admission stays active.
             const bool kqp_cuda_24gb_skv = kqp_cuda_24gb_skv_on();
             const bool kqp_skv_default = kqp_skv_default_on();
-            const bool shared_kv_want = (strata::core::shared_kv_pool_enabled() || kqp_skv_default) && o.serve && o.batch >= 2 &&
+            const bool shared_kv_want = !extended_kv && (strata::core::shared_kv_pool_enabled() || kqp_skv_default) && o.serve && o.batch >= 2 &&
                                         o.kv_resident <= 0 && !strata::core::qsa_kv_elastic() && !split_same &&
                                         g.n_qsa_layers() > 0;
             int64_t shared_kv_cells = 0;
@@ -10498,16 +10577,22 @@ int main(int argc, char** argv) {
             for (const int r : o.expert_cache_remote) remote = remote || r > 0;
             const bool asked = ev != nullptr && ev[0] != '\0' ? ev[0] != '0' : o.kv_grow;
             const bool on = asked && !multi_gpu && o.kv_resident <= 0 &&
-                            !o.expert_profile.empty() && !o.resident_cpu_experts && o.expert_cache != 0 && !remote &&
+                            (extended_kv || (!o.expert_profile.empty() && !o.resident_cpu_experts && o.expert_cache != 0)) && !remote &&
                             strata::core::vmm_available() &&
                             // the batch slots carve their own K/V and --vram-elastic's cache is not one VMM range
                             o.batch == 0 && !o.vram_elastic && o.peer_device < 0;
+            if (extended_kv && (asked || o.kv_grow) && !on) {
+                std::fprintf(stderr, "extended KV: --kv-grow requires single-device VMM without batch, remote cache, "
+                                     "streaming, --vram-elastic or --peer-device; check STRATA_KV_GROW\n");
+                return 2;
+            }
             if (asked && !on)
                 std::fprintf(stderr, "strata generate: --kv-grow is off (one GPU, a profile, the whole K/V in VRAM, "
                                      "every expert in RAM, no --batch, --vram-elastic or --peer-device)\n");
             const char* iv = ::strata::program::RuntimeConfig::value("STRATA_KV_GROW_INIT");
             strata::core::qsa_set_kv_elastic(on, iv != nullptr && std::atoll(iv) > 0 ? std::atoll(iv) : 16384);
-            strata::core::ExpertCache::set_vmm(on);
+            // Without a lendable expert cache grow from fresh VRAM only.
+            strata::core::ExpertCache::set_vmm(on && !o.expert_profile.empty() && !o.resident_cpu_experts && o.expert_cache != 0);
         }
         kqp_dev0_vram_bytes = 0;   // KQP-TAKE: the outer one, not a shadow: the <= 26 GiB spec-batch rules (window packing, burst admission) read it
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL)
@@ -11128,7 +11213,7 @@ int main(int argc, char** argv) {
                         const bool kv_i8_was = strata::core::qsa_kv_int8();
                         strata::core::qsa_set_kv_hybrid(false);
                         if (kv_h_was) strata::core::qsa_set_kv_int8(true);
-                        const uint64_t per_slot_draft = strata::core::qsa_state_bytes(g, o.max_context, false, mtp_ring) + (24ULL << 20);
+                        const uint64_t per_slot_draft = strata::core::qsa_state_bytes(g, o.max_context, false, extended_kv && !mtp_ring ? -1 : mtp_ring) + (24ULL << 20);
                         strata::core::qsa_set_kv_int8(kv_i8_was);
                         strata::core::qsa_set_kv_hybrid(kv_h_was);
                         const uint64_t solo_draft_b = 1088ULL << 20;
@@ -11545,7 +11630,7 @@ int main(int argc, char** argv) {
             const bool kh = strata::core::qsa_kv_hybrid(), ki = strata::core::qsa_kv_int8();
             strata::core::qsa_set_kv_hybrid(false);
             if (kh) strata::core::qsa_set_kv_int8(true);
-            saved_mtp_kv_bytes = strata::core::qsa_state_bytes(draft_geometry, mtp_mc, false, mtp_ring);
+            saved_mtp_kv_bytes = strata::core::qsa_state_bytes(draft_geometry, mtp_mc, false, extended_kv && !mtp_ring ? -1 : mtp_ring);
             strata::core::qsa_set_kv_int8(ki);
             strata::core::qsa_set_kv_hybrid(kh);
         }
@@ -18789,7 +18874,7 @@ int main(int argc, char** argv) {
         };
 #endif
         bool serve_ubtree_ready = false;
-        if (!use_df2 && use_mtp && !multi_gpu && n_stages == 1 &&
+        if (!extended_kv && !use_df2 && use_mtp && !multi_gpu && n_stages == 1 &&
             (!ss.ple.ready() || ((ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) && ss.ple.w.value_bf16 != nullptr)) &&
             strata::core::r9700_q4_draft_part("STRATA_R9700_Q4_MTP_TREE", true)) {
             serve_ubtree_ready = true;
@@ -18809,7 +18894,7 @@ int main(int argc, char** argv) {
 #else  // not STRATA_RTX30_CUDA: the base text
                 : strata::core::r9700_q4_draft_part("STRATA_R9700_Q4_DF2_TREE", true);
 #endif  // STRATA_RTX30_CUDA
-            if (ubtree_want && !multi_gpu && n_stages == 1 && ple_tree_ok) {
+            if (ubtree_want && !extended_kv && !multi_gpu && n_stages == 1 && ple_tree_ok) {
 #ifdef STRATA_RTX30_CUDA
                 if ((strata::core::r9700_q4_draft_active() && o.spec > 8) ||
                     strata::core::rtx30_q4_feature_exact("STRATA_RTX30_Q4_TREE", false)) {
@@ -24310,7 +24395,20 @@ int main(int argc, char** argv) {
             if (auto* mb = mtp_shared_binding()) return mb->arena->page_size;
             return 4;
         };
+        auto reset_extended = [&](strata::core::SessionState& session) {
+#ifdef STRATA_QSA_EXT
+            if (extended_kv && session.qsa_states)
+                for (int j=0;j<session.qsa_alloc;++j)
+                    if (auto& ext=session.qsa_states[session.qsa_ord0+j].ext) strata::core::kv_ext_reset(*ext);
+#endif
+        };
         auto truncate_main_shared_kv = [&](int64_t upto, void* main_stream_ptr) {
+#ifdef STRATA_QSA_EXT
+            if (!upto && extended_kv) {
+                reset_extended(ss);
+                for (auto& stage : stages) reset_extended(stage->ss);
+            }
+#endif
             if (ss.shared_kv) strata::core::shared_kv_truncate(ss, upto, main_stream_ptr);
             for (size_t i = 0; i < stages.size(); ++i)
                 if (stages[i]->ss.shared_kv)
@@ -24324,6 +24422,9 @@ int main(int argc, char** argv) {
         };
         auto release_slot_shared_kv = [&](int b) {
             if (b < 0 || bslot_ss.empty() || (size_t) b >= bslot_ss[0].size()) return;
+            if (extended_kv)
+                for (auto& slots : bslot_ss)
+                    if (slots[b]) reset_extended(*slots[b]);
             for (size_t k = 0; k < bslot_ss.size(); ++k)
                 if (bslot_ss[k][(size_t) b] && bslot_ss[k][(size_t) b]->shared_kv)
                     strata::core::shared_kv_truncate(*bslot_ss[k][(size_t) b], 0, nullptr);
@@ -29055,7 +29156,8 @@ int main(int argc, char** argv) {
                         slot_source_is_lease = lease_hit;
                         slot_ck = nullptr;
                     }
-                    if (o.prompt_cache > 0 && ((sl.active && active_source) || (idle_source && sl.normal_cache && !sl.hold_only)))
+                    // Recurrent checkpoints do not contain the evicted exact tail.
+                    if (!extended_kv && o.prompt_cache > 0 && ((sl.active && active_source) || (idle_source && sl.normal_cache && !sl.hold_only)))
                         for (const ConvCheckpoint& c : sl.checks)
                             if ((int64_t) c.ids.size() > std::max(resume, slot_tokens) && starts_with(c.ids, c.imgs)) {
                                 slot_source = b;
@@ -29157,7 +29259,7 @@ int main(int argc, char** argv) {
                             rd_from = resume;
                         }
                 }
-                if (rd_from >= 1 && (int64_t) parked.tokens <= rd_from && n - rd_from <= slot_read_max &&
+                if ((!extended_kv || !rd_ck) && rd_from >= 1 && (int64_t) parked.tokens <= rd_from && n - rd_from <= slot_read_max &&
                     (rd_ck == nullptr || rd_ck->stage_parts.size() == stages.size())) {
                     BSlot& sl = bs[(size_t) b];
                     if (!pmtp_settle()) return 1;   // (what the slots' last windows queued - commits, chains - has run)
@@ -30527,7 +30629,8 @@ int main(int argc, char** argv) {
                 if (!lent) lent_slot = -1;
                 if (c != nullptr) c->used = ++check_clock;   // mounting through it is the use LRU counts
                 static const bool reread = ::strata::program::RuntimeConfig::value("STRATA_CKPT_REREAD") != nullptr;
-                if (reread && c != nullptr) {
+                // A checkpoint without KV cannot reconstruct an evicted exact tail.
+                if ((reread || extended_kv) && c != nullptr) {
                     // THE CHECK OF THE CHECKPOINT: instead of restoring it, read its tokens again from position 0 in
                     // one run (below, with the prompt path's slots lent like any read) - the same chunks the request
                     // that saved it read them in, when that request started at 0.  With the VRAM expert set fixed
@@ -31572,7 +31675,7 @@ int main(int argc, char** argv) {
                 // (zero-copy CoW under STRATA_PREFIX_COW=1), then batches all unique suffixes in ONE chunk-major MoE pass.
                 auto suffix_batch_co_run = [&](int64_t q, int64_t r, std::string& ce) -> int {
                     // Returns: 1 = handled (success), -1 = fatal error (ce set), 0 = declined (caller falls back cleanly).
-                    if (!strata::prefill::suffix_batch_enabled() || !stages.empty() || batch_df2 || kvg.on || slot_kv_elastic)
+                    if (extended_kv || !strata::prefill::suffix_batch_enabled() || !stages.empty() || batch_df2 || kvg.on || slot_kv_elastic)
                         return 0;
                     const auto used = strata::core::co_read_followers(co_set, bs, admit_slot);
                     if (used.empty()) return 0;
@@ -38690,7 +38793,7 @@ int main(int argc, char** argv) {
 #endif
             }
             const bool ple_tree_ok = !ss.ple.ready() || ((ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) && ss.ple.w.value_bf16 != nullptr);
-            if (ureq > 0 && use_df2 && !multi_gpu && ple_tree_ok && o.greedy && o.spec_corrupt <= 0 && follow.empty() && o.spec_oracle.empty()) {
+            if (ureq > 0 && use_df2 && !extended_kv && !multi_gpu && ple_tree_ok && o.greedy && o.spec_corrupt <= 0 && follow.empty() && o.spec_oracle.empty()) {
                 ubtree_mode = ureq;
                 const bool use_sink = (ureq != 3);
                 if (ureq == 4) ver.set_tree_seq_gdn(true);
