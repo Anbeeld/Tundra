@@ -31,6 +31,17 @@ Everything on this page is in the source tree. Each entry says what it gives you
 
 **Try it.** See the 12 GB quick start in the [Qwen4 guide](models/qwen4-35b-a3b.md).
 
+## Adaptive drafting
+
+Qwen4 and Flash-Next can try different numbers of guesses on one GPU with one active chat. Both options below are experimental and off by default. They need a compatible DFlash-2 pack. Use a source build.
+
+- `--adaptive-draft` weighs the expected number of accepted tokens against the time to check each window. With `--spec 8`, the model checks zero to seven guesses. The native runner can also compare DFlash-2 and MTP by tokens per millisecond when `--serve --draft auto` loads both.
+- `--corpus-draft` looks for at least 12 matching tokens in recent replies. The target model checks each continuation. The process holds up to 32,768 tokens in memory, shared across chats. Use this only on a single-user server. Requests with caching turned off bypass this history.
+
+Pass either flag to `configs/prepare.py` for `qwen4`, `ud` or `flash`. The native runner also reads `TUNDRA_ADAPTIVE_DRAFT=1` and `TUNDRA_CORPUS_DRAFT=1`. Use the standard settings when you need repeatable output. Checking a different number of tokens at a time can change floating-point rounding.
+
+The calibration and lookup design draw on bpx03/QEngine ([MIT license](../notices/QENGINE-BPX03-MIT.txt)).
+
 ## Batch-invariant RMSNorm
 
 **What you get.** The same numbers whether the model checks one token or sixteen at once. Speculative decoding checks several draft tokens in one pass, so without this a draft could be accepted or rejected differently depending on how wide the pass was.

@@ -88,7 +88,7 @@ def _find_dflash(root, required=False):
     return None
 
 
-def prepare(name, build=None, kv="auto", drafting="auto"):
+def prepare(name, build=None, kv="auto", drafting="auto", *, adaptive_draft=False, corpus_draft=False):
     """The run config of one model. `kv` other than auto is written as "kv_type": the start puts it into the
     engine's arguments in place of the --kv below (terminal/serve/modular_env.py), or refuses it. Any spelling and
     any case is read (INT8 is q8, AUTO and None are auto); a word that is no format is a ValueError.
@@ -107,6 +107,8 @@ def prepare(name, build=None, kv="auto", drafting="auto"):
 
     root = ROOT / "models" / name
     tok = root / "tokenizer"
+    if (adaptive_draft or corpus_draft) and (name not in ("qwen4", "ud", "flash") or drafting == "off"):
+        raise ValueError("Adaptive and corpus drafts need DFlash2 on qwen4, ud or flash")
     extra = {}
     if name in ("qwen4", "ud", "flash", "coder"):
         exe = "tundra"
@@ -136,6 +138,15 @@ def prepare(name, build=None, kv="auto", drafting="auto"):
                 extra["drafting"] = "off"
         else:
             extra["drafting"] = "off"
+        if adaptive_draft or corpus_draft:
+            if extra.get("drafting") != "dflash2":
+                extra.update(drafting="dflash2", draft_model=_find_dflash(root, required=True))
+            if adaptive_draft:
+                args.append("--adaptive-draft")
+                # The launch planner replaces a generated width with its card default.
+                extra["user_args"] = ["--spec", "8"]
+            if corpus_draft:
+                args.append("--corpus-draft")
         if lite:
             extra["arch"] = "qwen4exp_q4_lite"
             args += ["--expert-profile", _ensure_qwen4_profile(root), "--prefill", "auto"]
@@ -199,10 +210,13 @@ if __name__ == "__main__":
                         help="how the KV cache is stored: auto (the default), fp16, bf16, fp8, q8 or q4")
     parser.add_argument("--drafting", choices=("auto", "off"), default="auto",
                         help="drafter discovery policy: auto (default) or off (explicit opt-out)")
+    parser.add_argument("--adaptive-draft", action="store_true", help="choose how many DFlash2 drafts to verify")
+    parser.add_argument("--corpus-draft", action="store_true", help="use recent replies for drafts in a single-user process")
     args = parser.parse_args()
     name = args.name
     try:
-        cfg = prepare(name, args.build, args.kv_type, drafting=args.drafting)
+        cfg = prepare(name, args.build, args.kv_type, drafting=args.drafting,
+                      adaptive_draft=args.adaptive_draft, corpus_draft=args.corpus_draft)
         (ROOT / f"{name}.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
