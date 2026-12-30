@@ -243,9 +243,47 @@ class OtherFamilies(unittest.TestCase):
         lora_tail = lora_out[lora_out.index("--lora"):]
         self.assertEqual(lora_tail, ["--lora", at("a.lora.gguf"), "--lora", f"{at('b.lora.gguf')}:0.5",
                                      "--lora", f"{at('c.lora.gguf')}:0.0", "--lora", f"{at('d.lora.gguf')}:1.0"])
-        for unsupported, label in ((HY41, "Hy4.1"), (GLIMMER, "Glimmer"), (NANO, "Nano"), (INKLING, "Inkling"), (DSV41, "DeepSeek V4.1")):
+        for unsupported, label in ((NANO, "Nano"), (INKLING, "Inkling"), (DSV41, "DeepSeek V4.1")):
             errs = refused(unsupported, "--lora", "fix.lora.gguf")
             self.assertTrue(errs and f"--lora: {label} does not take it" in errs[0], (label, errs))
+
+    def test_lora_on_hy41_and_glimmer(self):
+        # HY41 fixture defaults to --tp 4: active LoRA is refused on multi-GPU TP/EP, while :0 no-op is allowed.
+        tp_err = refused(HY41, "--lora", "fix.lora.gguf")
+        self.assertTrue(tp_err and "multi-GPU" in tp_err[0], tp_err)
+        zero_tp4 = modular_env.apply(HY41, asked("--lora", "fix.lora.gguf:0"))["args"]
+        self.assertEqual(pair(zero_tp4, "--lora"), ["--lora", f"{at('fix.lora.gguf')}:0.0"])
+
+        # Single-GPU Hy4.1 forwards stacked --lora flags and replaces stale profile --lora entries.
+        hy_prev = {**HY41, "args": [*HY41["args"], "--lora", "/old/prev.lora.gguf"]}
+        hy_out = modular_env.apply(hy_prev, asked("--tp", "1", "--lora", "a.lora.gguf", "--lora", "b.lora.gguf:0.5"))["args"]
+        self.assertNotIn("/old/prev.lora.gguf", hy_out)
+        self.assertEqual(pair(hy_out, "--tp"), ["--tp", "1"])
+        self.assertEqual(hy_out[hy_out.index("--lora"):],
+                         ["--lora", at("a.lora.gguf"), "--lora", f"{at('b.lora.gguf')}:0.5"])
+
+        # Legacy --pack Hy4 profile refuses active --lora.
+        hy_pack = {"exe": "/opt/tundra/tundra-hy4", "arch": "hy4-flash",
+                   "args": ["--native", "/m/hy41.gguf", "--pack", "/m/pack"]}
+        pack_err = refused(hy_pack, "--lora", "fix.lora.gguf")
+        self.assertTrue(pack_err and "direct GGUF" in pack_err[0], pack_err)
+
+        # Glimmer portable (--model) and SM86 (--model-dir) forward stacked --lora and refuse --gpus > 1 with active --lora.
+        for g_cfg in (GLIMMER,
+                      {"exe": "/opt/tundra/tundra-glimmer-sm86", "arch": muse_kind.ARCH,
+                       "args": ["--model-dir", "/m", "--gguf", "glimmer.gguf", "--lora", "/old/g.lora.gguf"]}):
+            g_out = modular_env.apply(g_cfg, asked("--lora", "a.lora.gguf", "--lora", "b.lora.gguf:0.25",
+                                                   "--lora", "c.lora.gguf:0"))["args"]
+            self.assertNotIn("/old/g.lora.gguf", g_out)
+            self.assertEqual(g_out[g_out.index("--lora"):],
+                             ["--lora", at("a.lora.gguf"), "--lora", f"{at('b.lora.gguf')}:0.25",
+                              "--lora", f"{at('c.lora.gguf')}:0.0"])
+        g_tp2 = {"exe": "/opt/tundra/tundra-glimmer-sm86", "arch": muse_kind.ARCH,
+                 "args": ["--model-dir", "/m", "--gpus", "2"]}
+        g_err = refused(g_tp2, "--lora", "fix.lora.gguf")
+        self.assertTrue(g_err and "multi-GPU" in g_err[0], g_err)
+        g_zero = modular_env.apply(g_tp2, asked("--lora", "fix.lora.gguf:0"))["args"]
+        self.assertEqual(pair(g_zero, "--lora"), ["--lora", f"{at('fix.lora.gguf')}:0.0"])
 
     def test_glimmer_is_dense(self):
         for words in (("--offload", "ram"), ("--offload", "nvme"), ("--expert-predictor", "net.gguf"), ("--tp", "2"), ("--cvec", "a.gguf"),

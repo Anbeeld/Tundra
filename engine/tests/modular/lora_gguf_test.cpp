@@ -881,6 +881,136 @@ void test_negative_cases(const TempDir& tmp) {
         OversizedHeaderReader vr(std::move(hdr.data));
         CHECK(!lora_detail::load_lora_gguf_reader(vr, "huge_hdr", 1.0f, schema, out, err));
     }
+
+    // Case 19: Phase 2A Muse-Glimmer & Hy4.1-Flash schemas, SM86 RoPE row permutation, and dual-arch conflict checks
+    {
+        // Dual general.architecture + tundra.base.architecture conflict rejected in loader as well as manifest.
+        LoraModelSchema q4_schema = schema;
+        q4_schema.accepted_architectures = {"qwen4exp", "qwen4_moe", "qwen4moe", "qwen4exp_q4_lite", "q4_lite"};
+
+        LoraGgufBuilder conflict = standard_lora_header(16.0f, "qwen35moe");
+        conflict.kv_str("tundra.base.architecture", "qwen4moe");
+        conflict.typed_tensor("blk.1.attn_q.weight.lora_a", {16, 4}, LoraDType::F16, std::vector<float>(64, 0.1f));
+        conflict.typed_tensor("blk.1.attn_q.weight.lora_b", {4, 16}, LoraDType::F16, std::vector<float>(64, 0.1f));
+        CHECK(!load_lora_gguf_memory(conflict.build().data(), conflict.build().size(), "conflict", 1.0f, q4_schema, out, err));
+
+        LoraGgufBuilder bad_base_override = standard_lora_header(16.0f, "qwen4exp");
+        bad_base_override.kv_str("tundra.base.architecture", "flash_next");
+        bad_base_override.typed_tensor("blk.1.attn_q.weight.lora_a", {16, 4}, LoraDType::F16, std::vector<float>(64, 0.1f));
+        bad_base_override.typed_tensor("blk.1.attn_q.weight.lora_b", {4, 16}, LoraDType::F16, std::vector<float>(64, 0.1f));
+        CHECK(!load_lora_gguf_memory(bad_base_override.build().data(), bad_base_override.build().size(),
+                                     "bad_base_override", 1.0f, q4_schema, out, err));
+        CHECK_MSG(has_substr(err, "architecture mismatch"), err);
+
+        // Muse-Glimmer miniature schema + SM86 split-half RoPE B-row permutation check (head_dim = 8, 2 heads -> n_out = 16).
+        const LoraModelSchema gl_schema = make_glimmer_lora_schema(2, 16, 32, 2, 1, 8, 24);
+        LoraGgufBuilder gl_b = standard_lora_header(16.0f, "muse-glimmer");
+        std::vector<float> q_b_vals(4 * 16);
+        for (int row = 0; row < 16; ++row) {
+            for (int k = 0; k < 4; ++k) q_b_vals[static_cast<std::size_t>(row * 4 + k)] = static_cast<float>(row * 10 + k);
+        }
+        gl_b.typed_tensor("blk.0.attn_q.weight.lora_a", {16, 4}, LoraDType::F32, make_pattern(64, 0.1f, 1));
+        gl_b.typed_tensor("blk.0.attn_q.weight.lora_b", {4, 16}, LoraDType::F32, q_b_vals);
+        gl_b.typed_tensor("blk.0.attn_gate.weight.lora_a", {16, 4}, LoraDType::F16, make_pattern(64, 0.1f, 2));
+        gl_b.typed_tensor("blk.0.attn_gate.weight.lora_b", {4, 16}, LoraDType::F16, make_pattern(64, 0.1f, 3));
+        gl_b.typed_tensor("output.weight.lora_a", {16, 4}, LoraDType::BF16, make_pattern(64, 0.1f, 4));
+        gl_b.typed_tensor("output.weight.lora_b", {4, 24}, LoraDType::BF16, make_pattern(96, 0.1f, 5));
+        const auto gl_img = gl_b.build();
+        LoraAdapterData gl_ad;
+        CHECK_MSG(load_lora_gguf_memory(gl_img.data(), gl_img.size(), "glimmer.lora.gguf", 1.0f, gl_schema, gl_ad, err), err);
+        CHECK(gl_ad.pairs.size() == 3u);
+        CHECK(permute_glimmer_sm86_rope_lora_b(gl_ad, /*head_dim=*/8));
+        // Head 0 (rows 0..7): dst 0..3 <- even src 0,2,4,6; dst 4..7 <- odd src 1,3,5,7.
+        for (const LoraPairData& p : gl_ad.pairs) {
+            if (p.target == LoraTarget::AttnQ) {
+                for (int dst_r = 0; dst_r < 16; ++dst_r) {
+                    const int src_r = (dst_r / 8) * 8 + (dst_r % 4) * 2 + (dst_r % 8) / 4;
+                    float got0 = 0.0f;
+                    std::memcpy(&got0, p.b_bytes.data() + static_cast<std::size_t>(dst_r * 4) * sizeof(float), sizeof(float));
+                    CHECK(std::fabs(got0 - static_cast<float>(src_r * 10)) < 1e-6f);
+                }
+            }
+        }
+
+        // Hy4.1-Flash miniature schema covering block 0 (dense+sparse), block 1 (MoE+sparse+Engram), block 2 (MoE+sliding),
+        // output_hc_fn.weight + output.weight, MTP block rejection, and 3D MLA / MoE rejection.
+        const LoraModelSchema hy_schema = make_hy41_lora_schema(
+            /*trunk_blocks=*/3, /*n_mtp_blocks=*/1, /*hidden_dim=*/16, /*hc_mult=*/4, /*vocab_size=*/32,
+            /*dense_ff=*/24, /*n_experts=*/8, /*expert_dim=*/12, /*expert_ff=*/12, /*n_shared_experts=*/1,
+            /*q_lora_rank=*/8, /*kv_a_width=*/10, /*qk_head_dim=*/4, /*v_head_dim=*/4,
+            /*idx_heads=*/2, /*idx_key_dim=*/8, /*engram_heads=*/2, /*engram_head_dim=*/4);
+
+        LoraGgufBuilder hy_b = standard_lora_header(16.0f, "hy_v4_flash");
+        auto add_hy_pair = [&](std::string_view base, uint64_t nin, uint64_t nout) {
+            hy_b.typed_tensor(std::string(base) + ".lora_a", {nin, 4}, LoraDType::F16,
+                              make_pattern(static_cast<std::size_t>(nin * 4), 0.05f, 1));
+            hy_b.typed_tensor(std::string(base) + ".lora_b", {4, nout}, LoraDType::F16,
+                              make_pattern(static_cast<std::size_t>(4 * nout), 0.05f, 2));
+        };
+        add_hy_pair("output.weight", 16, 32);
+        add_hy_pair("output_hc_fn.weight", 64, 4);
+        // Block 0: sparse (heads = 32) + dense FFN
+        add_hy_pair("blk.0.hc_attn_fn.weight", 64, 8);
+        add_hy_pair("blk.0.attn_q_a.weight", 16, 8);
+        add_hy_pair("blk.0.attn_q_b.weight", 8, 128);
+        add_hy_pair("blk.0.attn_kv_a_mqa.weight", 16, 10);
+        add_hy_pair("blk.0.attn_gate.weight", 16, 128);
+        add_hy_pair("blk.0.attn_output.weight", 128, 16);
+        add_hy_pair("blk.0.indexer.attn_k.weight", 16, 8);
+        add_hy_pair("blk.0.indexer.attn_q_b.weight", 8, 16);
+        add_hy_pair("blk.0.indexer.proj.weight", 16, 2);
+        add_hy_pair("blk.0.indexer_compressor_gate.weight", 8, 8);
+        add_hy_pair("blk.0.indexer_compressor_value.weight", 8, 8);
+        add_hy_pair("blk.0.ffn_gate.weight", 16, 24);
+        add_hy_pair("blk.0.ffn_up.weight", 16, 24);
+        add_hy_pair("blk.0.ffn_down.weight", 24, 16);
+        // Block 1: sparse (heads = 32) + Engram + latent MoE + shared expert
+        add_hy_pair("blk.1.engram_kv.weight", 8, 80);
+        add_hy_pair("blk.1.ffn_gate_inp.weight", 16, 8);
+        add_hy_pair("blk.1.ffn_routed_down.weight", 16, 12);
+        add_hy_pair("blk.1.ffn_routed_up.weight", 12, 16);
+        add_hy_pair("blk.1.ffn_gate_shexp.weight", 16, 12);
+        add_hy_pair("blk.1.ffn_up_shexp.weight", 16, 12);
+        add_hy_pair("blk.1.ffn_down_shexp.weight", 12, 16);
+        // Block 2: sliding (heads = 64 -> q_b / gate / output width = 256)
+        add_hy_pair("blk.2.attn_q_b.weight", 8, 256);
+        add_hy_pair("blk.2.attn_output.weight", 256, 16);
+        const auto hy_img = hy_b.build();
+        LoraAdapterData hy_ad;
+        CHECK_MSG(load_lora_gguf_memory(hy_img.data(), hy_img.size(), "hy41.lora.gguf", 1.0f, hy_schema, hy_ad, err), err);
+        CHECK(hy_ad.pairs.size() == 25u);
+
+        // Hy4.1 negative checks: MTP block 3, 3D attn_k_b, per_layer_token_embd
+        LoraGgufBuilder hy_mtp = standard_lora_header(16.0f, "hy_v4_flash");
+        hy_mtp.typed_tensor("blk.3.attn_q_a.weight.lora_a", {16, 4}, LoraDType::F16, std::vector<float>(64, 0.1f));
+        hy_mtp.typed_tensor("blk.3.attn_q_a.weight.lora_b", {4, 8}, LoraDType::F16, std::vector<float>(32, 0.1f));
+        CHECK(!load_lora_gguf_memory(hy_mtp.build().data(), hy_mtp.build().size(), "hy_mtp", 1.0f, hy_schema, out, err));
+        CHECK_MSG(has_substr(err, "targets MTP drafter block 3"), err);
+
+        LoraGgufBuilder hy_3d_mla = standard_lora_header(16.0f, "hy_v4_flash");
+        hy_3d_mla.raw_tensor("blk.0.attn_k_b.weight.lora_a", {16, 4, 8}, 1u, std::vector<uint8_t>(1024, 0u));
+        hy_3d_mla.raw_tensor("blk.0.attn_k_b.weight.lora_b", {4, 16, 8}, 1u, std::vector<uint8_t>(1024, 0u));
+        CHECK(!load_lora_gguf_memory(hy_3d_mla.build().data(), hy_3d_mla.build().size(), "hy_3d", 1.0f, hy_schema, out, err));
+        CHECK_MSG(has_substr(err, "unsupported 3D LoRA tensor"), err);
+
+        LoraGgufBuilder hy_3d_moe = standard_lora_header(16.0f, "hy_v4_flash");
+        hy_3d_moe.raw_tensor("blk.1.ffn_gate_exps.weight.lora_a", {16, 4, 8}, 1u, std::vector<uint8_t>(1024, 0u));
+        hy_3d_moe.raw_tensor("blk.1.ffn_gate_exps.weight.lora_b", {4, 12, 8}, 1u, std::vector<uint8_t>(768, 0u));
+        CHECK(!load_lora_gguf_memory(hy_3d_moe.build().data(), hy_3d_moe.build().size(), "hy_3d_moe", 1.0f, hy_schema, out, err));
+        CHECK_MSG(has_substr(err, "unsupported 3D MoE expert LoRA tensor"), err);
+
+        LoraGgufBuilder gl_3d_moe = standard_lora_header(16.0f, "muse-glimmer");
+        gl_3d_moe.raw_tensor("blk.0.ffn_gate_exps.weight.lora_a", {16, 4, 8}, 1u, std::vector<uint8_t>(1024, 0u));
+        gl_3d_moe.raw_tensor("blk.0.ffn_gate_exps.weight.lora_b", {4, 32, 8}, 1u, std::vector<uint8_t>(2048, 0u));
+        CHECK(!load_lora_gguf_memory(gl_3d_moe.build().data(), gl_3d_moe.build().size(), "gl_3d_moe", 1.0f, gl_schema, out, err));
+        CHECK_MSG(has_substr(err, "unsupported 3D MoE expert LoRA tensor"), err);
+
+        LoraGgufBuilder hy_ple = standard_lora_header(16.0f, "hy_v4_flash");
+        hy_ple.typed_tensor("per_layer_token_embd.weight.lora_a", {16, 4}, LoraDType::F16, std::vector<float>(64, 0.1f));
+        hy_ple.typed_tensor("per_layer_token_embd.weight.lora_b", {4, 64}, LoraDType::F16, std::vector<float>(256, 0.1f));
+        CHECK(!load_lora_gguf_memory(hy_ple.build().data(), hy_ple.build().size(), "hy_ple", 1.0f, hy_schema, out, err));
+        CHECK_MSG(has_substr(err, "unsupported token embedding LoRA tensor"), err);
+    }
 }
 
 void test_truncation_and_fuzz_safety() {

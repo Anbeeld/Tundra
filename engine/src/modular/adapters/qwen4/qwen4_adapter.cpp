@@ -408,22 +408,40 @@ bool qwen4_translate_entry_args(std::span<const std::string_view> raw_args,
         return false;
     };
 
+    const auto is_hy41_arch = [](std::string_view a) noexcept {
+        return a == "hy_v4_flash" || a == "hy41" || a == "hy_v4_1_flash" ||
+               a == "hy4flash" || a == "hy4-flash";
+    };
     const auto model = value("--native"), pack = value("--pack"), draft = value("--draft-model");
     if (!loras.empty()) {
         if (has("--hy41-direct")) {
-            errors.emplace_back("--lora: not supported with --hy41-direct");
-            return false;
-        }
-        if (!model.empty()) {
+            if (!pack.empty()) {
+                errors.emplace_back("--lora: Hy4.1 legacy --pack mode does not support --lora; use direct GGUF");
+                return false;
+            }
+            if (!model.empty()) {
+                auto arch = core::read_gguf_architecture(model);
+                if (!arch || arch->empty() || !is_hy41_arch(*arch)) {
+                    errors.emplace_back("--lora: --hy41-direct requires a Hy4.1-Flash GGUF model, got '" +
+                                        (arch && !arch->empty() ? *arch : std::string("<unknown>")) + "'");
+                    return false;
+                }
+            }
+        } else if (!model.empty()) {
             auto arch = core::read_gguf_architecture(model);
-            if (!arch || arch->empty() || !Qwen4Adapter{}.probe_gguf(*arch, model)) {
+            if (arch && is_hy41_arch(*arch)) {
+                if (!pack.empty()) {
+                    errors.emplace_back("--lora: Hy4.1 legacy --pack mode does not support --lora; use direct GGUF");
+                    return false;
+                }
+            } else if (!arch || arch->empty() || !Qwen4Adapter{}.probe_gguf(*arch, model)) {
                 errors.emplace_back("--lora: unsupported model architecture '" +
                                     (arch && !arch->empty() ? *arch : std::string("<unknown>")) +
-                                    "' (Phase 1 supports Qwen4 and Flash-Next GGUF models only)");
+                                    "' (supported GGUF families: Qwen4, Flash-Next, Muse-Glimmer, Hy4.1-Flash direct)");
                 return false;
             }
         } else if (!pack.empty() && !Qwen4Adapter{}.probe_gguf("", pack)) {
-            errors.emplace_back("--lora: unsupported model pack (Phase 1 supports Qwen4 and Flash-Next only)");
+            errors.emplace_back("--lora: unsupported model pack (supported GGUF families: Qwen4, Flash-Next, Muse-Glimmer, Hy4.1-Flash direct)");
             return false;
         }
     }

@@ -87,10 +87,10 @@ ENV_NAMES = ("PARALLEL", "TP", "EP", "OFFLOAD", "EXPERT_PREDICTOR", "CVEC", "CVE
              "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE", "KV_TYPE", "KV_TYPE_FLAG",
              "AGENT_TEMPLATE", "CLOCK_INJECT", "REASONING_EFFORT")
 
-_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _PLUGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::.+)?", re.DOTALL)
 _FLOAT32_MAX = 3.4028234663852886e38
-_INTEGER = re.compile(r"[+-]?\d+")
+_INTEGER = re.compile(r"[+-]?[0-9]+")
 _VALUE_FLAGS = ("--tp", "--ep", "--offload", "--expert-predictor", "--cvec", "--cvec-scale", "--cvec-layers",
                 "--cvec-start", "--cvec-gate", "--cvec-deadline", "--lora",
                 "--specdec", "--router-plugin", "--looped-adapter", "--max-context", "--context",
@@ -328,7 +328,7 @@ class ModularConfig:
         if self.expert_predictor:
             argv += ["--expert-predictor", self.expert_predictor]
         for vec in self.cvec:
-            argv += ["--cvec", vec.spec() if vec.scale_explicit else vec.path]
+            argv += ["--cvec", vec.spec() if (vec.scale_explicit or vec.scale != 1.0) else vec.path]
             if vec.ranged():
                 argv += ["--cvec-layers", vec.layers()]
             if vec.start is not None:
@@ -338,7 +338,7 @@ class ModularConfig:
             if vec.deadline is not None:
                 argv += ["--cvec-deadline", str(vec.deadline)]
         for item in self.lora:
-            argv += ["--lora", item.spec() if item.scale_explicit else item.path]
+            argv += ["--lora", item.spec() if (item.scale_explicit or item.scale != 1.0) else item.path]
         if self.specdec != "auto":
             argv += ["--specdec", self.specdec]
         if self.router_plugin:
@@ -382,7 +382,7 @@ MANY = 64
 FAMILY_SUPPORT = {
     "hy41": FamilySupport(
         "Hy4.1", tp=(1, 2, 4), ep=(1, 2, 4), offload=OFFLOAD_TIERS, specdec=("auto", "dfly", "mtp", "off"), cvec=MANY,
-        context=("--context", "--max-context"),
+        lora=MANY, context=("--context", "--max-context"),
         notes={"offload": "ram and nvme place the Engram table (--engram-mode)",
                "hybrid": "it shares the model by tensor parallel or by expert parallel, not both: "
                          "use --tp 2|4 or --ep 2|4"}),
@@ -391,7 +391,8 @@ FAMILY_SUPPORT = {
         cvec_shared_layers=True, lora=MANY, looped_adapter=True, context=("--max-context", "--max-ctx"),
         multi_gpu='it serves on one GPU; more cards are a layer split set in the profile ("gpu": [0, 1])'),
     "glimmer": FamilySupport(
-        "Glimmer", cvec=1, specdec=("auto", "dflash2", "off"), context=("--max-context", "--ctx", "--capacity", "--max-ctx"),
+        "Glimmer", cvec=1, lora=MANY, specdec=("auto", "dflash2", "off"),
+        context=("--max-context", "--ctx", "--capacity", "--max-ctx"),
         multi_gpu="it is a dense model; two cards are a layer split set in the profile (--gpus 2)",
         notes={"offload": "a dense model has no experts to move"}),
     "nano": FamilySupport(
@@ -458,6 +459,8 @@ def family_errors(family: str, config: "ModularConfig") -> list:
             refuse("--lora", "its serve engine loads no GGUF LoRA adapter yet")
         elif len(config.lora) > rules.lora:
             refuse("--lora", f"it loads at most {rules.lora} LoRA adapter(s), {len(config.lora)} were given")
+        elif family == "hy41" and (config.tp > 1 or config.ep > 1) and any(item.scale != 0.0 for item in config.lora):
+            refuse("--lora", "multi-GPU TP/EP with active --lora is not supported yet (use --tp 1)")
     if not config.prompt_cache and not rules.prompt_cache_switch:
         refuse("--no-prompt-cache", "its engine keeps the start of a conversation by itself and has no switch for it")
     return errors
@@ -527,19 +530,21 @@ def parse_lora(text: str) -> LoraAdapter:
     head, colon, tail = text.rpartition(":")
     if not colon or "/" in tail or "\\" in tail:
         return LoraAdapter(text, scale_explicit=False)
-    if not _NUMBER.fullmatch(tail):
+    if not tail.isascii() or not _NUMBER.fullmatch(tail):
         if len(head) == 1 and head.isascii() and head.isalpha():
             return LoraAdapter(text, scale_explicit=False)   # C:adapter.lora.gguf
         raise ValueError(f"the scale after ':' must be a number, got '{tail}'")
+    significand = tail.split("e", 1)[0].split("E", 1)[0]
+    has_nonzero_significand = any("1" <= ch <= "9" for ch in significand)
     scale = float(tail)
     if not math.isfinite(scale) or abs(scale) > _FLOAT32_MAX:
         raise ValueError(f"the scale must be a finite number, got '{tail}'")
     scale_f32 = struct.unpack("<f", struct.pack("<f", scale))[0]
-    if scale != 0.0 and scale_f32 == 0.0:
+    if has_nonzero_significand and scale_f32 == 0.0:
         raise ValueError(f"non-zero LoRA scale underflows 32-bit float to zero, got '{tail}'")
     if not head:
         raise ValueError("a file is expected before ':'")
-    return LoraAdapter(head, scale + 0.0, scale_explicit=True)
+    return LoraAdapter(head, 0.0 if not has_nonzero_significand else (scale + 0.0), scale_explicit=True)
 
 
 def parse_nonneg_int(text: str) -> int:
@@ -872,8 +877,11 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
         if scale_flags and read_all:
             parts = [p.strip() for p in scale_flags[1].split(";")]
             for at, item in enumerate(parts):
-                if at < len(config.cvec) and item in ("0", "1"):
-                    config.cvec[at].scale_explicit = (item == "1")
+                if at < len(config.cvec):
+                    if item == "1":
+                        config.cvec[at].scale_explicit = True
+                    elif item == "0" and config.cvec[at].scale == 1.0:
+                        config.cvec[at].scale_explicit = False
         if ranges and not found:
             read.fail(ranges[0], f"it names layers of {ENV_PREFIX}CVEC, which is not set")
         elif ranges and read_all:       # one FIRST:LAST for each vector, in order; an empty entry is every layer
@@ -935,8 +943,11 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
         if scale_flags and read_all:
             parts = [p.strip() for p in scale_flags[1].split(";")]
             for at, part in enumerate(parts):
-                if at < len(config.lora) and part in ("0", "1"):
-                    config.lora[at].scale_explicit = (part == "1")
+                if at < len(config.lora):
+                    if part == "1":
+                        config.lora[at].scale_explicit = True
+                    elif part == "0" and config.lora[at].scale == 1.0:
+                        config.lora[at].scale_explicit = False
     for flag, suffix, name in (("--agent-template", "AGENT_TEMPLATE", "agent_template"),
                                ("--clock-inject", "CLOCK_INJECT", "clock_inject")):
         origin, text = setting(flag, suffix)

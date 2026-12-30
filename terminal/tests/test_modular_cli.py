@@ -519,7 +519,8 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual({name: rules.context[0] for name, rules in table.items() if rules.context[0] != "--max-context"},
                          {"hy41": "--context", "nano": "--ctx", "ling32": "--ctx"})
         self.assertEqual({name for name, rules in table.items() if rules.cvec}, {"hy41", "qwen4", "inkling", "glimmer", "nano"})
-        self.assertEqual({name: rules.lora for name, rules in table.items() if rules.lora}, {"qwen4": mf.MANY})
+        self.assertEqual({name: rules.lora for name, rules in table.items() if rules.lora},
+                         {"hy41": mf.MANY, "qwen4": mf.MANY, "glimmer": mf.MANY})
         self.assertEqual({name for name, rules in table.items() if rules.looped_adapter}, {"qwen4"})
         self.assertFalse(any(rules.expert_predictor or rules.router_plugin for rules in table.values()))
         for name, rules in table.items():
@@ -543,6 +544,11 @@ class FamilyTests(unittest.TestCase):
         self.assertTrue(hybrid[0].startswith("--parallel hybrid: Hy4.1 does not take it: it shares the model by tensor parallel or by expert parallel"), hybrid)
         self.assertTrue(mf.family_errors("dsv41", parse(["--ep", "2"])[0])[0].startswith("--ep 2: DeepSeek V4.1 does not take it"))
         self.assertTrue(mf.family_errors("inkling", parse(["--cvec", "a.gguf", "--cvec", "b.gguf"])[0])[0].startswith("--cvec: Inkling"))
+        self.assertEqual(mf.family_errors("hy41", parse(["--tp", "1", "--lora", "a.gguf", "--lora", "b.gguf:0.5"])[0]), [])
+        self.assertEqual(mf.family_errors("hy41", parse(["--tp", "4", "--lora", "a.gguf:0"])[0]), [])
+        self.assertTrue(any("multi-GPU" in e for e in mf.family_errors("hy41", parse(["--tp", "4", "--lora", "a.gguf"])[0])))
+        self.assertTrue(any("multi-GPU" in e for e in mf.family_errors("hy41", parse(["--ep", "2", "--lora", "a.gguf"])[0])))
+        self.assertEqual(mf.family_errors("glimmer", parse(["--lora", "a.gguf", "--lora", "b.gguf:0.5"])[0]), [])
         for family in mf.FAMILIES:                                                # all four switches and 256K start everywhere
             self.assertEqual(mf.family_errors(family, parse(["--no-vision", "--no-prompt-cache", "--no-tools", "--no-thinking", "--max-context", "262144"])[0]), [], family)
             self.assertTrue(mf.family_errors(family, parse(["--parallel", "hybrid", "--tp", "2", "--ep", "2"])[0]), family)
@@ -1047,13 +1053,18 @@ class CliTests(unittest.TestCase):
     def test_glimmer_sm86_validates_additive_cvec_flags(self):
         from strata_cli import cli
         words = ["--model-dir", str(self.root), "--cvec", "add.gguf", "--cvec-scale", "2.5",
-                 "--cvec-start", "1024", "--cvec-gate", "THINK", "--cvec-deadline", "24"]
+                 "--cvec-start", "1024", "--cvec-gate", "THINK", "--cvec-deadline", "24",
+                 "--lora", "a.lora.gguf", "--lora=b.lora.gguf:0.5"]
         cli._validate_glimmer_sm86_args(words)
         self.assertEqual(words[words.index("--cvec-gate") + 1], "think")
+        cli._validate_glimmer_sm86_args(["--model-dir", str(self.root), "--gpus", "2", "--lora", "a.lora.gguf:0"])
         for bad in (["--model-dir", str(self.root), "--cvec-start", "16"],
                     ["--model-dir", str(self.root), "--cvec", "add.gguf", "--cvec-start", "-4"],
                     ["--model-dir", str(self.root), "--cvec", "add.gguf", "--cvec-gate", "bogus"],
-                    ["--model-dir", str(self.root), "--cvec", "add.gguf", "--cvec-deadline", "xyz"]):
+                    ["--model-dir", str(self.root), "--cvec", "add.gguf", "--cvec-deadline", "xyz"],
+                    ["--model-dir", str(self.root), "--lora"],
+                    ["--model-dir", str(self.root), "--lora", "a.lora.gguf:1e-400"],
+                    ["--model-dir", str(self.root), "--gpus", "2", "--lora", "a.lora.gguf"]):
             with self.assertRaises(cli.ProfileError) as ctx:
                 cli._validate_glimmer_sm86_args(list(bad))
             self.assertEqual(ctx.exception.exit_code, 2, bad)
@@ -1089,14 +1100,66 @@ class CliTests(unittest.TestCase):
         self.assertTrue(parse([], suf.to_env(legacy=False))[0].cvec[0].scale_explicit)
 
     def test_lora_scale_underflow_rejected_while_explicit_zero_works(self):
-        z = parse(["--lora", "a.gguf:0"])[0]
-        self.assertEqual(z.lora[0].scale, 0.0)
-        self.assertTrue(z.lora[0].scale_explicit)
-        for bad in ("a.gguf:1e-50", "a.gguf:-1e-50"):
+        for zero_spec in ("a.gguf:0", "a.gguf:0.0", "a.gguf:-0.0", "a.gguf:0e-400"):
+            z = parse(["--lora", zero_spec])[0]
+            self.assertEqual(z.lora[0].scale, 0.0, zero_spec)
+            self.assertTrue(z.lora[0].scale_explicit, zero_spec)
+        for bad in ("a.gguf:1e-50", "a.gguf:-1e-50", "a.gguf:1e-400", "a.gguf:-1e-400"):
             with self.assertRaises(mf.ModularFlagError) as ctx:
                 parse(["--lora", bad])
-            self.assertEqual(ctx.exception.exit_code, 2)
-            self.assertIn("underflows 32-bit float", str(ctx.exception))
+            self.assertEqual(ctx.exception.exit_code, 2, bad)
+            self.assertIn("underflows 32-bit float", str(ctx.exception), bad)
+
+    def test_lora_stale_scale_flag_preserves_scales_and_cli_priority(self):
+        for mask in ("0", "0;1", "0;0;0"):
+            for lvar, fvar in (("TUNDRA_LORA", "TUNDRA_LORA_SCALE_FLAG"),
+                               ("STRATA_LORA", "STRATA_LORA_SCALE_FLAG"),
+                               ("TUNDRA_LORA", "STRATA_LORA_SCALE_FLAG")):
+                env = {lvar: "z.gguf:0;h.gguf:0.5;n.gguf:-1;u.gguf:1.0", fvar: mask}
+                cfg = parse([], env)[0]
+                av = cfg.to_argv()
+                lora_args = [av[i + 1] for i in range(0, len(av), 2) if av[i] == "--lora"]
+                second = [mf.parse_lora(x) for x in lora_args]
+                self.assertEqual([(s.path, s.scale) for s in second[:3]],
+                                 [(at("z.gguf"), 0.0), (at("h.gguf"), 0.5), (at("n.gguf"), -1.0)])
+                self.assertEqual(second[3].scale, 1.0)
+
+                cli_cfg = parse(["--lora", "override.gguf:0"], env)[0]
+                cli_av = cli_cfg.to_argv()
+                self.assertEqual(cli_av, ["--lora", f"{at('override.gguf')}:0.0"])
+                reparsed = mf.parse_lora(cli_av[1])
+                self.assertEqual((reparsed.path, reparsed.scale, reparsed.scale_explicit),
+                                 (at("override.gguf"), 0.0, True))
+
+    def test_lora_non_ascii_scale_digits_rejected_while_unicode_paths_work(self):
+        # Unicode characters (including fullwidth digits) in the file path itself remain allowed.
+        for uni_path, suffix, exp_scale, exp_explicit in (
+            ("модель_日本語_１.lora.gguf", "", 1.0, False),
+            ("модель_日本語_１.lora.gguf", ":0.5", 0.5, True),
+            ("модель_日本語_１.lora.gguf", ":0", 0.0, True),
+            ("модель_日本語_１.lora.gguf", ":-0.0", 0.0, True),
+            ("модель_日本語_１.lora.gguf", ":0e-400", 0.0, True),
+        ):
+            direct = mf.parse_lora(uni_path + suffix)
+            self.assertEqual((direct.path, direct.scale, direct.scale_explicit),
+                             (uni_path, exp_scale, exp_explicit))
+            via_cli = parse(["--lora", uni_path + suffix])[0].lora[0]
+            self.assertEqual((via_cli.scale, via_cli.scale_explicit), (exp_scale, exp_explicit))
+            via_env = parse([], {"TUNDRA_LORA": uni_path + suffix})[0].lora[0]
+            self.assertEqual((via_env.scale, via_env.scale_explicit), (exp_scale, exp_explicit))
+
+        # Fullwidth and Arabic-Indic digits in the numeric scale suffix must fail closed on both CLI and env.
+        for bad_scale in ("１.５", "０", "١", "-١.٥", "١e-400", "1e-٤٠٠"):
+            spec = f"x.lora.gguf:{bad_scale}"
+            with self.assertRaises(ValueError, msg=spec):
+                mf.parse_lora(spec)
+            with self.assertRaises(mf.ModularFlagError, msg=spec) as cli_exc:
+                parse(["--lora", spec])
+            self.assertEqual(cli_exc.exception.exit_code, 2)
+            for env_key in ("TUNDRA_LORA", "STRATA_LORA"):
+                with self.assertRaises(mf.ModularFlagError, msg=f"{env_key}={spec}") as env_exc:
+                    parse([], {env_key: spec})
+                self.assertEqual(env_exc.exception.exit_code, 2)
 
 
 if __name__ == "__main__":

@@ -350,6 +350,10 @@ void host() {
         const fs::path m_q36 = root / "q36" / "Qwen3.6-35B-A3B.gguf";
         write_minimal_gguf(m_q36, "qwen35moe", 2048);
 
+        // Tree 5: Hy4.1-Flash (hy_v4_flash) GGUF
+        const fs::path m_hy41 = root / "hy41" / "Hy4.1-flash-GSQ-RCO-IQ2_XXS.gguf";
+        write_minimal_gguf(m_hy41, "hy_v4_flash", 3072);
+
         // Stub .gguf files on disk so ParseOptions::check_files=true passes for valid test paths.
         const fs::path f_lora1 = root / "fix.lora.gguf";
         const fs::path f_lora2 = root / "second.lora.gguf";
@@ -441,9 +445,24 @@ void host() {
         check(!translate({"--serve", "--native", m_q36.string()}, {{"STRATA_LORA", f_lora1.string()}}, q36_out),
               "P1-B q36 STRATA_LORA rejected");
         check(!translate({"--native", m_bare.string(), "--hy41-direct", "--lora", f_lora1.string()}, {}, q36_out),
-              "P1-B hy41-direct --lora rejected");
+              "P1-B non-hy41 --hy41-direct --lora rejected");
+        std::vector<std::string> hy41_out;
+        check(translate({"--native", m_hy41.string(), "--hy41-direct", "--lora", f_lora1.string() + ":0.5"}, {}, hy41_out),
+              "Phase 2A hy41-direct --lora passes through");
+        check(std::find(hy41_out.begin(), hy41_out.end(), "--lora") != hy41_out.end(), "hy41-direct --lora preserved");
+        hy41_out.clear();
+        check(translate({"--serve", "--native", m_hy41.string(), "--lora", f_lora1.string()}, {}, hy41_out),
+              "Phase 2A direct hy_v4_flash GGUF --lora passes through");
+        check(!translate({"--native", m_hy41.string(), "--pack", "/p/pack", "--lora", f_lora1.string()}, {}, hy41_out),
+              "Phase 2A legacy --pack hy4 --lora rejected");
+        check(translate({"--serve", "--native", m_bare.string(), "--lora", f_lora1.string() + ":0e-400"}, {}, hy41_out),
+              "P2-G zero significand :0e-400 accepted");
         check(!translate({"--serve", "--native", m_bare.string(), "--lora", f_lora1.string() + ":1e-50"}, {}, q36_out),
-              "P2-G scale underflow rejected");
+              "P2-G scale underflow :1e-50 rejected");
+        check(!translate({"--serve", "--native", m_bare.string(), "--lora", f_lora1.string() + ":1e-400"}, {}, q36_out),
+              "P2-G scale underflow :1e-400 rejected");
+        check(!translate({"--serve", "--native", m_bare.string(), "--lora", f_lora1.string() + ":-1e-400"}, {}, q36_out),
+              "P2-G scale underflow :-1e-400 rejected");
         check(!translate({"--serve", "--native", m_bare.string(), "--lora", (root / "missing.lora.gguf").string()}, {}, q36_out),
               "missing lora file rejected");
     }

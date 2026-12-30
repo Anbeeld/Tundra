@@ -321,10 +321,30 @@ void translate(Options& o, ExecutionConfig& c, bool spec, [[maybe_unused]] bool 
         throw std::invalid_argument("--cvec is unavailable on this native runner");
 #endif
     }
+    if (!c.lora_adapters.empty()) {
+#if defined(SM_RUN_glimmer)
+        for (const auto& item : c.lora_adapters) {
+            require(fs::is_regular_file(item.path), "--lora not found: " + item.path);
+            if (item.scale != 0.0f) {
+                require(c.tp_degree == 1,
+                        "--lora is not supported with multi-GPU tensor parallelism on Glimmer in Phase 2A");
+            }
+            o.args.push_back("--lora");
+            o.args.push_back((item.scale_explicit || item.scale != 1.0f)
+                                 ? (item.path + ":" + strength(item.scale))
+                                 : item.path);
+        }
+#else
+        throw std::invalid_argument("--lora is unavailable on this native runner");
+#endif
+    }
 }
 } // namespace
 
-int main(int argc, char** argv) try {
+#ifndef TUNDRA_NATIVE_ENTRY_MAIN
+#define TUNDRA_NATIVE_ENTRY_MAIN main
+#endif
+int TUNDRA_NATIVE_ENTRY_MAIN(int argc, char** argv) try {
     std::vector<std::string_view> args;
     std::string drafter;
     auto env = [](const char* name) {

@@ -92,19 +92,28 @@ public:
     uint64_t digest() const noexcept { return digest_; }
     int32_t max_rank() const noexcept { return max_rank_; }
     std::size_t active_pair_count() const noexcept { return entries_.size(); }
+    std::size_t num_adapters() const noexcept { return active_adapters_; }
+    std::size_t vram_bytes() const noexcept {
+        if (!active_ || num_devices_ <= 0) return 0u;
+        const std::size_t tmp_bytes =
+            2u * static_cast<std::size_t>(kLoraChunkTok) * static_cast<std::size_t>(max_rank_) * sizeof(float);
+        return static_cast<std::size_t>(num_devices_) * (host_slab_.size() + tmp_bytes + moe_bytes_);
+    }
 
     // Fast O(1) bitmask queries used outside inner loops and during graph capture.
     bool has(int32_t layer, core::LoraTarget target) const noexcept {
         if (!active_) return false;
-        const auto bit = uint32_t{1} << static_cast<uint32_t>(target);
-        if (layer < 0) return (head_mask_ & bit) != 0u;
+        const auto t = static_cast<uint32_t>(target);
+        if (t >= core::kLoraTargetCount) return false;
+        const uint64_t bit = uint64_t{1} << t;
+        if (layer < 0) return (head_mask_ & bit) != 0ULL;
         if (static_cast<std::size_t>(layer) >= layer_masks_.size()) return false;
-        return (layer_masks_[static_cast<std::size_t>(layer)] & bit) != 0u;
+        return (layer_masks_[static_cast<std::size_t>(layer)] & bit) != 0ULL;
     }
 
     bool has_layer(int32_t layer) const noexcept {
         if (!active_ || layer < 0 || static_cast<std::size_t>(layer) >= layer_masks_.size()) return false;
-        return layer_masks_[static_cast<std::size_t>(layer)] != 0u;
+        return layer_masks_[static_cast<std::size_t>(layer)] != 0ULL;
     }
 
     bool has_moe_exps(int32_t layer) const noexcept {
@@ -127,39 +136,39 @@ public:
 
     bool has_gdn(int32_t layer) const noexcept {
         if (!active_ || layer < 0 || static_cast<std::size_t>(layer) >= layer_masks_.size()) return false;
-        constexpr uint32_t kMask = (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnQkv)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnGate)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnSsmAlpha)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnSsmBeta)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnSsmOut));
-        return (layer_masks_[static_cast<std::size_t>(layer)] & kMask) != 0u;
+        constexpr uint64_t kMask = (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnQkv)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnGate)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnSsmAlpha)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnSsmBeta)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnSsmOut));
+        return (layer_masks_[static_cast<std::size_t>(layer)] & kMask) != 0ULL;
     }
 
     bool has_gdn_ab(int32_t layer) const noexcept {
         if (!active_ || layer < 0 || static_cast<std::size_t>(layer) >= layer_masks_.size()) return false;
-        constexpr uint32_t kMask = (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnSsmAlpha)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnSsmBeta));
-        return (layer_masks_[static_cast<std::size_t>(layer)] & kMask) != 0u;
+        constexpr uint64_t kMask = (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnSsmAlpha)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::GdnSsmBeta));
+        return (layer_masks_[static_cast<std::size_t>(layer)] & kMask) != 0ULL;
     }
 
     bool has_any_gdn_ab() const noexcept { return any_gdn_ab_; }
 
     bool has_qsa(int32_t layer) const noexcept {
         if (!active_ || layer < 0 || static_cast<std::size_t>(layer) >= layer_masks_.size()) return false;
-        constexpr uint32_t kMask = (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::AttnQ)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::AttnK)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::AttnV)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::AttnOutput)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::IdxQProj)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::IdxKProj));
-        return (layer_masks_[static_cast<std::size_t>(layer)] & kMask) != 0u;
+        constexpr uint64_t kMask = (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::AttnQ)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::AttnK)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::AttnV)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::AttnOutput)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::IdxQProj)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::IdxKProj));
+        return (layer_masks_[static_cast<std::size_t>(layer)] & kMask) != 0ULL;
     }
 
     bool has_qsa_idx(int32_t layer) const noexcept {
         if (!active_ || layer < 0 || static_cast<std::size_t>(layer) >= layer_masks_.size()) return false;
-        constexpr uint32_t kMask = (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::IdxQProj)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::IdxKProj));
-        return (layer_masks_[static_cast<std::size_t>(layer)] & kMask) != 0u;
+        constexpr uint64_t kMask = (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::IdxQProj)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::IdxKProj));
+        return (layer_masks_[static_cast<std::size_t>(layer)] & kMask) != 0ULL;
     }
 
     bool has_router(int32_t layer) const noexcept {
@@ -168,11 +177,11 @@ public:
 
     bool has_shared(int32_t layer) const noexcept {
         if (!active_ || layer < 0 || static_cast<std::size_t>(layer) >= layer_masks_.size()) return false;
-        constexpr uint32_t kMask = (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::SharedGate)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::SharedUp)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::SharedDown)) |
-                                   (uint32_t{1} << static_cast<uint32_t>(core::LoraTarget::SharedGateInp));
-        return (layer_masks_[static_cast<std::size_t>(layer)] & kMask) != 0u;
+        constexpr uint64_t kMask = (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::SharedGate)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::SharedUp)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::SharedDown)) |
+                                   (uint64_t{1} << static_cast<uint32_t>(core::LoraTarget::SharedGateInp));
+        return (layer_masks_[static_cast<std::size_t>(layer)] & kMask) != 0ULL;
     }
 
     // Apply all stacked active LoRA adapters for `(layer, target)` into `y`:
@@ -207,6 +216,26 @@ public:
                            int n_tok,
                            cudaStream_t stream,
                            LoraStreamLane lane = LoraStreamLane::Main) const noexcept;
+
+    cudaError_t apply_f16_to_f16(int32_t layer,
+                                 core::LoraTarget target,
+                                 const void* x_f16,
+                                 int64_t x_ld,
+                                 void* y_f16,
+                                 int64_t y_ld,
+                                 int n_tok,
+                                 cudaStream_t stream,
+                                 LoraStreamLane lane = LoraStreamLane::Main) const noexcept;
+
+    cudaError_t apply_bf16_to_bf16(int32_t layer,
+                                   core::LoraTarget target,
+                                   const void* x_bf16,
+                                   int64_t x_ld,
+                                   void* y_bf16,
+                                   int64_t y_ld,
+                                   int n_tok,
+                                   cudaStream_t stream,
+                                   LoraStreamLane lane = LoraStreamLane::Main) const noexcept;
 
     // GDN gate/beta epilogue after separate alpha/beta projections + LoRA deltas:
     //   gate_out = softplus(alpha + dt) * ssm_a
@@ -252,7 +281,8 @@ private:
                             const void* x,
                             core::LoraDType x_type,
                             int64_t x_ld,
-                            float* y,
+                            void* y,
+                            core::LoraDType y_type,
                             int64_t y_ld,
                             int n_tok,
                             cudaStream_t stream,
@@ -271,9 +301,10 @@ private:
     bool any_gdn_ab_ = false;
     int32_t model_layers_ = 0;
     int32_t max_rank_ = 0;
+    std::size_t active_adapters_ = 0;
     uint64_t digest_ = 0;
-    uint32_t head_mask_ = 0;
-    std::vector<uint32_t> layer_masks_;
+    uint64_t head_mask_ = 0;
+    std::vector<uint64_t> layer_masks_;
     std::vector<SlotRange> slot_ranges_;
     std::vector<PairEntry> entries_;
     std::vector<uint8_t> host_slab_;

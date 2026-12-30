@@ -1014,7 +1014,7 @@ def _replace_cli_flag(args: list[str], names: tuple[str, ...], flag: str, value:
 
 _GLIMMER_SM86_VALUE_FLAGS = frozenset({
     "--model-dir", "--gguf", "--draft-gguf", "--draft-tree", "--capacity", "--max-context",
-    "--vision-device", "--cvec", "--cvec-scale", "--cvec-layers",
+    "--vision-device", "--lora", "--cvec", "--cvec-scale", "--cvec-layers",
     "--cvec-start", "--cvec-gate", "--cvec-deadline",
     "--kv-type", "--kv", "--vram-budget", "--ubatch", "--gpus",
 })
@@ -1032,16 +1032,18 @@ def _validate_glimmer_sm86_args(words: list[str], kv: str | None = None, kv_word
     formats this build's frontend and runner take. A format is read in any case and forwarded in lower case, and
     --kv is forwarded as --kv-type, the spelling every frontend has."""
     seen = set()
+    gpus_degree = 1
+    has_active_lora = False
     i = 0
     while i < len(words):
         name, eq, inline = words[i].partition("=")
-        if eq and name in ("--kv", "--kv-type", "--ubatch", "--draft-tree"):
-            words[i:i + 1] = [name, inline]                  # `--kv-type=FORMAT` / `--ubatch=N` / `--draft-tree=MODE`: two words for the frontend
+        if eq and name in ("--kv", "--kv-type", "--ubatch", "--draft-tree", "--lora"):
+            words[i:i + 1] = [name, inline]                  # `--kv-type=FORMAT` / `--ubatch=N` / `--draft-tree=MODE` / `--lora=SPEC`: two words for the frontend
         if words[i] == "--kv":
             words[i] = "--kv-type"
         flag = words[i]
         key = "--capacity" if flag == "--max-context" else flag
-        if key in seen:
+        if key != "--lora" and key in seen:
             raise ProfileError(f"Duplicate Glimmer SM86 option: {flag}", 2)
         seen.add(key)
         if flag in _GLIMMER_SM86_SWITCHES:
@@ -1058,8 +1060,25 @@ def _validate_glimmer_sm86_args(words: list[str], kv: str | None = None, kv_word
             if val.lower() not in kv_words and val != kv:
                 raise ProfileError("Glimmer SM86 --kv-type takes " + ", ".join(kv_words) + " in this build", 2)
             words[i + 1] = val if val == kv else val.lower()
-        if flag == "--gpus" and val not in ("1", "2", "4"):
-            raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
+        if flag == "--gpus":
+            if val not in ("1", "2", "4"):
+                raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
+            gpus_degree = int(val)
+        if flag == "--lora":
+            mf = _modular_flags()
+            if mf is not None:
+                try:
+                    parsed_lora = mf.parse_lora(val)
+                except ValueError as exc:
+                    raise ProfileError(f"--lora: {exc}", 2) from exc
+                lora_path = parsed_lora.path
+                if parsed_lora.scale != 0.0:
+                    has_active_lora = True
+            else:
+                lora_path = val.split(":", 1)[0]
+                has_active_lora = True
+            if Path(lora_path).suffix.lower() != ".gguf":
+                raise ProfileError("--lora needs a .gguf file", 2)
         if flag == "--vision-device" and val not in ("auto", "gpu", "cpu"):
             raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
         if flag in ("--capacity", "--max-context"):
@@ -1105,6 +1124,8 @@ def _validate_glimmer_sm86_args(words: list[str], kv: str | None = None, kv_word
         i += 2
     if "--model-dir" not in seen:
         raise ProfileError("Glimmer SM86 requires --model-dir", 2)
+    if has_active_lora and gpus_degree > 1:
+        raise ProfileError("Glimmer SM86 multi-GPU (--gpus > 1) does not support active --lora yet", 2)
     if seen.intersection(("--cvec-layers", "--cvec-scale", "--cvec-start", "--cvec-gate", "--cvec-deadline")) and "--cvec" not in seen:
         raise ProfileError("Glimmer SM86 control vector options require --cvec", 2)
 

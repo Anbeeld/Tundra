@@ -819,6 +819,35 @@ void test_compatibility() {
         CHECK(compat(lora_gguf("glimmer"), ModuleKind::LoraAdapter) == CompatCode::ArchitectureMismatch);
         CHECK(compat(cvec_gguf({{1, ramp(0, 1)}}), ModuleKind::LoraAdapter) == CompatCode::KindMismatch);
 
+        // Equivalent family names match the base geometry, while conflicting dual keys fail closed.
+        CHECK(compat(lora_gguf("qwen4exp"), ModuleKind::LoraAdapter) == CompatCode::Ok);
+        ModelGeometry glimmer_base = base_model();
+        glimmer_base.architecture = "glimmer";
+        glimmer_base.layer_count = 52;
+        CHECK(compat(lora_gguf("muse-glimmer"), ModuleKind::LoraAdapter, glimmer_base) == CompatCode::Ok);
+        CHECK(compat(lora_gguf("glimmer"), ModuleKind::LoraAdapter, glimmer_base) == CompatCode::Ok);
+        ModelGeometry hy41_base = base_model();
+        hy41_base.architecture = "hy41";
+        hy41_base.layer_count = 42;
+        CHECK(compat(lora_gguf("hy_v4_flash"), ModuleKind::LoraAdapter, hy41_base) == CompatCode::Ok);
+        CHECK(compat(lora_gguf("hy41"), ModuleKind::LoraAdapter, hy41_base) == CompatCode::Ok);
+
+        ModelGeometry fn_base = base_model();
+        fn_base.architecture = "flash_next";
+        fn_base.hidden_dim = 2560;
+        CHECK(compat(lora_gguf("qwen4exp"), ModuleKind::LoraAdapter, fn_base) == CompatCode::Ok);
+        CHECK(compat(lora_gguf("qwen4moe"), ModuleKind::LoraAdapter, fn_base) == CompatCode::ArchitectureMismatch);
+        CHECK(compat(lora_gguf("flash_next"), ModuleKind::LoraAdapter, base_model()) == CompatCode::ArchitectureMismatch);
+
+        for (const char* bad_general : {"qwen35moe", "flash_next", "glimmer", "tundra-module"}) {
+            Gguf conflict = lora_gguf(bad_general);
+            conflict.str("tundra.base.architecture", "qwen4moe");
+            CHECK(compat(conflict, ModuleKind::LoraAdapter) == CompatCode::ArchitectureMismatch);
+        }
+        Gguf aligned_both = lora_gguf("qwen4exp");
+        aligned_both.str("tundra.base.architecture", "qwen4moe");
+        CHECK(compat(aligned_both, ModuleKind::LoraAdapter) == CompatCode::Ok);
+
         Gguf no_alpha;
         no_alpha.str("general.type", "adapter").str("adapter.type", "lora").str("general.architecture", "qwen4moe");
         no_alpha.tensor("blk.0.attn_q.weight.lora_a", {8, 4}, kTensorF16, Image(64, 0));
@@ -853,6 +882,30 @@ void test_compatibility() {
         two.expert_ff = 8;
         moe_3d.f32("adapter.lora.alpha.blk.0.ffn_gate_exps.weight", 4.0f);
         CHECK(compat(moe_3d, ModuleKind::LoraAdapter, two) == CompatCode::Ok);
+        ModelGeometry hy_base = two;
+        hy_base.architecture = "hy_v4_flash";
+        Gguf hy_moe_3d = moe_3d;
+        hy_moe_3d.str("general.architecture", "hy_v4_flash");
+        CHECK(compat(hy_moe_3d, ModuleKind::LoraAdapter, hy_base) == CompatCode::InvalidTensor);
+
+        // P2 regression: when base_.architecture is empty, 3D MoE tensors must still be
+        // rejected if the module itself targets a dense-2D-only family (hy_v4_flash,
+        // hy41, muse-glimmer, glimmer) via either general.architecture or
+        // tundra.base.architecture, while Qwen4 / Flash-Next remain accepted.
+        ModelGeometry untagged_base = two;
+        untagged_base.architecture.clear();
+        for (const char* key : {"general.architecture", "tundra.base.architecture"}) {
+            for (const char* forbidden : {"hy_v4_flash", "hy41", "muse-glimmer", "glimmer"}) {
+                Gguf bad_3d = moe_3d;
+                bad_3d.str(key, forbidden);
+                CHECK(compat(bad_3d, ModuleKind::LoraAdapter, untagged_base) == CompatCode::InvalidTensor);
+            }
+            for (const char* allowed : {"qwen4moe", "qwen4exp", "flash_next"}) {
+                Gguf ok_3d = moe_3d;
+                ok_3d.str(key, allowed);
+                CHECK(compat(ok_3d, ModuleKind::LoraAdapter, untagged_base) == CompatCode::Ok);
+            }
+        }
         auto duplicate_scale = moe_3d;
         duplicate_scale.f32("blk.0.ffn_gate_exps.weight.lora_alpha", 4.0f);
         CHECK(compat(duplicate_scale, ModuleKind::LoraAdapter, two) == CompatCode::InvalidTensor);

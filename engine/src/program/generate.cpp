@@ -4631,14 +4631,14 @@ int main(int argc, char** argv) {
             }
 #endif
         }
-        if (lora_asked_early && family != strata::ModelFamily::Unknown && family != strata::ModelFamily::Qwen4Exp) {
-            std::fprintf(stderr, "strata: --lora is not supported for architecture '%s' (Phase 1 supports Qwen4 and Flash-Next GGUF models only)\n",
-                         strata::model_family_arch(family));
-            return 2;
-        }
 #ifdef TUNDRA_HAVE_HY41
         if (!hy_pack && family == strata::ModelFamily::Hy4Flash) return strata::hy41_flash::run(argc, argv);
 #endif
+        if (lora_asked_early && family != strata::ModelFamily::Unknown && family != strata::ModelFamily::Qwen4Exp) {
+            std::fprintf(stderr, "strata: --lora is not supported for architecture '%s' (supported GGUF families: Qwen4, Flash-Next, Muse-Glimmer, Hy4.1-Flash direct)\n",
+                         strata::model_family_arch(family));
+            return 2;
+        }
 #if defined(STRATA_HAVE_QWEN35)
         if (family == strata::ModelFamily::Qwen35Moe) return strata::qwen35::run(argc, argv);
 #endif

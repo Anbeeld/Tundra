@@ -129,6 +129,8 @@ class Runner:
             value = getattr(args, flag, None)
             if value is not None:
                 cmd.extend(["--" + flag.replace("_", "-"), str(value)])
+        for lora_spec in (getattr(args, "lora", None) or ()):
+            cmd.extend(["--lora", str(lora_spec)])
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, bufsize=1)
         try:
@@ -427,6 +429,8 @@ def main():
     parser.add_argument("--cvec-start", type=int)
     parser.add_argument("--cvec-gate", choices=("think", "always"))
     parser.add_argument("--cvec-deadline", type=int)
+    parser.add_argument("--lora", action="append", default=[],
+                        help="Runtime GGUF LoRA adapter PATH[:SCALE] (repeatable)")
     parser.add_argument("--prompt")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18000)

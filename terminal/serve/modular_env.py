@@ -299,6 +299,22 @@ def _hy41(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
                 if vec.layer_begin > HY41_LAST_LAYER or last > HY41_LAST_LAYER:
                     _refuse("--cvec-layers", label, f"its layers are 0..{HY41_LAST_LAYER}")
                 args.cfg["args"] += ["--cvec-layers", f"{vec.layer_begin}:{last}"]
+    if config.lora:
+        if any(item.scale != 0.0 for item in config.lora):
+            if args.has("--pack") and not args.has("--hy41-direct"):
+                _refuse("--lora", label, "legacy --pack mode does not take --lora; use direct GGUF (--hy41-direct)")
+            for deg_flag in ("--tp", "--ep"):
+                deg_val = args.value(deg_flag)
+                if deg_val is not None:
+                    try:
+                        if int(deg_val) > 1:
+                            _refuse("--lora", label, "multi-GPU TP/EP with active --lora is not supported yet (use --tp 1)")
+                    except ValueError:
+                        pass
+        args.drop("--lora")
+        for item in config.lora:
+            spec = f"{item.path}:{_number(item.scale)}" if (item.scale_explicit or item.scale != 1.0) else item.path
+            args.cfg["args"] += ["--lora", spec]
     if not config.prompt_cache:
         env["STRATA_HY4_FLASH_NO_REUSE"] = "1"
 
@@ -494,6 +510,19 @@ def _native_vector(args, config, label, last, runner=None):
 
 def _glimmer(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
     _native_vector(args, config, label, 51, "tundra-glimmer-sm86")
+    if config.lora:
+        if any(item.scale != 0.0 for item in config.lora):
+            gpus_val = args.value("--gpus")
+            if gpus_val is not None:
+                try:
+                    if int(gpus_val) > 1:
+                        _refuse("--lora", label, "multi-GPU (--gpus > 1) does not support active --lora yet")
+                except ValueError:
+                    pass
+        args.drop("--lora")
+        for item in config.lora:
+            spec = f"{item.path}:{_number(item.scale)}" if (item.scale_explicit or item.scale != 1.0) else item.path
+            args.cfg["args"] += ["--lora", spec]
     if args.has("--model-dir"):
         if config.specdec == "off":
             args.drop("--draft-gguf")
@@ -805,7 +834,7 @@ def apply(cfg: dict, environ=None, *, engine: bool = True) -> dict:
             _without_vision(args, out)
         mark["family"] = family
     elif config.lora:
-        raise shared.ModularFlagError(["--lora: requires a supported Qwen4 / Flash-Next native engine run config"])
+        raise shared.ModularFlagError(["--lora: requires a supported native engine run config"])
     if not config.thinking:
         out["reasoning_effort"] = "none"             # the thinking level of a request that names none (#1641)
         if mark["family"] == "ling32":

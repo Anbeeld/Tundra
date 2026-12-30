@@ -6,6 +6,7 @@
 
 #include "tundra/core/capabilities.hpp"
 #include "tundra/core/cli_parser.hpp"
+#include "tundra/core/lora.hpp"
 #include "text.hpp"
 
 namespace tundra::core {
@@ -204,49 +205,10 @@ bool parse_control_vec(std::string_view text, ControlVecSpec& out, std::string& 
 }
 
 bool parse_lora_spec(std::string_view text, LoraSpec& out, std::string& error) {
-    text = trim(text);
-    if (text.empty()) {
-        error = "a file is expected";
-        return false;
-    }
-    if (text.find(';') != std::string_view::npos) {
-        error = "a LoRA path cannot contain ';'";
-        return false;
-    }
     LoraSpec spec;
-    std::string_view path = text;
-    const std::size_t colon = text.rfind(':');
-    if (colon != std::string_view::npos) {
-        const std::string_view head = text.substr(0, colon), tail = text.substr(colon + 1);
-        const bool drive = head.size() == 1 && ((head[0] >= 'a' && head[0] <= 'z') || (head[0] >= 'A' && head[0] <= 'Z'));
-        bool tail_is_path = false;
-        for (char c : tail) tail_is_path = tail_is_path || is_path_separator(c);
-        double scale = 0.0;
-        const bool tail_is_number = !tail.empty() && parse_number(tail, scale);
-        if (!tail_is_path && !(drive && !tail_is_number)) {
-            if (!tail_is_number) {
-                error = "the scale after ':' must be a number, got '" + std::string(tail) + "'";
-                return false;
-            }
-            if (!std::isfinite(scale) || !std::isfinite(static_cast<float>(scale))) {
-                error = "the scale must be a finite number, got '" + std::string(tail) + "'";
-                return false;
-            }
-            const float scale_f32 = static_cast<float>(scale);
-            if (scale != 0.0 && scale_f32 == 0.0f) {
-                error = "non-zero LoRA scale underflows float32 to zero, got '" + std::string(tail) + "'";
-                return false;
-            }
-            spec.scale = (scale_f32 == 0.0f) ? 0.0f : scale_f32;
-            spec.scale_explicit = true;
-            path = head;
-        }
-    }
-    if (path.empty()) {
-        error = "a file is expected before ':'";
+    if (!parse_lora_arg(text, spec.path, spec.scale, spec.scale_explicit, error)) {
         return false;
     }
-    spec.path = std::string(path);
     out = std::move(spec);
     return true;
 }
@@ -499,7 +461,8 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
                             const std::size_t cut = sf.find(';');
                             const std::string_view item = trim(sf.substr(0, cut));
                             if (item == "1") config.control_vectors[idx].scale_explicit = true;
-                            else if (item == "0") config.control_vectors[idx].scale_explicit = false;
+                            else if (item == "0" && config.control_vectors[idx].scale == 1.0f)
+                                config.control_vectors[idx].scale_explicit = false;
                             ++idx;
                             sf = cut == std::string_view::npos ? std::string_view{} : sf.substr(cut + 1);
                         }
@@ -537,7 +500,8 @@ ParseResult parse_cli(std::span<const std::string_view> args, const EnvLookup& e
                             const std::size_t cut = sf.find(';');
                             const std::string_view item = trim(sf.substr(0, cut));
                             if (item == "1") config.lora_adapters[idx].scale_explicit = true;
-                            else if (item == "0") config.lora_adapters[idx].scale_explicit = false;
+                            else if (item == "0" && config.lora_adapters[idx].scale == 1.0f)
+                                config.lora_adapters[idx].scale_explicit = false;
                             ++idx;
                             sf = cut == std::string_view::npos ? std::string_view{} : sf.substr(cut + 1);
                         }
@@ -623,7 +587,9 @@ std::vector<std::string> to_argv(const ExecutionConfig& config) {
     if (config.offload_tier != OffloadTier::VRAM) add("--offload", std::string(to_string(config.offload_tier)));
     if (!config.expert_predictor_path.empty()) add("--expert-predictor", config.expert_predictor_path);
     for (const ControlVecSpec& vec : config.control_vectors) {
-        add("--cvec", vec.scale_explicit ? (vec.path + ":" + detail::format_float(vec.scale)) : vec.path);
+        add("--cvec", (vec.scale_explicit || vec.scale != 1.0f)
+                          ? (vec.path + ":" + detail::format_float(vec.scale))
+                          : vec.path);
         if (vec.layer_begin != 0 || vec.layer_end != -1)
             add("--cvec-layers", std::to_string(vec.layer_begin) + ":" + std::to_string(vec.layer_end));
     }
@@ -634,7 +600,9 @@ std::vector<std::string> to_argv(const ExecutionConfig& config) {
     if (config.cvec_deadline_explicit || config.cvec_deadline != 0)
         add("--cvec-deadline", std::to_string(config.cvec_deadline));
     for (const LoraSpec& item : config.lora_adapters) {
-        add("--lora", item.scale_explicit ? (item.path + ":" + detail::format_float(item.scale)) : item.path);
+        add("--lora", (item.scale_explicit || item.scale != 1.0f)
+                          ? (item.path + ":" + detail::format_float(item.scale))
+                          : item.path);
     }
     if (config.specdec_kind != SpecDecKind::Auto) add("--specdec", std::string(to_string(config.specdec_kind)));
     if (!config.router_plugin_spec.empty()) add("--router-plugin", config.router_plugin_spec);

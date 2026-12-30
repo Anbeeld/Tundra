@@ -716,14 +716,206 @@ void test_routed(int E, int K, int width, int ff) {
                 E, K, width, ff, cases, max_error);
 }
 
+__global__ void noop_kernel() {}
+
+void test_bf16_and_f16_output_and_wide_targets() {
+    // Exercise 64-bit masks (target index >= 32, including OutputHcFn at layer -1 and FfnRoutedUp at layer 1)
+    // plus apply_bf16_to_bf16 and apply_f16_to_f16 across multi-chunk T = 129 with stacked adapters.
+    LoraAdapterData ad1;
+    ad1.path = "wide1.lora.gguf";
+    ad1.alpha = 16.0f;
+    ad1.user_scale = 0.75f;
+    ad1.max_rank = 16;
+    ad1.digest = 0xB1ULL;
+    ad1.pairs.push_back(make_pair(-1, LoraTarget::OutputHcFn, 128, 4, 8, LoraDType::BF16, LoraDType::BF16, 801));
+    ad1.pairs.push_back(make_pair(1, LoraTarget::FfnRoutedUp, 96, 131, 16, LoraDType::F16, LoraDType::BF16, 802));
+    ad1.pairs.push_back(make_pair(1, LoraTarget::FfnRoutedDown, 131, 96, 8, LoraDType::F16, LoraDType::F16, 803));
+
+    LoraAdapterData ad2;
+    ad2.path = "wide2.lora.gguf";
+    ad2.alpha = 8.0f;
+    ad2.user_scale = -0.5f;
+    ad2.max_rank = 8;
+    ad2.digest = 0xB2ULL;
+    ad2.pairs.push_back(make_pair(1, LoraTarget::FfnRoutedUp, 96, 131, 8, LoraDType::F32, LoraDType::F16, 804));
+
+    const std::vector<LoraAdapterData> adapters = {ad1, ad2};
+    LoraBankGPU bank;
+    std::string err;
+    REQUIRE(bank.init(adapters, 4, err));
+    REQUIRE(bank.active());
+    REQUIRE(bank.has(-1, LoraTarget::OutputHcFn) && !bank.has_head());
+    REQUIRE(bank.has(1, LoraTarget::FfnRoutedUp) && bank.has(1, LoraTarget::FfnRoutedDown));
+    REQUIRE(!bank.has_layer(0) && bank.has_layer(1));
+
+    CudaStream stream;
+
+    // 1. BF16 -> BF16 with stacked adapters (stepwise BF16 RNE per adapter) and padded strides at T = 129.
+    {
+        const int T = 129;
+        const int64_t x_ld = 96 + 7;
+        const int64_t y_ld = 131 + 9;
+        const std::vector<float> x_raw = make_vals(static_cast<std::size_t>(T * x_ld), 0.0625f, 810);
+        const std::vector<float> y_raw = make_vals(static_cast<std::size_t>(T * y_ld), 0.125f, 811);
+        std::vector<uint16_t> x_bf(x_raw.size()), y_bf_init(y_raw.size());
+        std::vector<double> x_exact(x_raw.size(), 0.0);
+        for (std::size_t i = 0; i < x_raw.size(); ++i) {
+            x_bf[i] = lora_f32_to_bf16(x_raw[i]);
+            x_exact[i] = static_cast<double>(lora_bf16_to_f32(x_bf[i]));
+        }
+        for (std::size_t i = 0; i < y_raw.size(); ++i) {
+            y_bf_init[i] = lora_f32_to_bf16(y_raw[i]);
+        }
+
+        DevBuf<uint16_t> d_x(x_bf.size()), d_y(y_bf_init.size());
+        d_x.upload(x_bf);
+        d_y.upload(y_bf_init);
+        cuda_check(bank.apply_bf16_to_bf16(1, LoraTarget::FfnRoutedUp, d_x.ptr, x_ld, d_y.ptr, y_ld, T, stream),
+                   "apply_bf16_to_bf16");
+        stream.sync();
+
+        // Host reference rounds to BF16 after each stacked adapter, matching the kernel.
+        std::vector<uint16_t> y_ref_bf = y_bf_init;
+        for (const LoraAdapterData& ad : adapters) {
+            std::vector<double> delta(y_bf_init.size(), 0.0);
+            host_ref_apply_f64({ad}, 1, LoraTarget::FfnRoutedUp, x_exact, x_ld, delta, y_ld, T);
+            for (int t = 0; t < T; ++t) {
+                for (int o = 0; o < 131; ++o) {
+                    const std::size_t idx = static_cast<std::size_t>(t) * static_cast<std::size_t>(y_ld) +
+                                            static_cast<std::size_t>(o);
+                    const float cur = lora_bf16_to_f32(y_ref_bf[idx]);
+                    y_ref_bf[idx] = lora_f32_to_bf16(static_cast<float>(static_cast<double>(cur) + delta[idx]));
+                }
+            }
+        }
+
+        const auto y_gpu_bf = d_y.download();
+        for (int t = 0; t < T; ++t) {
+            for (int o = 0; o < static_cast<int>(y_ld); ++o) {
+                const std::size_t idx = static_cast<std::size_t>(t) * static_cast<std::size_t>(y_ld) +
+                                        static_cast<std::size_t>(o);
+                if (o >= 131) {
+                    REQUIRE(y_gpu_bf[idx] == y_bf_init[idx]);
+                } else {
+                    const float gv = lora_bf16_to_f32(y_gpu_bf[idx]);
+                    const float rv = lora_bf16_to_f32(y_ref_bf[idx]);
+                    REQUIRE(std::isfinite(gv));
+                    REQUIRE(std::fabs(gv - rv) <= 1.0e-2f);
+                }
+            }
+        }
+    }
+
+    // 2. F16 -> F16 on FfnRoutedDown and F32 on OutputHcFn (layer -1).
+    {
+        const int T = 16;
+        const std::vector<float> x_raw = make_vals(T * 131, 0.0625f, 820);
+        const std::vector<float> y_raw = make_vals(T * 96, 0.125f, 821);
+        std::vector<uint16_t> x_h(x_raw.size()), y_h_init(y_raw.size());
+        std::vector<double> x_exact(x_raw.size()), y_ref(y_raw.size());
+        for (std::size_t i = 0; i < x_raw.size(); ++i) {
+            x_h[i] = lora_f32_to_f16(x_raw[i]);
+            x_exact[i] = static_cast<double>(lora_f16_to_f32(x_h[i]));
+        }
+        for (std::size_t i = 0; i < y_raw.size(); ++i) {
+            y_h_init[i] = lora_f32_to_f16(y_raw[i]);
+            y_ref[i] = static_cast<double>(lora_f16_to_f32(y_h_init[i]));
+        }
+        DevBuf<uint16_t> d_x(x_h.size()), d_y(y_h_init.size());
+        d_x.upload(x_h);
+        d_y.upload(y_h_init);
+        cuda_check(bank.apply_f16_to_f16(1, LoraTarget::FfnRoutedDown, d_x.ptr, 131, d_y.ptr, 96, T, stream),
+                   "apply_f16_to_f16");
+        stream.sync();
+        host_ref_apply_f64({ad1}, 1, LoraTarget::FfnRoutedDown, x_exact, 131, y_ref, 96, T);
+        const auto y_gpu_h = d_y.download();
+        for (std::size_t i = 0; i < y_gpu_h.size(); ++i) {
+            const float gv = lora_f16_to_f32(y_gpu_h[i]);
+            const float rv = lora_f16_to_f32(lora_f32_to_f16(static_cast<float>(y_ref[i])));
+            REQUIRE(std::isfinite(gv));
+            REQUIRE(std::fabs(gv - rv) <= 2.0e-3f);
+        }
+
+        const std::vector<float> x_hc = make_vals(T * 128, 0.05f, 822);
+        const std::vector<float> y_hc0 = make_vals(T * 4, 0.1f, 823);
+        DevBuf<float> dx_hc(x_hc.size()), dy_hc(y_hc0.size());
+        dx_hc.upload(x_hc);
+        dy_hc.upload(y_hc0);
+        cuda_check(bank.apply_f32(-1, LoraTarget::OutputHcFn, dx_hc.ptr, 128, dy_hc.ptr, 4, T, stream),
+                   "apply_f32 OutputHcFn");
+        stream.sync();
+        std::vector<double> x_hc_d(x_hc.begin(), x_hc.end()), y_hc_ref(y_hc0.begin(), y_hc0.end());
+        host_ref_apply_f64({ad1}, -1, LoraTarget::OutputHcFn, x_hc_d, 128, y_hc_ref, 4, T);
+        const auto y_hc_gpu = dy_hc.download();
+        for (std::size_t i = 0; i < y_hc_gpu.size(); ++i) {
+            REQUIRE(std::fabs(static_cast<double>(y_hc_gpu[i]) - y_hc_ref[i]) < 5e-5);
+        }
+    }
+    std::printf("apply_bf16_to_bf16, apply_f16_to_f16, and 64-bit target masks passed\n");
+}
+
+// P2-F regression test (run under `--prior-cuda-error`, separate from clean memcheck):
+// verifies that a sticky CUDA launch error from a preceding invalid kernel launch is
+// surfaced directly to the caller without launching LoRA kernels or corrupting output.
+void test_prior_cuda_error() {
+    LoraAdapterData ad;
+    ad.path = "prior_err.lora.gguf";
+    ad.alpha = 16.0f;
+    ad.user_scale = 1.0f;
+    ad.max_rank = 8;
+    ad.digest = 0xEEULL;
+    ad.pairs.push_back(make_pair(0, LoraTarget::AttnQ, 16, 16, 8, LoraDType::F16, LoraDType::F16, 901));
+
+    LoraBankGPU bank;
+    std::string err;
+    REQUIRE(bank.init({ad}, 2, err));
+    REQUIRE(bank.active());
+
+    CudaStream stream;
+    const std::vector<float> x = make_vals(32, 0.25f, 902);
+    const std::vector<float> y0 = make_vals(32, 0.5f, 903);
+    DevBuf<float> d_x(32), d_y(32);
+    d_x.upload(x);
+    d_y.upload(y0);
+
+    // Intentionally trigger an invalid launch configuration (0 blocks).
+    noop_kernel<<<0, 1, 0, stream>>>();
+    const cudaError_t pre = cudaPeekAtLastError();
+    REQUIRE(pre == cudaErrorInvalidConfiguration);
+
+    const cudaError_t got = bank.apply_f32(0, LoraTarget::AttnQ, d_x.ptr, 16, d_y.ptr, 16, 2, stream);
+    const cudaError_t post = cudaGetLastError();
+    REQUIRE(got == cudaErrorInvalidConfiguration);
+    REQUIRE(post == cudaSuccess);
+
+    // Output buffer must remain untouched because apply_f32 bailed out before launching kernels.
+    stream.sync();
+    const std::vector<float> y_unchanged = d_y.download();
+    REQUIRE(std::memcmp(y_unchanged.data(), y0.data(), y0.size() * sizeof(float)) == 0);
+
+    // Subsequent valid call succeeds normally once the sticky error has been consumed.
+    cuda_check(bank.apply_f32(0, LoraTarget::AttnQ, d_x.ptr, 16, d_y.ptr, 16, 2, stream), "recovery apply_f32");
+    stream.sync();
+    const std::vector<float> y_after = d_y.download();
+    REQUIRE(std::memcmp(y_after.data(), y0.data(), y0.size() * sizeof(float)) != 0);
+    std::printf("lora_gpu_test --prior-cuda-error: sticky CUDA error propagation passed\n");
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     int device_count = 0;
     const cudaError_t probe = cudaGetDeviceCount(&device_count);
     if (probe != cudaSuccess || device_count <= 0) {
         std::printf("lora_gpu_test: no CUDA device available (%s), skipping\n", cudaGetErrorString(probe));
         return 0;
+    }
+
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--prior-cuda-error") == 0) {
+            test_prior_cuda_error();
+            return 0;
+        }
     }
 
     test_inactive_and_zero_scale();
@@ -732,6 +924,7 @@ int main() {
     test_routed(256, 8, 64, 32);
     test_routed(256, 8, 2048, 512);
     test_routed(512, 10, 2560, 640);
+    test_bf16_and_f16_output_and_wide_targets();
     test_stacking_lanes_epilogue_and_cuda_graph();
     std::printf("lora_gpu_test: ALL CHECKS PASSED\n");
     return 0;

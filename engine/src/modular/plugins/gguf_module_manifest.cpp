@@ -884,9 +884,26 @@ private:
                                                   " module, expected " + module_kind_name(expected_));
     }
 
+    static bool is_container_module_arch(std::string_view arch) noexcept {
+        return arch == "tundra-module" || arch == "controlvector" || arch == "tundra.controlvector.add";
+    }
+
     bool check_architecture() {
         if (module_.kind == ModuleKind::BaseModel) return true;  // a drafter model has its own architecture
-        if (module_.base_architecture.empty()) {
+
+        const int eff_hidden = base_.hidden_dim > 0 ? base_.hidden_dim : clamp_to_int(module_.hidden_dim);
+        const bool check_general_arch =
+            !module_.architecture.empty() &&
+            (module_.kind == ModuleKind::LoraAdapter || !is_container_module_arch(module_.architecture));
+
+        if (check_general_arch && !module_.base_architecture.empty() &&
+            !tundra::core::lora_architectures_compatible(module_.architecture, module_.base_architecture, eff_hidden)) {
+            return fail(CompatCode::ArchitectureMismatch,
+                        "the " + label_ + " states conflicting architectures '" + module_.architecture +
+                            "' and '" + module_.base_architecture + "'");
+        }
+
+        if (module_.base_architecture.empty() && !check_general_arch) {
             // Community control vectors carry a model hint instead; it is
             // compared with the vector's width and layers further down.
             if (module_.kind != ModuleKind::ControlVector) note("the module does not name its base architecture");
@@ -896,10 +913,18 @@ private:
             note("the base model architecture is unknown; the module's base architecture was not checked");
             return true;
         }
-        if (module_.base_architecture != base_.architecture)
+        if (check_general_arch &&
+            !tundra::core::lora_architectures_compatible(module_.architecture, base_.architecture, eff_hidden)) {
+            return fail(CompatCode::ArchitectureMismatch,
+                        "the " + label_ + " was made for '" + module_.architecture + "', the base model is '" +
+                            base_.architecture + "'");
+        }
+        if (!module_.base_architecture.empty() &&
+            !tundra::core::lora_architectures_compatible(module_.base_architecture, base_.architecture, eff_hidden)) {
             return fail(CompatCode::ArchitectureMismatch, "the " + label_ + " was made for '" +
                                                               module_.base_architecture + "', the base model is '" +
                                                               base_.architecture + "'");
+        }
         return true;
     }
 
@@ -1104,6 +1129,19 @@ private:
             const bool down = suffix == "ffn_down_exps.weight" || suffix == "ffn_down_exps";
             const bool expert = down || suffix == "ffn_gate_exps.weight" || suffix == "ffn_up_exps.weight" ||
                                 suffix == "ffn_gate_exps" || suffix == "ffn_up_exps";
+            if (expert) {
+                for (const std::string_view arch :
+                     {std::string_view(base_.architecture),
+                      std::string_view(module_.architecture),
+                      std::string_view(module_.base_architecture)}) {
+                    if (!arch.empty() && !core::lora_architecture_supports_routed_moe(arch)) {
+                        fail(CompatCode::InvalidTensor,
+                             "3D MoE expert LoRA tensor '" + tensor.name +
+                                 "' is not supported for architecture '" + std::string(arch) + "'");
+                        return;
+                    }
+                }
+            }
             if (expert != core::lora_detail::is_moe_expert_tensor_name(base_name) ||
                 (expert ? (tensor.n_dims != 3 || base_.expert_count <= 0 ||
                            tensor.dims[2] != static_cast<uint64_t>(base_.expert_count) ||

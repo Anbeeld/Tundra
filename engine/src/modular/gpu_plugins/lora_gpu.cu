@@ -18,6 +18,12 @@ __device__ __forceinline__ float to_f32(float v) noexcept { return v; }
 __device__ __forceinline__ float to_f32(__half v) noexcept { return __half2float(v); }
 __device__ __forceinline__ float to_f32(__nv_bfloat16 v) noexcept { return __bfloat162float(v); }
 
+__device__ __forceinline__ void store_from_f32(float* dst, float v) noexcept { *dst = v; }
+__device__ __forceinline__ void store_from_f32(__half* dst, float v) noexcept { *dst = __float2half_rn(v); }
+__device__ __forceinline__ void store_from_f32(__nv_bfloat16* dst, float v) noexcept {
+    *dst = __float2bfloat16_rn(v);
+}
+
 // Entries are in group order until the down kernel scatters into slot order.
 // All bounds and expert IDs remain on the GPU throughout graph replay.
 __device__ __forceinline__ int moe_slice(RoutedRows p, int i, int count, const int32_t* map) {
@@ -156,10 +162,10 @@ __global__ void lora_project_a_kernel(const ActT* __restrict__ x,
 
 // Step 2: y[t * y_ld + o] += scale * sum_{k = 0}^{rank - 1} float(b[o * rank + k]) * tmp[t * rank + k]
 // Grid: ((n_out + 127) / 128, chunk_tok), Block: 128. Stages token t's rank vector in 1 KiB shared memory.
-template <typename WeightT>
+template <typename WeightT, typename OutT>
 __global__ void lora_project_b_add_kernel(const float* __restrict__ tmp,
                                           const WeightT* __restrict__ b,
-                                          float* __restrict__ y,
+                                          OutT* __restrict__ y,
                                           int64_t y_ld,
                                           int n_out,
                                           int rank,
@@ -180,8 +186,8 @@ __global__ void lora_project_b_add_kernel(const float* __restrict__ tmp,
         for (int k = 0; k < rank; ++k) {
             sum = fmaf(to_f32(b_row[k]), s_tmp[k], sum);
         }
-        float* dst = y + static_cast<std::size_t>(t) * static_cast<std::size_t>(y_ld) + static_cast<std::size_t>(o);
-        *dst = fmaf(scale, sum, *dst);
+        OutT* dst = y + static_cast<std::size_t>(t) * static_cast<std::size_t>(y_ld) + static_cast<std::size_t>(o);
+        store_from_f32(dst, fmaf(scale, sum, to_f32(*dst)));
     }
 }
 
@@ -231,17 +237,19 @@ void launch_project_a(const ActT* x,
     }
 }
 
+template <typename OutT>
 void launch_project_b_add(const float* tmp,
                           const void* b_ptr,
                           core::LoraDType b_type,
-                          float* y,
+                          OutT* y,
                           int64_t y_ld,
                           int n_out,
                           int rank,
                           float scale,
                           int nt,
                           cudaStream_t stream) noexcept {
-    const dim3 grid(static_cast<unsigned>((n_out + 127) / 128), static_cast<unsigned>(nt));
+    const dim3 grid(static_cast<unsigned>((static_cast<uint64_t>(n_out) + 127ULL) / 128ULL),
+                    static_cast<unsigned>(nt));
     switch (b_type) {
         case core::LoraDType::F32:
             lora_project_b_add_kernel<<<grid, 128, 0, stream>>>(
@@ -295,6 +303,7 @@ void LoraBankGPU::clear() noexcept {
     any_gdn_ab_ = false;
     model_layers_ = 0;
     max_rank_ = 0;
+    active_adapters_ = 0;
     digest_ = 0;
     head_mask_ = 0;
     layer_masks_.clear();
@@ -315,7 +324,7 @@ bool LoraBankGPU::init(const std::vector<core::LoraAdapterData>& adapters,
         return false;
     }
     model_layers_ = model_layers;
-    layer_masks_.assign(static_cast<std::size_t>(model_layers), 0u);
+    layer_masks_.assign(static_cast<std::size_t>(model_layers), 0ULL);
     const std::size_t total_slots = static_cast<std::size_t>(model_layers + 1) * core::kLoraTargetCount;
     slot_ranges_.assign(total_slots, SlotRange{0u, 0u});
 
@@ -347,12 +356,17 @@ bool LoraBankGPU::init(const std::vector<core::LoraAdapterData>& adapters,
                 clear();
                 return false;
             }
-            if (pair.layer < 0 && pair.target != core::LoraTarget::LmHead) {
+            if (pair.layer < 0 &&
+                pair.target != core::LoraTarget::LmHead &&
+                pair.target != core::LoraTarget::OutputHcFn) {
                 err = adapter.path + ": non-head LoRA target on layer -1 ('" + pair.base_name + "')";
                 clear();
                 return false;
             }
-            if (pair.n_in <= 0 || pair.n_out <= 0 || pair.rank <= 0 || pair.rank > core::kMaxLoraRank) {
+            constexpr int32_t kMaxLoraDim = 1 << 24;
+            if (pair.n_in <= 0 || pair.n_in > kMaxLoraDim ||
+                pair.n_out <= 0 || pair.n_out > kMaxLoraDim ||
+                pair.rank <= 0 || pair.rank > core::kMaxLoraRank) {
                 err = adapter.path + ": invalid dimensions or rank on LoRA pair '" + pair.base_name + "'";
                 clear();
                 return false;
@@ -402,7 +416,11 @@ bool LoraBankGPU::init(const std::vector<core::LoraAdapterData>& adapters,
             adapter_has_effective_pair = true;
         }
         if (adapter_has_effective_pair) {
-            combined_digest ^= adapter.digest + 0x9e3779b97f4a7c15ULL + (combined_digest << 6) + (combined_digest >> 2);
+            ++active_adapters_;
+            uint32_t scale_bits = 0;
+            std::memcpy(&scale_bits, &adapter.user_scale, sizeof(scale_bits));
+            const uint64_t ad_mix = adapter.digest ^ (static_cast<uint64_t>(scale_bits) * 0x9e3779b97f4a7c15ULL);
+            combined_digest ^= ad_mix + 0x9e3779b97f4a7c15ULL + (combined_digest << 6) + (combined_digest >> 2);
         }
     }
 
@@ -464,7 +482,7 @@ bool LoraBankGPU::init(const std::vector<core::LoraAdapterData>& adapters,
             entry.b_offset = b_off;
             entries_.push_back(entry);
 
-            const uint32_t bit = uint32_t{1} << static_cast<uint32_t>(p.target);
+            const uint64_t bit = uint64_t{1} << static_cast<uint32_t>(p.target);
             if (p.layer < 0) {
                 head_mask_ |= bit;
             } else {
@@ -629,7 +647,8 @@ cudaError_t LoraBankGPU::apply_typed(int32_t layer,
                                      const void* x,
                                      core::LoraDType x_type,
                                      int64_t x_ld,
-                                     float* y,
+                                     void* y,
+                                     core::LoraDType y_type,
                                      int64_t y_ld,
                                      int n_tok,
                                      cudaStream_t stream,
@@ -637,6 +656,7 @@ cudaError_t LoraBankGPU::apply_typed(int32_t layer,
     if (core::is_lora_expert(target)) return cudaErrorInvalidValue;
     if (!has(layer, target) || n_tok <= 0) return cudaSuccess;
     if (x == nullptr || y == nullptr || x_ld <= 0 || y_ld <= 0) return cudaErrorInvalidValue;
+    if (const cudaError_t prior = cudaGetLastError(); prior != cudaSuccess) return prior;
 
     int dev = -1;
     if (const cudaError_t ce = cudaGetDevice(&dev); ce != cudaSuccess) return ce;
@@ -648,15 +668,16 @@ cudaError_t LoraBankGPU::apply_typed(int32_t layer,
     float* tmp = img.tmp[lane_idx];
     const SlotRange range = slot_ranges_[slot_index(layer, target)];
     const std::size_t x_elem_bytes = core::lora_dtype_bytes(x_type);
-    if (x_elem_bytes == 0u) return cudaErrorInvalidValue;
+    const std::size_t y_elem_bytes = core::lora_dtype_bytes(y_type);
+    if (x_elem_bytes == 0u || y_elem_bytes == 0u) return cudaErrorInvalidValue;
 
     const uint64_t n_tok_u64 = static_cast<uint64_t>(n_tok);
     const uint64_t x_ld_u64 = static_cast<uint64_t>(x_ld);
     const uint64_t y_ld_u64 = static_cast<uint64_t>(y_ld);
     if (x_ld_u64 > (std::numeric_limits<std::size_t>::max)() / x_elem_bytes ||
         n_tok_u64 > (std::numeric_limits<std::size_t>::max)() / (x_ld_u64 * x_elem_bytes) ||
-        y_ld_u64 > (std::numeric_limits<std::size_t>::max)() / sizeof(float) ||
-        n_tok_u64 > (std::numeric_limits<std::size_t>::max)() / (y_ld_u64 * sizeof(float))) {
+        y_ld_u64 > (std::numeric_limits<std::size_t>::max)() / y_elem_bytes ||
+        n_tok_u64 > (std::numeric_limits<std::size_t>::max)() / (y_ld_u64 * y_elem_bytes)) {
         return cudaErrorInvalidValue;
     }
 
@@ -671,7 +692,8 @@ cudaError_t LoraBankGPU::apply_typed(int32_t layer,
                 (std::min)(static_cast<int64_t>(kLoraChunkTok), static_cast<int64_t>(n_tok) - t0));
             const auto* xp_bytes = static_cast<const uint8_t*>(x) +
                                    static_cast<std::size_t>(t0) * static_cast<std::size_t>(x_ld) * x_elem_bytes;
-            float* yp = y + static_cast<std::size_t>(t0) * static_cast<std::size_t>(y_ld);
+            auto* yp_bytes = static_cast<uint8_t*>(y) +
+                             static_cast<std::size_t>(t0) * static_cast<std::size_t>(y_ld) * y_elem_bytes;
 
             switch (x_type) {
                 case core::LoraDType::F32:
@@ -688,7 +710,20 @@ cudaError_t LoraBankGPU::apply_typed(int32_t layer,
                     break;
             }
             if (const cudaError_t ce = cudaGetLastError(); ce != cudaSuccess) return ce;
-            launch_project_b_add(tmp, b_ptr, pe.b_type, yp, y_ld, pe.n_out, pe.rank, pe.scale, nt, stream);
+            switch (y_type) {
+                case core::LoraDType::F32:
+                    launch_project_b_add(tmp, b_ptr, pe.b_type, reinterpret_cast<float*>(yp_bytes),
+                                         y_ld, pe.n_out, pe.rank, pe.scale, nt, stream);
+                    break;
+                case core::LoraDType::F16:
+                    launch_project_b_add(tmp, b_ptr, pe.b_type, reinterpret_cast<__half*>(yp_bytes),
+                                         y_ld, pe.n_out, pe.rank, pe.scale, nt, stream);
+                    break;
+                case core::LoraDType::BF16:
+                    launch_project_b_add(tmp, b_ptr, pe.b_type, reinterpret_cast<__nv_bfloat16*>(yp_bytes),
+                                         y_ld, pe.n_out, pe.rank, pe.scale, nt, stream);
+                    break;
+            }
             if (const cudaError_t ce = cudaGetLastError(); ce != cudaSuccess) return ce;
         }
     }
@@ -704,7 +739,7 @@ cudaError_t LoraBankGPU::apply_f32(int32_t layer,
                                    int n_tok,
                                    cudaStream_t stream,
                                    LoraStreamLane lane) const noexcept {
-    return apply_typed(layer, target, x, core::LoraDType::F32, x_ld, y, y_ld, n_tok, stream, lane);
+    return apply_typed(layer, target, x, core::LoraDType::F32, x_ld, y, core::LoraDType::F32, y_ld, n_tok, stream, lane);
 }
 
 cudaError_t LoraBankGPU::apply_f16(int32_t layer,
@@ -716,7 +751,7 @@ cudaError_t LoraBankGPU::apply_f16(int32_t layer,
                                    int n_tok,
                                    cudaStream_t stream,
                                    LoraStreamLane lane) const noexcept {
-    return apply_typed(layer, target, x_f16, core::LoraDType::F16, x_ld, y, y_ld, n_tok, stream, lane);
+    return apply_typed(layer, target, x_f16, core::LoraDType::F16, x_ld, y, core::LoraDType::F32, y_ld, n_tok, stream, lane);
 }
 
 cudaError_t LoraBankGPU::apply_bf16(int32_t layer,
@@ -728,7 +763,31 @@ cudaError_t LoraBankGPU::apply_bf16(int32_t layer,
                                     int n_tok,
                                     cudaStream_t stream,
                                     LoraStreamLane lane) const noexcept {
-    return apply_typed(layer, target, x_bf16, core::LoraDType::BF16, x_ld, y, y_ld, n_tok, stream, lane);
+    return apply_typed(layer, target, x_bf16, core::LoraDType::BF16, x_ld, y, core::LoraDType::F32, y_ld, n_tok, stream, lane);
+}
+
+cudaError_t LoraBankGPU::apply_f16_to_f16(int32_t layer,
+                                          core::LoraTarget target,
+                                          const void* x_f16,
+                                          int64_t x_ld,
+                                          void* y_f16,
+                                          int64_t y_ld,
+                                          int n_tok,
+                                          cudaStream_t stream,
+                                          LoraStreamLane lane) const noexcept {
+    return apply_typed(layer, target, x_f16, core::LoraDType::F16, x_ld, y_f16, core::LoraDType::F16, y_ld, n_tok, stream, lane);
+}
+
+cudaError_t LoraBankGPU::apply_bf16_to_bf16(int32_t layer,
+                                            core::LoraTarget target,
+                                            const void* x_bf16,
+                                            int64_t x_ld,
+                                            void* y_bf16,
+                                            int64_t y_ld,
+                                            int n_tok,
+                                            cudaStream_t stream,
+                                            LoraStreamLane lane) const noexcept {
+    return apply_typed(layer, target, x_bf16, core::LoraDType::BF16, x_ld, y_bf16, core::LoraDType::BF16, y_ld, n_tok, stream, lane);
 }
 
 cudaError_t LoraBankGPU::gdn_ab_epilogue(const float* alpha,
