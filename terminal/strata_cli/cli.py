@@ -121,6 +121,8 @@ def parser(shared=None) -> argparse.ArgumentParser:
                        help="human output, JSON plan, or JSONL foreground lifecycle")
     serve.add_argument("--json", action="store_true", help="alias for --plan --output json")
     serve.add_argument("--quiet", action="store_true", help="suppress human informational output")
+    serve.add_argument("--no-update-check", action="store_true",
+                       help=f"skip the once-a-day check for a newer release (also {brand.ENV_PREFIX}NO_UPDATE_CHECK=1)")
 
     profile = sp.add_parser("profile", help="edit saved serving overrides outside setup's run config")
     profile_sp = profile.add_subparsers(dest="profile_command", required=True)
@@ -194,6 +196,8 @@ def parser(shared=None) -> argparse.ArgumentParser:
     components_engine.add_argument("--output", choices=("human", "json"), default="human")
     from strata_cli import update_cmd
     update_parsers = update_cmd.add_parsers(sp, components_sp)
+    from strata_cli import updater as release_updater
+    release_updater.add_arguments(update_parsers[0])
     from strata_cli import scan_cmd
     scan_cmd.add_parsers(sp)
     from strata_cli import downloads_cmd
@@ -1345,6 +1349,24 @@ def _serve_foreground(server_main, args: list[str], plan: dict, *, output: str, 
     return server_main(args, interrupt_exit_code=130)
 
 
+def _serve_is_offline(a: argparse.Namespace, plan: dict | None = None, args=None) -> bool:
+    """True when this serve runs offline: --offline, or a saved profile or run config that says "offline": true."""
+    effective = (plan or {}).get("effective") or {}
+    return bool(getattr(a, "offline", False) or effective.get("offline") or "--offline" in (args or ()))
+
+
+def _update_notice(a: argparse.Namespace, *, offline: bool = False) -> None:
+    """One line on stderr when a newer release is out: read from a daily cache, checked in the background, silent on failure.
+    An offline server asks nothing at all."""
+    if offline or getattr(a, "offline", False):
+        return
+    try:
+        from strata_cli import updater as release_updater
+        release_updater.check_for_update_notice(flag=bool(getattr(a, "no_update_check", False)), offline=offline)
+    except Exception:  # noqa: BLE001 - the notice never stops a server from starting
+        pass
+
+
 def _serve(a: argparse.Namespace) -> int:
     if a.output == "json" and not a.plan:
         return _serve_error(a, "--output json requires --plan; use --output jsonl for foreground events")
@@ -1372,6 +1394,8 @@ def _serve(a: argparse.Namespace) -> int:
         raise
     if a.plan:
         return _success({"plan": plan}, machine=a.output == "json")
+    if not a.quiet and a.engine != "mock":
+        _update_notice(a, offline=_serve_is_offline(a, plan, args))
     if _glimmer_exe_name(plan["engine_exe"]) == "tundra-glimmer-sm86" and a.engine == "strata":
         from serve import modular_env
         return subprocess.call([sys.executable, *args], env=modular_env.scrub(os.environ.copy()))
@@ -2639,6 +2663,10 @@ def _run(a: argparse.Namespace) -> int:
             return _components_backends(a)
         if a.command == "components" and a.components_command == "engine":
             return _components_engine(a)
+        if a.command == "update":
+            from strata_cli import updater as release_updater
+            if release_updater.wants_release_path(a):
+                return release_updater.run(a)
         if a.command == "update" or (a.command == "components" and a.components_command in ("update", "rollback", "install-file", "engines", "use", "remove", "add-build")):
             from strata_cli import update_cmd
             return update_cmd.run(a)
