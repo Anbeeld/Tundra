@@ -22,8 +22,9 @@ struct CpuExpertGroup {
     ExpertFmt fmt = ExpertFmt::MXFP4;
     const uint8_t* w1_packed = nullptr;  // MXFP4 w1 or S_K w1 bytes
     const uint8_t* w1_scale  = nullptr;  // MXFP4 w1 UE8M0 scales (null for S_K)
-    const uint8_t* w2_packed = nullptr;  // MXFP4 w2 or S_K w2 bytes
-    const uint8_t* w2_scale  = nullptr;  // MXFP4 w2 UE8M0 scales (null for S_K)
+    const uint8_t* w2_packed = nullptr;  // MXFP4 w2 (row-major or W2ColBlockMXFP4) or S_K w2 bytes
+    const uint8_t* w2_scale  = nullptr;  // MXFP4 w2 UE8M0 scales (null for S_K or w2_col_blocked)
+    bool w2_col_blocked = false;         // true when w2_packed uses 2176B W2ColBlockMXFP4 layout
     int count = 0;                       // 1..8 tokens hitting this expert
     int token_idx[8] = {};
     float weight[8]  = {};
@@ -51,6 +52,7 @@ struct CpuQ8 {
 #if defined(NC_HAVE_AVX2_TU)
 void pack_cpu_q8(const float*, CpuQ8*, int) noexcept;
 void dot_cpu_q8(const uint8_t*, const uint8_t*, const CpuQ8* const*, int, int, float*) noexcept;
+void dot_cpu_q8_4rows(const uint8_t*, size_t, const uint8_t*, size_t, const CpuQ8*, int, float[4]) noexcept;
 #endif
 
 class CpuMxfp4Pool {
@@ -104,6 +106,7 @@ private:
     int cur_n_tokens_ = 0;
     int cur_latent_dim_ = 768;
     int cur_inter_dim_ = 4096;
+    int cur_slices_ = 1;
     float cur_clamp_ = 16.0f;
 
     // Pre-transformed Q8_1_G64 fwht64 activations for S_K experts [n_tokens * (latent_dim/64)]
@@ -142,6 +145,11 @@ void nc_mxfp4_gemv_4rows_avx2_impl(const uint8_t* packed_base, size_t packed_str
                                    const float* x, int K, float out4[4]) noexcept;
 void nc_mxfp4_row_multi_tok_avx2_impl(const uint8_t* packed_row, const uint8_t* scale_row,
                                       const float* const* x_ptrs, int cnt, int K, float* out_m) noexcept;
+// Accumulate sparse-column W2ColBlockMXFP4 for one 32-col chunk (nr_cnt = H/128 blocks of 2176B each).
+// h_weighted[m][c] = clamped_relu2(w1_out[m][c]) * router_weight[m], nz_mask has bit c set iff any m nonzero.
+void nc_mxfp4_w2col_chunk_avx2_impl(const uint8_t* w2_chunk_blocks, uint32_t nz_mask,
+                                    const float h_weighted[8][32], int cnt, int H,
+                                    float* const* out_ptrs) noexcept;
 #endif
 
 }  // namespace strata::nemochonk

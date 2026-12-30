@@ -202,6 +202,48 @@ static inline void mxfp4_row_multi_tok(
     }
 }
 
+static inline void mxfp4_w2col_chunk_accum(
+    bool use_avx2,
+    const uint8_t* w2_chunk_blocks, uint32_t nz_mask,
+    const float h_weighted[8][32], int cnt, int H,
+    float* const* out_ptrs) noexcept {
+    if (nz_mask == 0u || cnt <= 0) return;
+#if defined(NC_HAVE_AVX2_TU)
+    if (use_avx2) {
+        nc_mxfp4_w2col_chunk_avx2_impl(w2_chunk_blocks, nz_mask, h_weighted, cnt, H, out_ptrs);
+        return;
+    }
+#else
+    (void)use_avx2;
+#endif
+    const int nr_cnt = H >> 7;
+    constexpr size_t kBlkBytes = 2176;
+    for (int nr = 0; nr < nr_cnt; ++nr) {
+        const uint8_t* blk = w2_chunk_blocks + static_cast<size_t>(nr) * kBlkBytes;
+        const uint8_t* scales = blk;
+        const uint8_t* cols_base = blk + 128;
+        float sc[128];
+        for (int r = 0; r < 128; ++r) sc[r] = e8m0_to_f32(scales[r]);
+        uint32_t mask = nz_mask;
+        while (mask != 0u) {
+            int c = 0;
+            while (((mask >> c) & 1u) == 0u) ++c;
+            mask &= ~(1u << c);
+            const uint8_t* col_p = cols_base + c * 64;
+            for (int m = 0; m < cnt; ++m) {
+                const float xv = h_weighted[m][c];
+                if (xv == 0.0f) continue;
+                float* d = out_ptrs[m] + static_cast<size_t>(nr) * 128;
+                for (int p = 0; p < 64; ++p) {
+                    const uint8_t b = col_p[p];
+                    d[2 * p + 0] += kE2M1Lut[b & 0x0Fu] * sc[2 * p + 0] * xv;
+                    d[2 * p + 1] += kE2M1Lut[b >> 4]    * sc[2 * p + 1] * xv;
+                }
+            }
+        }
+    }
+}
+
 CpuMxfp4Pool::CpuMxfp4Pool(int num_threads, bool stable, bool q8) : stable_(stable), q8_(q8) {
     use_avx2_ = nc_cpu_has_avx2();
     if (num_threads <= 0) {
@@ -311,6 +353,136 @@ void CpuMxfp4Pool::run_single_range(int tid) {
     const size_t w2_sstride = static_cast<size_t>(I >> 5);
     const size_t q8_per_H = static_cast<size_t>(H >> 6);
     const size_t q8_per_I = static_cast<size_t>(I >> 6);
+
+    if (p == 2) {
+        // Fused single-barrier W1 + clamped ReLU^2 + sparse W2ColBlockMXFP4!
+        // Zero intermediate RAM traffic, skips ~90% zero W2 columns!
+        constexpr size_t kBlkBytes = 2176;
+        const size_t nr_cnt = static_cast<size_t>(H >> 7);
+        const size_t w2_chunk_stride = nr_cnt * kBlkBytes;
+        const int n_chunks = I >> 5;
+
+        float* my_out = nullptr;
+        if (!stable_) {
+            const size_t span = static_cast<size_t>(cur_n_tokens_) * H;
+            my_out = tls_out_.data() + static_cast<size_t>(tid) * span;
+            std::memset(my_out, 0, span * sizeof(float));
+        }
+
+        const int slices = stable_ ? cur_slices_ : ((n_chunks + 3) / 4);
+        const int chunks_per_task = (n_chunks + slices - 1) / slices;
+        const int tasks_per_grp = slices;
+        const int total_work = n_groups * tasks_per_grp;
+
+        while (true) {
+            int w = next_work_.fetch_add(1, std::memory_order_relaxed);
+            if (w >= total_work) break;
+            const int g_i = w / tasks_per_grp;
+            const int s_i = w % tasks_per_grp;
+            const int cb0 = s_i * chunks_per_task;
+            const int cb1 = std::min(cb0 + chunks_per_task, n_chunks);
+            const auto& grp = cur_groups_[g_i];
+            const int cnt = grp.count;
+            const int ioff = grp_inter_off_[g_i];
+
+            float* out_ptrs[8];
+            const float* x_ptrs[8];
+            for (int m = 0; m < cnt; ++m) {
+                x_ptrs[m] = cur_latent_all_ + static_cast<size_t>(grp.token_idx[m]) * H;
+                out_ptrs[m] = stable_
+                    ? (partial_.data() + static_cast<size_t>((ioff + m) * cur_slices_ + s_i) * H)
+                    : (my_out + static_cast<size_t>(grp.token_idx[m]) * H);
+            }
+#if defined(NC_HAVE_AVX2_TU)
+            const CpuQ8* qx_ptrs[8] = {};
+            if (use_q8_) {
+                for (int m = 0; m < cnt; ++m) qx_ptrs[m] = q8_input_.data() + static_cast<size_t>(grp.token_idx[m]) * (H / 32);
+            }
+#endif
+            for (int cb = cb0; cb < cb1; ++cb) {
+                const int r_base = cb << 5;
+                float h_w[8][32];
+                uint32_t nz_mask = 0u;
+#if defined(NC_HAVE_AVX2_TU)
+                if (use_q8_) {
+                    if (cnt == 1) {
+                        const float wt = grp.weight[0];
+                        for (int c = 0; c < 32; c += 4) {
+                            const int r = r_base + c;
+                            float o4[4];
+                            dot_cpu_q8_4rows(
+                                grp.w1_packed + static_cast<size_t>(r) * w1_pstride, w1_pstride,
+                                grp.w1_scale  + static_cast<size_t>(r) * w1_sstride, w1_sstride,
+                                qx_ptrs[0], H / 32, o4);
+                            for (int j = 0; j < 4; ++j) {
+                                float a = clamped_relu2_scalar(o4[j], cur_clamp_);
+                                h_w[0][c + j] = a * wt;
+                                if (a != 0.0f) nz_mask |= (1u << (c + j));
+                            }
+                        }
+                    } else {
+                        for (int c = 0; c < 32; ++c) {
+                            const int r = r_base + c;
+                            float om[8];
+                            dot_cpu_q8(grp.w1_packed + static_cast<size_t>(r) * w1_pstride,
+                                       grp.w1_scale  + static_cast<size_t>(r) * w1_sstride,
+                                       qx_ptrs, cnt, H / 32, om);
+                            bool any = false;
+                            for (int m = 0; m < cnt; ++m) {
+                                float a = clamped_relu2_scalar(om[m], cur_clamp_);
+                                h_w[m][c] = a * grp.weight[m];
+                                if (a != 0.0f) any = true;
+                            }
+                            if (any) nz_mask |= (1u << c);
+                        }
+                    }
+                } else
+#endif
+                if (cnt == 1) {
+                    const float wt = grp.weight[0];
+                    for (int c = 0; c < 32; c += 4) {
+                        const int r = r_base + c;
+                        float o4[4];
+                        mxfp4_gemv_4rows(
+                            use_avx2_,
+                            grp.w1_packed + static_cast<size_t>(r) * w1_pstride, w1_pstride,
+                            grp.w1_scale  + static_cast<size_t>(r) * w1_sstride, w1_sstride,
+                            x_ptrs[0], H, o4);
+                        for (int j = 0; j < 4; ++j) {
+                            float a = clamped_relu2_scalar(o4[j], cur_clamp_);
+                            h_w[0][c + j] = a * wt;
+                            if (a != 0.0f) nz_mask |= (1u << (c + j));
+                        }
+                    }
+                } else {
+                    for (int c = 0; c < 32; ++c) {
+                        const int r = r_base + c;
+                        float om[8];
+                        mxfp4_row_multi_tok(
+                            use_avx2_,
+                            grp.w1_packed + static_cast<size_t>(r) * w1_pstride,
+                            grp.w1_scale  + static_cast<size_t>(r) * w1_sstride,
+                            x_ptrs, cnt, H, om);
+                        bool any = false;
+                        for (int m = 0; m < cnt; ++m) {
+                            float a = clamped_relu2_scalar(om[m], cur_clamp_);
+                            h_w[m][c] = a * grp.weight[m];
+                            if (a != 0.0f) any = true;
+                        }
+                        if (any) nz_mask |= (1u << c);
+                    }
+                }
+
+                if (nz_mask != 0u) {
+                    mxfp4_w2col_chunk_accum(
+                        use_avx2_,
+                        grp.w2_packed + static_cast<size_t>(cb) * w2_chunk_stride,
+                        nz_mask, h_w, cnt, H, out_ptrs);
+                }
+            }
+        }
+        return;
+    }
 
     if (p == 0) {
         constexpr int TILE = 64;
@@ -547,10 +719,78 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
     grp_inter_off_.resize(static_cast<size_t>(n_groups));
     int total_toks = 0;
     has_sk_groups_ = false;
+    bool all_w2_col = (latent_dim % 128 == 0) && (inter_dim % 32 == 0);
     for (int g = 0; g < n_groups; ++g) {
         grp_inter_off_[static_cast<size_t>(g)] = total_toks;
         total_toks += groups[g].count;
-        if (groups[g].fmt != ExpertFmt::MXFP4) has_sk_groups_ = true;
+        if (groups[g].fmt != ExpertFmt::MXFP4) {
+            has_sk_groups_ = true;
+            all_w2_col = false;
+        } else if (!groups[g].w2_col_blocked) {
+            all_w2_col = false;
+        }
+    }
+
+    const size_t need_tls = static_cast<size_t>(num_threads_) * static_cast<size_t>(n_tokens) * static_cast<size_t>(latent_dim);
+    if (!stable_ && tls_out_.size() < need_tls) tls_out_.resize(need_tls);
+
+    auto run_phase = [&](int ph) {
+        phase_.store(ph, std::memory_order_relaxed);
+        next_work_.store(0, std::memory_order_relaxed);
+        done_count_.store(0, std::memory_order_release);
+        if (num_threads_ > 1) epoch_.fetch_add(1, std::memory_order_release);
+        run_single_range(0);
+        int spins = 0;
+        while (done_count_.load(std::memory_order_acquire) < num_threads_ - 1) {
+            if (++spins < 256) cpu_relax();
+            else {
+                spins = 0;
+                std::this_thread::yield();
+            }
+        }
+    };
+
+    if (all_w2_col) {
+#if defined(NC_HAVE_AVX2_TU)
+        use_q8_ = q8_ && use_avx2_ && !(latent_dim % 32);
+        if (use_q8_) {
+            q8_input_.resize(static_cast<size_t>(n_tokens) * (latent_dim / 32));
+            pack_cpu_q8(latent_in_all, q8_input_.data(), n_tokens * latent_dim);
+        }
+#endif
+        const int n_chunks = inter_dim >> 5;
+        int slices = 1;
+        if (stable_ && n_groups > 0) {
+            // Thread-count-independent deterministic chunk slicing: gives 32..64 tasks
+            // across all cores while keeping bit-identical reduction order for any --cpu-threads.
+            if (n_groups <= 2) slices = 16;
+            else if (n_groups <= 6) slices = 8;
+            else if (n_groups <= 14) slices = 4;
+            else if (n_groups <= 30) slices = 2;
+            while (slices > 1 && (n_chunks % slices) != 0) slices >>= 1;
+        }
+        cur_slices_ = slices;
+        if (stable_) partial_.assign(static_cast<size_t>(total_toks) * static_cast<size_t>(slices) * latent_dim, 0.0f);
+        run_phase(2);
+        if (stable_) {
+            for (int g = 0; g < n_groups; ++g) {
+                for (int j = 0; j < groups[g].count; ++j) {
+                    float* dst = out_accum + static_cast<size_t>(groups[g].token_idx[j]) * latent_dim;
+                    const size_t base = static_cast<size_t>(grp_inter_off_[g] + j) * static_cast<size_t>(slices);
+                    for (int s = 0; s < slices; ++s) {
+                        const float* src = partial_.data() + (base + static_cast<size_t>(s)) * latent_dim;
+                        for (int h = 0; h < latent_dim; ++h) dst[h] += src[h];
+                    }
+                }
+            }
+            return;
+        }
+        const size_t out_elems = static_cast<size_t>(n_tokens) * static_cast<size_t>(latent_dim);
+        for (int t = 0; t < num_threads_; ++t) {
+            const float* src = tls_out_.data() + static_cast<size_t>(t) * out_elems;
+            for (size_t i = 0; i < out_elems; ++i) out_accum[i] += src[i];
+        }
+        return;
     }
 
     if (has_sk_groups_) {
@@ -565,8 +805,6 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
 
     const size_t need_inter = static_cast<size_t>(total_toks) * static_cast<size_t>(inter_dim);
     if (inter_buf_.size() < need_inter) inter_buf_.resize(need_inter);
-    const size_t need_tls = static_cast<size_t>(num_threads_) * static_cast<size_t>(n_tokens) * static_cast<size_t>(latent_dim);
-    if (!stable_ && tls_out_.size() < need_tls) tls_out_.resize(need_tls);
 
 #if defined(NC_HAVE_AVX2_TU)
     use_q8_ = stable_ && q8_ && use_avx2_ && !has_sk_groups_ && !(latent_dim%32) && !(inter_dim%32);
@@ -576,16 +814,6 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
         pack_cpu_q8(latent_in_all,q8_input_.data(),n_tokens*latent_dim);
     }
 #endif
-    auto run_phase = [&](int ph) {
-        phase_.store(ph, std::memory_order_relaxed);
-        next_work_.store(0, std::memory_order_relaxed);
-        done_count_.store(0, std::memory_order_release);
-        if (num_threads_ > 1) epoch_.fetch_add(1, std::memory_order_release);
-        run_single_range(0);
-        while (done_count_.load(std::memory_order_acquire) < num_threads_ - 1) {
-            cpu_relax();
-        }
-    };
 
     // The Q8 down projection writes every element, unlike the additive float paths.
     if(use_q8_){

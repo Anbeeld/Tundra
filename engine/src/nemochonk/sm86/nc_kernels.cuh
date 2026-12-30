@@ -135,6 +135,10 @@ struct NcLinearWeight {
     __half* scale = nullptr;
     bool prepacked = false;
     int8_t* pack_relu = nullptr;
+    int8_t* i8_g128 = nullptr;        // opt-in INT8 g128 weights [N, K] (32 GDP layers)
+    float*  i8_g128_scale = nullptr;  // [K/128, N] FP32 scales
+    int8_t* w2_col_q = nullptr;       // opt-in sparse-col W2ColI8 weights [K, N] (shared_w2 / dense.w2)
+    float*  w2_col_s = nullptr;       // [K/128, N] FP32 scales
 };
 
 // Dispatch BF16 or FP8-E4M3 block-32 linear (scratch needed when (is_fp8 || sm_75) && M>4)
@@ -184,7 +188,7 @@ void nc_dsa_indexer_topk(const __nv_bfloat16* q_idx, const __nv_bfloat16* w_idx,
                          float* score_scratch, int32_t* topk_out,
                          int pos_start, int T, int idx_heads, int idx_dim, int topk,
                          cudaStream_t stream, const int* live = nullptr, int capacity = 0, bool ordered = false,
-                         NcKvType idx_type = NcKvType::BF16);
+                         NcKvType idx_type = NcKvType::BF16, int score_rows = 0);
 
 void nc_mqa_attention(const __nv_bfloat16* q,
                       const __nv_bfloat16* k_cache, const __nv_bfloat16* v_cache,
@@ -269,5 +273,14 @@ void nc_peer_copy_and_signal(const float* src, float* dst_mapped, int n_floats,
 // Polls mapped portable host flag `*d_flag_dev >= want_val` in hardware on the primary GPU,
 // then issues `__threadfence_system()` before subsequent reads of `dst_mapped`.
 void nc_wait_flag_ge(const volatile uint32_t* d_flag_dev, uint32_t want_val, cudaStream_t stream);
+
+// ---- Unit-test entry points for SM86 fast paths (callable from C++ nc86_unit) ----
+bool nc_test_gdp_i8_g128_sm86(float* out_min_cos_decode, float* out_cos_prefill);
+bool nc_test_sparse_w2_sm86(float* out_cos_dec_vram, float* out_cos_dec_mapped,
+                            float* out_cos_pref_vram, float* out_cos_pref_mapped,
+                            float* out_cos_w2coli8_dec, float* out_cos_w2coli8_pref,
+                            bool* out_pack_exact);
+bool nc_test_head_cert_sm86(bool* out_argmax_exact, bool* out_sample_exact);
+bool nc_test_mqa_non4_sm86(float* out_max_diff_decode, float* out_max_diff_prefill);
 
 }  // namespace strata::nemochonk
