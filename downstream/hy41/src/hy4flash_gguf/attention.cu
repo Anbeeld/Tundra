@@ -617,6 +617,8 @@ void bf16_gemv_heads_launch(const float* x, const void* w, std::size_t w_head_by
 
 void bf16_gemv_heads(const float* x, const void* w, std::size_t w_head_bytes, float* y,
                      int n_in, int n_out, int n_head, int n_tok, void* stream) {
+    if (n_tok >= 32 && w_head_bytes == std::size_t(n_in) * n_out * 2 &&
+        own::bf16_prompt(x, w, y, n_in, n_out, n_head, n_tok, stream)) return;
     const auto s = static_cast<cudaStream_t>(stream);
     const long long x_hs = (long long) n_tok * n_in;
     const long long y_hs = (long long) n_tok * n_out;

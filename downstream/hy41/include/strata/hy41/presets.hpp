@@ -83,7 +83,6 @@ inline Settings tp_defaults(int ranks, std::string_view model, bool vision) {
         if (value) out.emplace(r.name, value);
     }
     const bool xs = model.find("Maya-XS") != model.npos;
-    const bool small = model.find("Maya-S") != model.npos;
     const bool gsq = model.find("GSQ-RCO") != model.npos;
     const bool q3 = model.find("Q3_K") != model.npos && model.find("Maya-") == model.npos;
     if (ranks == 2 && xs) {
@@ -114,7 +113,7 @@ inline Settings tp_defaults(int ranks, std::string_view model, bool vision) {
             out["STRATA_HY4_FLASH_PREFILL_CHUNK"] = "512";
         }
     }
-    if (ranks == 4 && !vision && (xs || small || q3 || gsq)) {
+    if (ranks == 4 && !vision) {
         // All five proposal layers on rank zero; lazily fill verifier stripes.
         out["STRATA_HY41_HC_TRANSITION"] = "2";
         out["STRATA_HY4_FLASH_EP_DMA"] = "6";

@@ -423,6 +423,12 @@ void test_companion_engram_and_matrices() {
         require(p4.at("STRATA_HY41_HC_TRANSITION") == "2", "4-card fast preset");
     }
 
+    // Text execution on four ranks is independent of the GGUF filename.
+    const auto renamed = tp_defaults(4, "model.gguf", false);
+    require(renamed.at("STRATA_HY4_FLASH_EP_HEADS") == "129420015" &&
+            renamed.at("STRATA_HY41_DFLY_LOCAL_KV") == "3" &&
+            renamed.at("STRATA_HY41_ROUTER_TILE") == "1", "renamed TP4 model");
+
     // Error handling: companion with wrong tensor name must be refused.
     const fs::path bad_engram = dir / "bad-engram.gguf";
     write_synth_gguf(bad_engram, "hy_v4_flash", {{"not_engram.weight", {96, 64}, 30}});

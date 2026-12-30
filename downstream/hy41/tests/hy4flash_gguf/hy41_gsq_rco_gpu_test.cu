@@ -4,6 +4,7 @@
 // and routed MoE decode + INT8 tensor-core prefill (sm86::run & dense_int8).
 #include "own/hy41_moe.hpp"
 #include "pgemm/dense_gemm.hpp"
+#include "pgemm/sm86_window.cuh"
 #include "strata/hy41/attention.hpp"
 #include "strata/hy41/cpu/own_rows.hpp"
 #include "strata/hy41/own_decode.hpp"
@@ -318,6 +319,66 @@ void test_moe_asymmetric_decode_and_prefill(cudaStream_t stream) {
     std::printf("MoE all 32 manifest pairs (m=1, m=4, m=257) PASSED (worst_rel=%.6f)\n", worst_rel);
 }
 
+void test_iq4_window(cudaStream_t stream) {
+    std::mt19937 rng(735);
+    for (int k : {512, 3072, 4096, 8192, 16384}) {
+        constexpr int rows = 32;
+        std::vector<uint8_t> bits(rows * (k / 256) * sm86::block_bytes(23));
+        fill_valid_weights(23, bits, rng);
+        std::vector<float> x(k * 8);
+        for (float& v : x) v = (int(rng() % 1024) - 512) / 413.f;
+        DevBuf<uint8_t> w(bits), q(own::act_size(k, 8));
+        DevBuf<float> dx(x);
+        own::quantize_act(dx.p, q.p, k, 8, stream);
+        for (int n = 1; n <= 8; ++n) {
+            DevBuf<float> a(rows * n), b(rows * n);
+            strata::tp::head_product(23, w.p, q.p, a.p, k, rows, n, stream);
+            sm86::window::apply(23, w.p, q.p, b.p, k, rows, n, stream);
+            std::vector<float> ref, got;
+            a.download(ref, stream);
+            b.download(got, stream);
+            require(!std::memcmp(ref.data(), got.data(), ref.size() * sizeof(float)), "IQ4_XS window mismatch");
+        }
+    }
+}
+
+void test_bf16_prompt(cudaStream_t stream) {
+    std::mt19937 rng(414);
+    std::uniform_real_distribution<float> dist(-0.25f, 0.25f);
+    for (int k : {192, 512, 3072}) {
+        constexpr int heads = 3, rows = 96, tokens = 51;
+        std::vector<float> x(heads * tokens * k), weights(heads * rows * k);
+        std::vector<uint16_t> w(weights.size());
+        for (float& v : x) v = dist(rng);
+        for (size_t i = 0; i < w.size(); ++i) {
+            float f = dist(rng);
+            uint32_t u;
+            std::memcpy(&u, &f, sizeof(f));
+            w[i] = uint16_t(u >> 16);
+            u &= 0xffff0000u;
+            std::memcpy(&weights[i], &u, sizeof(f));
+        }
+        DevBuf<float> dx(x), dy(heads * tokens * rows);
+        DevBuf<uint16_t> dw(w);
+        require(!own::bf16_prompt(dx.p, dw.p, dy.p, k, rows, heads, 8, stream), "verify shape");
+        require(own::bf16_prompt(dx.p, dw.p, dy.p, k, rows, heads, tokens, stream), "BF16 prompt launch");
+        std::vector<float> got;
+        dy.download(got, stream);
+        double peak = 0;
+        for (int h = 0; h < heads; ++h)
+            for (int t = 0; t < tokens; ++t)
+                for (int r = 0; r < rows; ++r) {
+                    double ref = 0;
+                    for (int i = 0; i < k; ++i)
+                        ref += double(x[(h*tokens+t)*k+i]) * weights[(h*rows+r)*k+i];
+                    const double error = std::fabs(double(got[(h*tokens+t)*rows+r]) - ref);
+                    require(error < 1e-4, "BF16 prompt FP64 error");
+                    peak = (std::max)(peak, error);
+                }
+        std::printf("BF16 prompt K=%d peak absolute error %.9g\n", k, peak);
+    }
+}
+
 void test_bf16_mla_per_query(cudaStream_t stream) {
     require(mla_per_query_supported(512, 64, 32, true, 30, 30),
             "mla_per_query_supported must accept BF16 wk_b/wv_b");
@@ -432,6 +493,8 @@ int main() {
     test_dense_dequant_and_decode(stream);
     test_moe_asymmetric_decode_and_prefill(stream);
     test_bf16_mla_per_query(stream);
+    test_bf16_prompt(stream);
+    test_iq4_window(stream);
     checked(cudaStreamDestroy(stream), "cudaStreamDestroy");
     std::printf("hy41_gsq_rco_gpu_test: ALL PASSED\n");
     return 0;

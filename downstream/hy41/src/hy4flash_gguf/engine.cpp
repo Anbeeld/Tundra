@@ -640,19 +640,46 @@ int run_impl(int argc, char** argv, SessionPort* port) {
         argc = int(cli->args.size());
         argv = cli->argv.data();
     }
-    for (const auto& [key, value] : port ? port->settings : cli->settings) {
+    const auto& plan = port ? port->settings : cli->settings;
+    const auto ep = plan.find("STRATA_HY4_FLASH_EP");
+    const bool native_tp = ep != plan.end() && ep->second == "0" && plan.contains("STRATA_HY4_FLASH_EP_HEADS");
+    for (const auto& [key, value] : plan) {
         // Preserve native tuning overrides, but not settings explicitly
         // selected by a unified request or a read-only profile.
         const bool selected = port || key == "STRATA_TP" || key == "STRATA_KV_TYPE" || key == "STRATA_HY4_FLASH_EP" ||
             key == "STRATA_HY4_FLASH_NO_REUSE" || key.ends_with("_PROFILE") ||
             (key == "STRATA_HY4_FLASH_SUFFIX" && value == "0");
-        const auto* override_value = selected ? nullptr : launch_env(key.c_str() + 7);
+        // The packaged profiles carry EP tuning even for an explicit TP request.
+        // Use the native TP placement and keep partially resident shards fixed
+        // so speculative rows cannot promote a CPU expert onto a different path.
+        const bool topology = native_tp && (key == "STRATA_HY4_FLASH_EP_HEADS" ||
+            key == "STRATA_HY4_FLASH_EP_DMA" || key == "STRATA_HY4_FLASH_EP_CANONICAL" ||
+            key == "STRATA_HY4_FLASH_EP_LIVE_SLOTS" || key == "STRATA_HY4_FLASH_EP_ROOT" ||
+            key == "STRATA_HY4_FLASH_EP_SLOTS" ||
+            key == "STRATA_HY4_EP_SEQ_PAR" || key == "STRATA_HY41_DFLY_FAST_HEAD" ||
+            key == "STRATA_HY4_FLASH_HEAD_SCREEN");
+        const auto* override_value = selected || topology ? nullptr : launch_env(key.c_str() + 7);
+        if (key == "STRATA_HY4_FLASH_PREFILL_BORROW") {
+            // An explicit opt-out also wins over the one-card profile.
+            const char* borrow = std::getenv(key.c_str());
+            if (borrow && std::strcmp(borrow, "0") == 0) override_value = "0";
+        }
         settings.set(key, override_value ? override_value : value);
         // The low-level cache also accepts the branded variable. Scope
         // both names to the resolved request, including explicit "auto".
         if (key == "STRATA_KV_TYPE") settings.set("TUNDRA_KV_TYPE", value);
     }
     strata::tp::configure(argc, argv);
+    const char* path = model_path(argc, argv);
+    if (native_tp && path && strata::tp::world_size() == 4) {
+        // Use the same text projection and KV schedule with a loaded vision
+        // companion. Image inputs still use the full local attention path.
+        const auto text = tp_defaults(4, path, false);
+        for (const auto* key : {"STRATA_HY4_FLASH_EP_HEADS", "STRATA_HY4_FLASH_EP_DMA",
+                               "STRATA_HY41_HC_TRANSITION", "STRATA_HY41_DFLY_LOCAL_KV",
+                               "STRATA_HY41_ROUTER_TILE"})
+            settings.set(key, text.at(key));
+    }
     // Values 0, 1 and 2 already select EP projection modes.
     if (const auto* ranks = std::getenv("STRATA_HY4_FLASH_TP"); ranks && std::strcmp(ranks, "4") == 0)
         strata::tp::set_model_default(ranks);
@@ -661,7 +688,6 @@ int run_impl(int argc, char** argv, SessionPort* port) {
         ~TeacherScope() { teacher_fp32 = false; }
     } teacher_scope;
 #endif
-    const char* path = model_path(argc, argv);
     if (path == nullptr) {
         std::fprintf(stderr, "hy4_flash: no --model / --native; this path is only reached with one\n");
         return 2;

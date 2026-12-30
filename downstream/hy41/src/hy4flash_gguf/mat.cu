@@ -519,7 +519,16 @@ bool concat_prompt(const MatIn& input, int type, const void* a, int na, const vo
     return x16 && mc->gemm->joined(x16, type, a, na, b, nb, tmp, tokens, width);
 }
 
-static void mat_decode(int type, const void* w, const void* q8, float* y, int n_in, int n_out, int T, void* stream) {
+bool mat_window_supported(int type) {
+    return own::mmvq_supported(type) || type == 23;
+}
+
+void mat_decode(int type, const void* w, const void* q8, float* y, int n_in, int n_out, int T, void* stream) {
+#ifdef STRATA_HY41_SM86_MOE
+    if (type == 23 && T >= 1 && T <= 8 && n_in % 256 == 0 && n_out % 16 == 0 &&
+        !(reinterpret_cast<uintptr_t>(w) % 8) && !(reinterpret_cast<uintptr_t>(q8) % 4))
+        return sm86::window::apply(type, w, q8, y, n_in, n_out, T, stream);
+#endif
     if (own::mmvq_supported(type)) {
         own::mmvq(type, w, q8, y, n_in, n_out, T, stream);
     } else if (tp::head_supported(type) && !tp::head_float_input(type)) {

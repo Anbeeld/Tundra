@@ -107,6 +107,7 @@ On Linux `sm_86`, we checked token agreement on one card (TP=1) and two cards (T
 
 - **Compiled for `sm_86` and `sm_80`.** Every model family has CUDA 12.8 kernels built for RTX 30 cards and the A100. In a trace of 35,207 launches of 353 kernels on an RTX 3090, none spilled registers to memory. The trace did not cover Inkling. See [how we check it](../downstream/docs/BENCHMARKS.md#spillgate-and-cupti).
 - **Low-bit weights without unpacking.** The engine computes directly on packed weights, from 2-bit and 3-bit GSQ-RCO files to `Q4_K`, `Q8_0` and MXFP4.
+- **[Hy4.1-Flash](models/hy4.1-flash.md#verified-performance).** During prompt reading, Tensor Cores multiply BF16 weights by two BF16 parts of each input and add the results in FP32. This changes rounding. Set `TUNDRA_HY41_BF16_PROMPT=0` to use the previous calculation. Short generation steps read packed `IQ4_XS` weights directly.
 - **A selectable KV cache.** `--kv-type` stores the chat memory in `fp16`, `bf16`, `fp8`, `q8` or `q4`. Smaller formats are what make 256K windows fit.
 - **Guess, then check.** Draft models (DFlash-2, DFly2.1, DSpark, MTP) propose tokens that the big model verifies in one pass.
 - **Models larger than VRAM.** Hot experts stay on the GPU, the rest come from RAM or NVMe. See [Hardware and profiles](../downstream/docs/HARDWARE.md).

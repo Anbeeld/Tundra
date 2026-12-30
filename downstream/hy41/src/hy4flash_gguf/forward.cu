@@ -3948,7 +3948,11 @@ int prefill_prompt_chunk(const Geometry& g, ForwardOptions& opt, std::size_t tok
 #ifdef STRATA_HY41_SM86_MOE
     const char* major=std::getenv("STRATA_HY4_FLASH_PREFILL_EXPERT_MAJOR");
     const char* borrow_flag=std::getenv("STRATA_HY4_FLASH_PREFILL_BORROW");
-    const bool grouped=major ? std::atoi(major)!=0 : (!automatic || std::atoi(automatic)!=0);
+    // A small expert cache cannot use the fixed-size loan. Only allow a
+    // superblock if the planner can price both banks, scratch and the tail.
+    const bool compact_loan = opt.expert_vram_bytes == (size_t(2) << 30) && smart::enabled() &&
+        opt.dense && !opt.dense->peer_ranks && opt.dense->file;
+    const bool grouped=compact_loan || (major ? std::atoi(major)!=0 : (!automatic || std::atoi(automatic)!=0));
     const bool partial_pair=opt.dense && opt.dense->peer_ranks==2 && !opt.dense->peer_full;
     if ((smart::enabled() || partial_pair) && grouped && (!borrow_flag || std::atoi(borrow_flag)) &&
         tokens>=256 && opt.hy41_direct && opt.dense && opt.dense->work && opt.cache &&
@@ -3956,7 +3960,8 @@ int prefill_prompt_chunk(const Geometry& g, ForwardOptions& opt, std::size_t tok
         !opt.on_block && !opt.on_attn && !opt.on_routing && !opt.teacher_state && !opt.poison_scratch &&
         !opt.exact_columns && !opt.decode_equivalent && !auto_chunk_on() && !hy41_split_enabled() &&
         (!opt.hooks || !opt.hooks->observes_routes()) &&
-        (partial_pair || (own::peer_device()<0 && !opt.dense->peer_ranks && opt.expert_vram_bytes>=(size_t(4)<<30)))) {
+        (partial_pair || (own::peer_device()<0 && !opt.dense->peer_ranks &&
+                          (compact_loan || opt.expert_vram_bytes>=(size_t(4)<<30))))) {
         const auto* cap=std::getenv("STRATA_HY4_FLASH_PREFILL_SUPERCHUNK");
         const auto* tile_env=std::getenv("STRATA_HY4_FLASH_PREFILL_CHUNK");
         const int tile=tile_env ? std::atoi(tile_env) : 2048;
@@ -3971,9 +3976,9 @@ int prefill_prompt_chunk(const Geometry& g, ForwardOptions& opt, std::size_t tok
         const auto bytes=opt.dense->work->slices.smart_capacity;
         const auto gib=(bytes ? bytes : opt.expert_vram_bytes)>>30;
         const int max_block=gib>=14 ? 65536 : gib>=8 ? 32768 : gib>=6 ? 16384 : 4096;
-        opt.prompt_bank_width=tokens<=512 ? std::min(16,expert_major_width()) : expert_major_width();
+        opt.prompt_bank_width=(compact_loan || tokens<=512) ? (std::min)(16,expert_major_width()) : expert_major_width();
         opt.prompt_loan=true;
-        if (borrow_flag && std::atoi(borrow_flag)==3 && opt.dense->file) {
+        if (compact_loan || (borrow_flag && std::atoi(borrow_flag)==3 && opt.dense->file)) {
             auto& es=opt.dense->work->slices;
             auto& gg=opt.dense->file->gg;
             if (!es.slot_bytes) open_expert_tier(es,gg,g,opt);
@@ -3983,7 +3988,8 @@ int prefill_prompt_chunk(const Geometry& g, ForwardOptions& opt, std::size_t tok
             const auto budget=es.smart_budget>es.tier_capacity ? es.smart_budget-es.tier_capacity : 0;
             const auto capacity=bytes ? bytes : std::min(available,budget);
             SmartPrice price{gg,g,*opt.cache,2*es.prefill_bank_size(opt.prompt_bank_width)};
-            const auto block=tp::SuperblockPrefill::plan(int(tokens),cap ? std::clamp(std::atoi(cap),tile,65536) : 57600,
+            const int limit=compact_loan ? 8192 : (cap ? std::clamp(std::atoi(cap),tile,65536) : 57600);
+            const auto block=tp::SuperblockPrefill::plan(int(tokens),limit,
                                                         tile,256,capacity,SmartPrice::bytes,&price);
             if (block.logical_rows) {
                 opt.prompt_tile=block.tile_rows;
@@ -3992,6 +3998,11 @@ int prefill_prompt_chunk(const Geometry& g, ForwardOptions& opt, std::size_t tok
                 return block.logical_rows;
             }
             opt.prompt_tile=0;
+            if (compact_loan) {
+                opt.prompt_bank_width=0;
+                opt.prompt_loan=false;
+                return (std::min)(tile,512);
+            }
         }
         return cap ? std::clamp(std::atoi(cap),tile,max_block) : std::min(max_block,32768);
     }
@@ -4677,7 +4688,7 @@ static bool prepare_dense_layers(Gguf& gg, int n_blocks, std::string& err,const 
             if (layer.attention!=Attention::Sliding || !(peer::attention_mode() & 128)) continue;
             const auto* gate=gg.info(b+"attn_gate.weight");
             const auto* out=gg.info(b+"attn_output.weight");
-            if (gate && out && own::mmvq_supported(int(gate->type)) && own::mmvq_supported(int(out->type))) {
+            if (gate && out && mat_window_supported(int(gate->type)) && mat_window_supported(int(out->type))) {
                 prefix(b+"attn_gate.weight");
                 // load_attention packs a separate input-column WO slice for rank zero.
                 prefix(b+"attn_output.weight",true);
@@ -4905,8 +4916,8 @@ bool prepare_experts(const std::string& path, const Geometry& g, const ForwardOp
                     if ((peer::attention_mode() & 128) && g.layers[il].attention == Attention::Sliding) {
                         const auto* gate=file.info(blk(il)+"attn_gate.weight");
                         const auto* out=file.info(blk(il)+"attn_output.weight");
-                        if (gate && out && own::mmvq_supported(int(gate->type)) &&
-                            own::mmvq_supported(int(out->type))) {
+                        if (gate && out && mat_window_supported(int(gate->type)) &&
+                            mat_window_supported(int(out->type))) {
                             layer.width=g.layers[il].n_heads*g.v_head_dim;
                             layer.gate_type=int(gate->type);
                             layer.out_type=int(out->type);
