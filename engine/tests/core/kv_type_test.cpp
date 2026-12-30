@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Host only. No driver, model, or process environment required.
 #include "strata/core/kv_type.hpp"
-#include "strata/core/kv_kvarn_pairs.hpp"
+#include "strata/core/kv_ext.hpp"
 #include "strata/kernels/f16_bits.hpp"
 #include "strata/kernels/kv_fp8.hpp"
 #include "strata/kernels/kv_q4.hpp"
@@ -54,6 +54,10 @@ int main() {
             for (int set = 0; set < 3; ++set) counts[set] += kv_ext_kvarn_pair_in_set(set, a, b);
             const bool built = kv_ext_kvarn_pair_compiled(a, b);
             compiled += built;
+            const auto result = validate_kv_ext_capability({KvExtCodec::KVarN, a, b}, pair.format, 0, 0);
+            CHECK(result.ok == built);
+            if (!built) CHECK(result.exit_code == 2 &&
+                result.error_message.find(kv_ext_kvarn_pair_set_name()) != std::string::npos);
         }
     }
     {
@@ -71,6 +75,32 @@ int main() {
     CHECK(compiled == counts[STRATA_KVARN_PAIR_SET_ID]);
     CHECK(!kv_ext_kvarn_pair_compiled(9, 8) && !kv_ext_kvarn_pair_compiled(2, 1));
     CHECK(kv_ext_kvarn_pair_in_set(0, 8, 6) && !kv_ext_kvarn_pair_in_set(0, 8, 7));
+    for (int t : {0, 128}) {
+        for (int q : {126, 127, 128, 254, 255, 256}) {
+            const int attn = q >= t + 256 ? 256 : q >= t + 128 ? 128 : 0;
+            const int commit = q >= t + 255 ? 256 : q >= t + 127 ? 128 : 0;
+            CHECK(kv_ext_kvarn_attn_boundary(q, t) == attn);
+            CHECK(kv_ext_kvarn_commit_boundary(q+1, t) == commit);
+            CHECK(kv_ext_std_attn_boundary(q, t) == (q < t ? 0 : q+1-t));
+        }
+    }
+    CHECK(!kv_ext_swa_native_exact(2047, 2048) && kv_ext_swa_native_exact(2048, 2048));
+    CHECK(kv_ext_swa_native_exact(2049, 2048) && !kv_ext_swa_native_exact(2048, 0));
+    KvExtConfig group{KvExtCodec::KVarN, 4, 4};
+    KvExtConfig standard{KvExtCodec::Standard, 0, 0, 128};
+    CHECK(group.is_kvarn_codec() && !group.has_precision_tail() && group.is_extended_kv());
+    CHECK(!standard.is_kvarn_codec() && standard.has_precision_tail() && standard.is_extended_kv());
+    CHECK(validate_kv_ext_capability(standard, "k8v4", 0, 0).ok);
+    CHECK(!validate_kv_ext_capability({}, "auto", 0, 0).ok);
+    CHECK(!validate_kv_ext_capability(standard, "fp16", 0, 0).ok);
+    CHECK(!validate_kv_ext_capability(group, "kvarn5", 0, 0).ok);
+    CHECK(!validate_kv_ext_capability(group, "kvarn4", 1, 0).ok);
+    CHECK(!validate_kv_ext_capability(group, "kvarn4", 0, 1).ok);
+    auto unsupported = kCompiledGeometry;
+    unsupported.n_head = 32;
+    CHECK(!validate_kv_ext_capability(group, "kvarn4", 0, 0, unsupported).ok);
+    group.sink_tokens = 128;
+    CHECK(!validate_kv_ext_capability(group, "kvarn4", 0, 0).ok);
     CHECK(kv::is_option("--kv") && kv::is_option("--kv-type"));
     CHECK(!kv::is_option("--kv-resident") && !kv::is_option("--kv-grow"));
     CHECK(kv::environment("i8", "i4") == "i8"sv);
