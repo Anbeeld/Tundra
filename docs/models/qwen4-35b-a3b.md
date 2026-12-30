@@ -86,6 +86,8 @@ How to read it:
 | `python configs/prepare.py ud --drafting off` | Write a profile without a drafter |
 | `python configs/prepare.py qwen4 --kv-type q4` | Write the KV format into the profile |
 
+Set `TUNDRA_W4A8_PREFILL=1` before launch to try faster prompt reading on one RTX 30 card. With automatic sizing and all experts on the card, it can use free VRAM instead of evicting experts. It leaves at least 2 GiB or your larger reserve at allocation time. Generation can slow down slightly. Leave the variable unset or set it to `0` for the usual behavior.
+
 ## Capabilities
 
 | Feature | Status |

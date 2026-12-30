@@ -31369,12 +31369,21 @@ int main(int argc, char** argv) {
                         // The initial full loan remains available if the late allocation fails.
                         // All prior users of this loan have been refilled. Never share this segment
                         // with a second session, partition, alias, or a paged cache lender.
-                        if (resolved_policy.memory.partial_loan && tail_ok && p.cache == &xcache && !kvg.slot_borrow && srcp &&
-                            p.cache->slots() == g.n_layers * g.n_expert && want_p >= 16384) {
+                        // Auto sizing resolves the actual slot count after the initial policy snapshot.
+                        bool use_free = false;
+#if defined(STRATA_RTX30_CUDA) && defined(STRATA_Q4_OPT)
+                        use_free = auto_cache && o.prefill_auto && want_p >= 512 &&
+                                   !o.vram_elastic && !use_mtp && !nib::any_on() &&
+                                   !strata::core::qsa_kv_elastic() && native_pack && srcp == &arena_src &&
+                                   Prefill::ampere_prompt();
+#endif
+                        if ((use_free || (resolved_policy.memory.partial_loan && want_p >= 16384)) &&
+                            tail_ok && p.cache == &xcache && !kvg.slot_borrow && srcp &&
+                            p.cache->slots() == g.n_layers * g.n_expert) {
                             const uint64_t need = Prefill::bytes_needed(g, *p.ses, want_p, true, tail_p);
                             const strata::execution::ExecutionBudget budget{strata::kernels::kVerifyMaxT,SIZE_MAX,
                                 size_t(std::max(1536,o.vram_reserve_mib))*strata::memory::MiB};
-                            const uint64_t owned = p.sp->prepare_residency(want_p,budget);
+                            const uint64_t owned = p.sp->prepare_residency(want_p, budget, use_free ? need : 0, tail_p);
                             if (owned && owned < need) {
                                 const int64_t reduced = cache_slots_for(*p.cache, need - owned);
                                 if (reduced > 0 && reduced < need_p &&

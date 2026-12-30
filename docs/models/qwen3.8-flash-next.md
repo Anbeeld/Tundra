@@ -85,6 +85,8 @@ How to read it:
 
 Mixed replicas, the RAM archive and the on-demand picture reader use the shared CUDA runner. We have not measured these options with Flash-Next weights.
 
+Flash-Next keeps its usual prompt kernels by default. On one RTX 30 card without an active LoRA adapter, `TUNDRA_W4A8_PREFILL=1` lets you try [integer expert tiles](../RESEARCH.md#ampere-kernel-and-quantization-stack). It does not change how experts move from RAM.
+
 ## Capabilities
 
 | Feature | Status |
