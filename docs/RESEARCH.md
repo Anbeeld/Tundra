@@ -111,6 +111,7 @@ On Linux `sm_86`, we checked token agreement on one card (TP=1) and two cards (T
 - **A selectable KV cache.** `--kv-type` stores the chat memory in `fp16`, `bf16`, `fp8`, `q8` or `q4`. Smaller formats are what make 256K windows fit.
 - **Guess, then check.** Draft models (DFlash-2, DFly2.1, DSpark, MTP) propose tokens that the big model verifies in one pass.
 - **Models larger than VRAM.** Hot experts stay on the GPU, the rest come from RAM or NVMe. See [Hardware and profiles](../downstream/docs/HARDWARE.md).
+- **Sharing chat memory.** The experimental [DeepSeek runner](models/deepseek-v4.1-flash.md#experimental-native-options) can store hot experts in the unused ends of compressed chat buffers. A long prompt reclaims those slots. The effect on 1214 generation speed is not measured.
 - **Credits.** Where the Ampere code comes from is listed in [Ampere code origins](AMPERE_HARVEST_ATTRIBUTION.md).
 
 Want the numbers for one model? Open its guide: [Qwen4-35B-A3B](models/qwen4-35b-a3b.md) · [Muse-Glimmer 1.5 30B](models/muse-glimmer-1.5-30b.md) · [Qwen3.8-Flash-Next](models/qwen3.8-flash-next.md) · [Hy4.1-Flash](models/hy4.1-flash.md) · [Inkling 2 Mini](models/inkling-2-mini.md) · [Mistral 5 Nano](models/mistral-5-nano-95b.md) · [DeepSeek-V4.1-Flash](models/deepseek-v4.1-flash.md)
