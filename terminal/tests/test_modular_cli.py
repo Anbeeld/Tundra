@@ -615,6 +615,27 @@ class CliTests(unittest.TestCase):
             self.assertNotIn("TUNDRA_CVEC", start.call_args.kwargs["env"])
 
     @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
+    def test_the_agent_flags_reach_the_server_and_never_the_engine(self):
+        words = ["serve", "--config", str(self.config), "--plan", "--output", "json"]
+        agent = ["--agent-template", "on", "--clock-inject", "off", "--reasoning-effort", "brainstorm"]
+
+        def plan(*extra):
+            with mock.patch.dict(os.environ):                              # `serve` writes what it settled to the environment
+                return json.loads(self.run_cli(*words, *extra)[1])["plan"]
+        plans = [plan(), plan(*agent)]
+        self.assertEqual(plans[0]["engine_argv"], plans[1]["engine_argv"])
+        self.assertEqual(plans[0]["server_argv"], plans[1]["server_argv"])
+        self.assertEqual(self.run_cli(*words, "--reasoning-effort", "chat")[0], 2)
+        cfg = json.loads(self.config.read_text())
+        runner = self.root / "tundra-glimmer-sm86"
+        Path(cfg["exe"]).rename(runner)
+        cfg.update(exe=str(runner), arch="muse-glimmer", args=["--model-dir", str(self.root)])
+        self.config.write_text(json.dumps(cfg))
+        plans = [plan(), plan(*agent)]
+        self.assertEqual(plans[1]["server_argv"], plans[0]["server_argv"] + agent)
+        self.assertEqual(plans[0]["engine_argv"], plans[1]["engine_argv"])
+
+    @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
     def test_glimmer_packed_profile_selects_only_its_own_build(self):
         cfg = json.loads(self.config.read_text())
         for preset in ("ampere-80", "ampere-86", "ampere-first", "ampere-pair"):

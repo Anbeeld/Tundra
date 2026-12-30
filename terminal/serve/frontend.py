@@ -1414,6 +1414,7 @@ class Event:
     kind: str                     # "reasoning" | "content" | "tool_call"
     text: str = ""
     call: ToolCall | None = None
+    given: bool = False           # text the server put in the prompt (--clock-inject), not a token the model wrote: it has no logprobs
 
 
 THINK_END = "</think>"

@@ -14,6 +14,9 @@
     --looped-adapter FILE.gguf       TUNDRA_LOOPED_ADAPTER
     --max-context N                  TUNDRA_MAX_CONTEXT   (--context N is the same; 0 keeps the profile's)
     --kv-type auto|fp16|bf16|fp8|q8|q4   TUNDRA_KV_TYPE   (STRATA_KV_TYPE; --kv FORMAT is the same; auto keeps the profile's)
+    --agent-template off|on          TUNDRA_AGENT_TEMPLATE=0|1   (--agent-mode is the same)
+    --clock-inject off|on            TUNDRA_CLOCK_INJECT=0|1     (follows --agent-template until it is named)
+    --reasoning-effort auto|none|low|medium|high|xhigh|max|chat|brainstorm   TUNDRA_REASONING_EFFORT
     --no-vision --no-prompt-cache --no-tools --no-thinking
                                      TUNDRA_DISABLE=vision,prompt-cache,tools,thinking
 
@@ -34,6 +37,9 @@ default, which changes nothing. An empty variable is not set. Only the source th
 decides is checked: a wrong word there stops the start with exit code 2, and a wrong
 word below it is not read. Every --kv-type and --kv on one command line is checked, and
 the last one decides. `launch` takes the same two flags (strata_cli/launch/settings.py).
+
+The agent flags (serve/agent_template.py) are for the server alone: no engine gets them,
+and every family takes them.
 
 `--parallel N` with a number keeps its meaning: the requests served at once.
 Vision, Prompt Cache, Tools and Thinking stay on for every model that supports them
@@ -66,6 +72,9 @@ KV_ALIASES = {"f16": "fp16", "fp8_e4m3": "fp8", "e4m3": "fp8", "int8": "q8", "q8
 KV_BITS = {"fp16": 16, "bf16": 16, "fp8": 8, "q8": 8, "q4": 4}
 #: The run config key that names the format.
 KV_KEY = "kv_type"
+#: --reasoning-effort: auto keeps the profile's level. chat and brainstorm are modes of --agent-template.
+EFFORTS = ("auto", "none", "low", "medium", "high", "xhigh", "max", "chat", "brainstorm")
+SWITCH_WORDS = {"on": True, "1": True, "true": True, "yes": True, "off": False, "0": False, "false": False, "no": False}
 CAPABILITIES = ("vision", "prompt_cache", "tools", "thinking")
 
 ENV_PREFIX = "TUNDRA_"
@@ -75,7 +84,8 @@ COMMANDS = ("serve",)
 #: The variables this module owns, without their prefix.
 ENV_NAMES = ("PARALLEL", "TP", "EP", "OFFLOAD", "EXPERT_PREDICTOR", "CVEC", "CVEC_SCALE_FLAG", "CVEC_LAYERS",
              "CVEC_START", "CVEC_GATE", "CVEC_DEADLINE", "LORA", "LORA_SCALE_FLAG", "SPECDEC",
-             "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE", "KV_TYPE", "KV_TYPE_FLAG")
+             "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE", "KV_TYPE", "KV_TYPE_FLAG",
+             "AGENT_TEMPLATE", "CLOCK_INJECT", "REASONING_EFFORT")
 
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _PLUGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::.+)?", re.DOTALL)
@@ -84,9 +94,9 @@ _INTEGER = re.compile(r"[+-]?\d+")
 _VALUE_FLAGS = ("--tp", "--ep", "--offload", "--expert-predictor", "--cvec", "--cvec-scale", "--cvec-layers",
                 "--cvec-start", "--cvec-gate", "--cvec-deadline", "--lora",
                 "--specdec", "--router-plugin", "--looped-adapter", "--max-context", "--context",
-                "--kv-type", "--kv")
+                "--kv-type", "--kv", "--agent-template", "--agent-mode", "--clock-inject", "--reasoning-effort")
 #: Two spellings of one flag: the value is kept under the first.
-_ALIASES = {"--context": "--max-context", "--kv": "--kv-type"}
+_ALIASES = {"--context": "--max-context", "--kv": "--kv-type", "--agent-mode": "--agent-template"}
 #: The largest context the engine's parser reads (a C int).
 _INT_MAX = 2**31 - 1
 #: Flags that change the --cvec written before them.
@@ -125,6 +135,16 @@ modular engine options (every model family):
                                and the engine's rule. The flag wins over the profile's
                                "kv_type", which wins over TUNDRA_KV_TYPE, which wins
                                over STRATA_KV_TYPE
+  --agent-template off|on      working rules for agents in the system message: which tools
+                               there are, effort modes, honest reports (TUNDRA_AGENT_TEMPLATE=0|1,
+                               default off); --agent-mode is the same
+  --clock-inject off|on        the UTC time and the step number at the start of each reply's
+                               thinking, so the prompt cache stays valid (TUNDRA_CLOCK_INJECT=0|1);
+                               on with --agent-template on, else off
+  --reasoning-effort auto|none|low|medium|high|xhigh|max|chat|brainstorm
+                               the thinking level of requests that name none
+                               (TUNDRA_REASONING_EFFORT, default auto: the profile's). minimal
+                               is low. chat and brainstorm need --agent-template on
   --no-vision --no-prompt-cache --no-tools --no-thinking
                                switch off what is on by default when the model supports it
                                (TUNDRA_DISABLE=vision,prompt-cache,tools,thinking)
@@ -201,6 +221,21 @@ class ModularConfig:
     prompt_cache: bool = True
     tools: bool = True
     thinking: bool = True
+    agent_template: bool = False        # the working rules for agents (serve/agent_template.py)
+    clock_inject: bool | None = None    # None follows agent_template
+    reasoning_effort: str = "auto"      # a word of EFFORTS; auto keeps what the profile sets
+
+    def agent(self) -> dict:
+        """What serve/agent_template.py is told, or nothing when all three settings are at their defaults."""
+        given = {"template": self.agent_template, "clock": self.clock_inject,
+                 "effort": None if self.reasoning_effort == "auto" else self.reasoning_effort}
+        return given if any(value not in (None, False) for value in given.values()) else {}
+
+    def _agent_argv(self) -> list:
+        argv = ["--agent-template", "on"] if self.agent_template else []
+        if self.clock_inject is not None:
+            argv += ["--clock-inject", "on" if self.clock_inject else "off"]
+        return argv + (["--reasoning-effort", self.reasoning_effort] if self.reasoning_effort != "auto" else [])
 
     def split_named(self) -> bool:
         """Did the command line or the environment say how the cards share the model? Then a profile's own split gives way."""
@@ -215,8 +250,9 @@ class ModularConfig:
         return [name for name in CAPABILITIES if not getattr(self, name)]
 
     def engine_settings(self) -> list:
-        """The flags that reach the engine (everything but the four --no-... switches), as typed."""
-        return [word for word in self.to_argv() if word not in _SWITCHES]
+        """The flags that reach the engine (everything but the agent flags and the four --no-... switches), as typed."""
+        argv, agent = self.to_argv(), self._agent_argv()
+        return [word for word in argv[:len(argv) - len(agent)] if word not in _SWITCHES]
 
     def to_env(self, legacy: bool = True) -> dict:
         """The settings that differ from the defaults, as TUNDRA_ variables (and their
@@ -262,6 +298,12 @@ class ModularConfig:
             values["KV_TYPE"] = named
         if self.kv_type_flag:                               # `--kv-type auto` too: it replaces the run config's key
             values["KV_TYPE_FLAG"] = "1"
+        if self.agent_template:
+            values["AGENT_TEMPLATE"] = "1"
+        if self.clock_inject is not None:
+            values["CLOCK_INJECT"] = "1" if self.clock_inject else "0"
+        if self.reasoning_effort != "auto":
+            values["REASONING_EFFORT"] = self.reasoning_effort
         disabled = [name.replace("_", "-") for name in CAPABILITIES if not getattr(self, name)]
         if disabled:
             values["DISABLE"] = ",".join(disabled)
@@ -308,7 +350,7 @@ class ModularConfig:
         if self.kv_type != "auto" or self.kv_type_flag:
             argv += ["--kv-type", self.kv_type]
         argv += [flag for flag, name in _SWITCHES.items() if not getattr(self, name)]
-        return argv
+        return argv + self._agent_argv()
 
 
 @dataclass(frozen=True)
@@ -895,6 +937,22 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
             for at, part in enumerate(parts):
                 if at < len(config.lora) and part in ("0", "1"):
                     config.lora[at].scale_explicit = (part == "1")
+    for flag, suffix, name in (("--agent-template", "AGENT_TEMPLATE", "agent_template"),
+                               ("--clock-inject", "CLOCK_INJECT", "clock_inject")):
+        origin, text = setting(flag, suffix)
+        if text is not None:
+            word = read.choice(origin, text, SWITCH_WORDS, "off or on")
+            if word:
+                setattr(config, name, SWITCH_WORDS[word])
+    if config.clock_inject is False and not config.agent_template:
+        config.clock_inject = None      # it is off already
+    origin, text = setting("--reasoning-effort", "REASONING_EFFORT")
+    if text is not None:
+        word = "low" if text.strip().lower() == "minimal" else text
+        config.reasoning_effort = read.choice(origin, word, EFFORTS, "auto, none, low, medium, high, xhigh, max, "
+                                              "chat or brainstorm") or config.reasoning_effort
+        if config.reasoning_effort in ("chat", "brainstorm") and not config.agent_template:
+            read.fail(origin, f"{config.reasoning_effort} is a mode of --agent-template on")
     found = _env(environ, "DISABLE")
     for item in (found[1].split(",") if found else []):
         name = item.strip().lower().replace("-", "_")
@@ -904,6 +962,8 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
             read.fail(found[0], f"vision, prompt-cache, tools or thinking is expected, got '{item.strip()}'")
     for name in switches:
         setattr(config, name, False)
+    if not config.thinking and config.reasoning_effort not in ("auto", "none"):
+        read.errors.append(f"--no-thinking cannot be combined with --reasoning-effort {config.reasoning_effort}")
 
     if not read.errors:
         tp, ep = config.tp, config.ep

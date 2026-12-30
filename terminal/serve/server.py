@@ -34,6 +34,7 @@ if sys.platform == "win32":
 import argparse
 import contextlib
 import collections
+import dataclasses
 import base64
 import hashlib
 import hmac
@@ -377,7 +378,7 @@ from serve.server_parts.openai_api import (  # noqa: F401  (moved unchanged, fil
 )
 from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_END, ChatTemplate, Event,  # noqa: E402
                             Hy4OutputParser, InklingOutputParser, JsonOutputParser, OutputParser,
-                            parser_for_template, anthropic_to_messages, anthropic_tools,
+                            parser_for_template, anthropic_to_messages, anthropic_tools, budget_effort,
                             forced_call, images_of, literal_tags, mark_json_literals, mark_think_literals, openai_to_messages, require_messages,
                             tool_choice_of, unmark_think_literals, thinking_enabled, WRITTEN_CALLS,
                             continuation_of, CONTINUE_KEY)
@@ -391,6 +392,7 @@ from serve import oomd_pacer  # noqa: E402
 from serve import lastrun  # noqa: E402
 from serve import hy4_kind  # noqa: E402
 from serve import modular_env  # noqa: E402
+from serve import agent_template  # noqa: E402
 from serve import hy4_dialect  # noqa: E402
 from serve import inkling_kind  # noqa: E402
 from serve import inkling_dialect  # noqa: E402
@@ -6020,6 +6022,8 @@ class Service:
         self.shared = {}                              # the web app's Chat settings for every client (POST /settings)
         self.shared_path = None                       # where they are kept between starts (next to the config)
         self.config_effort = None                     # #1641: the config's "reasoning_effort": the level for requests with none
+        self.agent = agent_template.OFF               # --agent-template, --clock-inject, --reasoning-effort (opt-in: serve/agent_template.py)
+        self.agent_now = agent_template.utc_now       # the clock --clock-inject reads
         self.config_output_cap = None                 # the config's "max_tokens": the cap a request that asks for none gets, and /v1/models' limit.output
         self.keep_awake = None                        # #1727 (opt-in): serve.keepawake.KeepAwake, the config's "prevent_sleep"
         self.fifo = threading.Lock()
@@ -7134,6 +7138,12 @@ class Service:
             return "none"
         return self.shared.get("reasoning_effort") or self.config_effort
 
+    def agent_plan(self, req: dict, api: str):
+        """(request, agent_template.Plan or None): what the agent mode does with this request. The same request object and None when it is off."""
+        default = "none" if getattr(self, "thinking_off", False) else self.shared.get("reasoning_effort") or self.agent.effort or self.config_effort
+        return agent_template.plan(req, api, self.agent, default, think_unasked=self.anthropic_think_unasked,
+                                   budget_level=lambda tokens: budget_effort(tokens).get("reasoning_effort"))
+
     def with_shared(self, req: dict, api: str) -> dict:
         """The request with the shared thinking level and max tokens filled in where it has none of its own (the Chat
         settings first, then the config's "max_tokens")."""
@@ -7544,16 +7554,55 @@ class Service:
                              "message, so it cannot be continued")
         return rendered[:rendered.index(self.CONTINUE_MARK)]
 
-    def encode_prompt(self, messages, tools, kwargs, store: bool = True) -> list[int]:
+    def encode_prompt(self, messages, tools, kwargs, store: bool = True, force=None) -> list[int]:
         """The request's prompt: the template rendered and tokenized.  #537: a <think> / </think> written inside a
         message's text is encoded as the text it is, not as the model's reasoning markers (the template's own are).
         A control token's text (<|im_start|>, <|im_end|>, <|endoftext|>, ...) inside a message is text as well: only
         the control tokens the template writes are control tokens.  `store=False` (a token count) reuses the kept
         prompts without adding or replacing one."""
-        return self._encode_prompt(messages, tools, kwargs, store)[0]
+        kwargs, clock = self._agent_clock(messages, kwargs, force)
+        if not clock:
+            return self._encode_prompt(messages, tools, kwargs, store)[0]
+        kept = getattr(self.embeddings, "seed", None)        # of a request this thread has prepared and not run yet: a count is not it
+        try:
+            return self._encode_prompt(messages, tools, kwargs, store, clock=clock)[0]
+        finally:
+            self.embeddings.seed = kept
 
-    def _encode_prompt(self, messages, tools, kwargs, store=True) -> tuple[list[int], bool]:
-        """Return prompt IDs and whether the template already closed reasoning."""
+    def _agent_clock(self, messages, kwargs, force=None):
+        """(kwargs, None), or with --clock-inject (kwargs, (the clock's text, may it open the thinking)). The template
+        then keeps the earlier reasoning, which holds the earlier clocks, unless the request says otherwise."""
+        if agent_template.CLOCK_KEY not in kwargs:
+            return kwargs, None
+        kwargs = {k: v for k, v in kwargs.items() if k != agent_template.CLOCK_KEY}
+        if (kwargs.get("add_generation_prompt") is False or continuation_of(messages)
+                or not messages or messages[-1].get("role") == "assistant"):
+            return kwargs, None                              # no new turn starts here: nothing to stamp
+        thinks = thinking_enabled(kwargs) and not (self.inkling and (force or inkling_dialect.effort_of(kwargs)[1] <= 0))     # (Inkling: level 0 is off, a forced call opens the reply)
+        if thinks:
+            kwargs = agent_template.keep_reasoning(kwargs, drop_switch="drop_thinking" in (getattr(self.template, "source", None) or ""))
+        return kwargs, (agent_template.clock_text(agent_template.agent_step(messages), self.agent_now()), thinks)
+
+    def _think_opener(self, prompt: str) -> str | None:
+        """What comes between the rendered prompt and the first character of the thinking: nothing when the prompt
+        ends inside it, the family's own opener when the model writes it, None for a model without one."""
+        if agent_template.think_open(prompt):
+            return ""
+        if self.inkling:
+            return inkling_dialect.MSG_MODEL + inkling_dialect.CONTENT_THINK
+        if getattr(self, "nemochonk", False):
+            return nemochonk_dialect.THINK
+        if getattr(self, "muse", False):
+            return muse_dialect.LEAD + "self" + muse_dialect.MSG
+        return None
+
+    def _encode_prompt(self, messages, tools, kwargs, store=True, clock=None) -> tuple[list[int], bool]:
+        """Return prompt IDs and whether the template already closed reasoning.  `clock` (_agent_clock): written after
+        the think-start token and kept in `self.embeddings.seed` for the parser, else at the end of the last message."""
+        restore = None
+        if clock is not None:
+            source, (stamp, thinks) = messages, clock
+            messages, restore = agent_template.hide_clocks(messages if thinks else agent_template.with_reminder(messages, stamp))
         marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
         if getattr(self, "nemochonk", False):                # a tool's or a schema's KEY spelled like a control token is text as well (mark_think_literals marks values only)
             marked_tools, keys_changed = mark_json_literals(marked_tools, self.literals)
@@ -7566,6 +7615,14 @@ class Service:
                   else self.render_prompt(marked, marked_tools, kwargs))
         # Check before restoring literal tags from user text and before tokenization.
         closed = prompt.rstrip().endswith(THINK_END)
+        if restore is not None:
+            prompt = restore(prompt)
+            if thinks:
+                opener = None if closed else self._think_opener(prompt)
+                if opener is None:                      # no place for it in the thinking: the reminder
+                    return self._encode_prompt(source, tools, kwargs, store, clock=(stamp, False))
+                self.embeddings.seed = opener + stamp
+                prompt += opener + stamp
         plain = ()
         if changed:
             prompt, plain = unmark_think_literals(prompt, self.literals)
@@ -7750,8 +7807,10 @@ class Service:
         if getattr(self, "ling32", False):   # the thinking switch is always explicit (the template's own default is ON): the request's, else the config's `thinking`
             kwargs = {**kwargs, "enable_thinking": ling32_dialect.wants_thinking(kwargs)}
         fetched = self._note_unreadable_tool_images(messages, cancel, retained)
-        self._restore_reasoning(messages, log=kwargs.get("enable_thinking") is not False)
-        ids, closed = self._encode_prompt(messages, tools, kwargs)
+        self.embeddings.seed = None
+        kwargs, clock = self._agent_clock(messages, kwargs, force)
+        self._restore_reasoning(messages, log=kwargs.get("enable_thinking") is not False, **({"clock": True} if clock else {}))
+        ids, closed = self._encode_prompt(messages, tools, kwargs, **({"clock": clock} if clock else {}))
         encoded_ids = ids
         thinking = thinking_enabled(kwargs)
         if thinking and not continuation_of(messages):
@@ -8146,15 +8205,19 @@ class Service:
             norm.append([name, args])
         return text + ("\n\0" + json.dumps(norm, sort_keys=True, ensure_ascii=False) if norm else "")
 
-    def _remember_reasoning(self, ids, thinking, content, calls, reasoning):
-        """A finished reply's thinking, kept by its answer for _restore_reasoning, with the decoded end of its prompt."""
+    def _remember_reasoning(self, ids, thinking, content, calls, reasoning, seed=None):
+        """A finished reply's thinking, kept by its answer for _restore_reasoning, with the decoded end of its prompt
+        (without `seed`, the clock that opened the thinking)."""
         key = self._answer_key(content, calls)
+        if not (seed and agent_template.only_clock(reasoning)):     # (a blank line after the clock is then all the model wrote: it stays)
+            reasoning = reasoning.strip()
         if key and not reasoning and thinking:
             print(f"[strata] reasoning not remembered: the reply ({len(key)} chars) had no thinking", flush=True)
         if not key or not reasoning:
             return
         written = self.recent_reasoning.setdefault(key, [])
-        written.append((self.tok.decode(ids[-160:]), reasoning))
+        written.append((self.tok.decode(ids[-160:]) if not seed else
+                        self.tok.decode(ids[-160 - len(seed.encode("utf-8")):]).rpartition(seed)[0], reasoning))
         del written[:-32]
         self.recent_reasoning.move_to_end(key)
         # every turn of a long agent thread keeps its thinking: a turn whose thinking was forgotten renders without it,
@@ -8162,18 +8225,23 @@ class Service:
         while len(self.recent_reasoning) > 4096:
             self.recent_reasoning.popitem(last=False)
 
-    def _restore_reasoning(self, messages, log=True):
+    def _restore_reasoning(self, messages, log=True, clock=False):
         """An assistant turn sent back without its thinking (OpenAI chat clients drop reasoning_content) gets the
         thinking this server wrote for that answer.  The template keeps a turn's thinking (preserve_thinking), so
         without it the prompt left the conversation cache at that turn and the whole answer was read again (~800
-        tokens, 3-4 s on a streamed arena); with it the prompt is what the model wrote."""
+        tokens, 3-4 s on a streamed arena); with it the prompt is what the model wrote.  `clock`: a loop can make the
+        same call and read the same result many times, so the step in the thinking has to be the turn's own."""
         if not self.recent_reasoning:
             return
         for i, m in enumerate(messages):
             if m.get("role") != "assistant" or (m.get("reasoning_content") or "").strip():
                 continue
             key = self._answer_key(m.get("content"), m.get("tool_calls"))
-            r = self._reasoning_for(self.recent_reasoning.get(key), messages[i - 1] if i else None)
+            written = self.recent_reasoning.get(key)
+            if clock and written:
+                step = agent_template.agent_step(messages[:i])
+                written = [w for w in written if agent_template.step_of(w[1]) in (None, step)]
+            r = self._reasoning_for(written, messages[i - 1] if i else None, **({"markers": 160} if clock else {}))     # (Hy4's turn markers alone are 95 characters)
             if r:
                 m["reasoning_content"] = r
                 self.recent_reasoning.move_to_end(key)   # a conversation in use keeps its turns' thinking
@@ -8187,7 +8255,7 @@ class Service:
                       f"sent {key[n:n + 40]!r}, written {best[n:n + 40]!r}", flush=True)
 
     @staticmethod
-    def _reasoning_for(written, before):
+    def _reasoning_for(written, before, markers=80):
         """The thinking of the reply that wrote this turn: among the replies with this answer, the one whose prompt
         ended with the message this turn follows.  No such reply, none: another turn's thinking would change this
         turn's text from one request to the next, and every request would leave the conversation cache there."""
@@ -8201,7 +8269,7 @@ class Service:
             return None
         for ctx, r in reversed(written):   # only the template's turn markers may follow it
             at = ctx.rfind(tail)
-            if at >= 0 and len(ctx) - at - len(tail) <= 80:
+            if at >= 0 and len(ctx) - at - len(tail) <= markers:
                 return r
         return None
 
@@ -8217,7 +8285,7 @@ class Service:
         filt = OpenCCStreamFilter(self.opencc)
         last_kind = None
         for kind, payload in self._run(ids, thinking, tools, max_new, sampling, cancel, force, declared_only, deferred):
-            if kind == "event" and payload.kind in ("reasoning", "content") and payload.text:
+            if kind == "event" and payload.kind in ("reasoning", "content") and payload.text and not payload.given:
                 if last_kind is not None and payload.kind != last_kind:
                     tail = filt.flush()
                     if tail:
@@ -8253,6 +8321,7 @@ class Service:
                              deadline=None if self.queue_timeout_s is None else time.monotonic() + self.queue_timeout_s)
                 counted = True
             reasoning, content, calls = [], [], []
+            seed = None if raw else getattr(self.embeddings, "seed", None)
             for item in self._run_opencc(ids, thinking, tools, max_new, sampling, cancel, force, declared_only, deferred,
                                          **({"raw": True} if raw else {})):
                 if item[0] == "event" and item[1].kind in ("reasoning", "content"):
@@ -8260,7 +8329,8 @@ class Service:
                 elif item[0] == "event" and item[1].kind == "tool_call" and item[1].call is not None:
                     calls.append(item[1].call)
                 elif item[0] == "done" and not raw:
-                    self._remember_reasoning(ids, thinking, "".join(content), calls, "".join(reasoning).strip())
+                    self._remember_reasoning(ids, thinking, "".join(content), calls, "".join(reasoning),
+                                             **({"seed": seed} if seed else {}))
                 yield item
         finally:
             if counted:
@@ -8411,6 +8481,9 @@ class Service:
         opening = []                                    # without thinking the prompt ends with the forced opening:
         if force and not thinking:                      # the parser reads it as if the model had written it
             opening, force = parser.feed(force), None
+        seed, self.embeddings.seed = getattr(self.embeddings, "seed", None), None
+        if raw:                                         # --clock-inject: the thinking opens with the clock in the prompt, and the client gets it as
+            seed = None                                 # the start of the reasoning. It is sent with the engine's first token, never before the prompt is read
         tail = ""                                       # the last characters written (the newlines before a call)
         ltail = ""                                      # the last characters written (reasoning_soft_landing)
         answered, close_retried = False, False          # #1053: content or a call came out; the thinking was closed
@@ -8638,6 +8711,10 @@ class Service:
                                     last_out = time.perf_counter()
                                     yield "ping", None
                                     continue
+                                if seed:                    # the prompt is read: the clock goes out, in front of this token
+                                    for ev in parser.feed(seed):
+                                        yield "event", dataclasses.replace(ev, given=True)
+                                    seed = None
                                 n += 1
                                 if first_engine_token_s is None:
                                     first_engine_token_s = round(time.perf_counter() - waiting, 3)
@@ -9500,7 +9577,8 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             ev: Event = x
             if ev.kind == "reasoning" and ev.text:
                 yield from first()
-                yield with_lp(chunk({"reasoning_content": ev.text}), "reasoning_content")
+                c = chunk({"reasoning_content": ev.text})
+                yield c if ev.given else with_lp(c, "reasoning_content")
             elif ev.kind == "content" and ev.text:
                 yield from first()
                 yield with_lp(chunk({"content": ev.text}), "content")
@@ -11164,6 +11242,7 @@ def make_handler(svc: Service):
                 self._chat_failed(self._stream_crashed())
 
         def _openai(self, req):
+            req, agent = svc.agent_plan(req, "openai")        # None unless the request or the server asks for the agent mode
             req = svc.with_shared(req, "openai")
             if req.get("grammar") is not None:                # #10623: native engines have no GBNF grammar decoder; refuse loudly instead of silently generating unconstrained text
                 raise ValueError("grammar is not supported; use response_format with json_object or json_schema instead")
@@ -11229,6 +11308,8 @@ def make_handler(svc: Service):
             svc.validate_loop_request(req)                    # ... and an unsupported loop_passes value
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
+            if agent:
+                messages, kw, req = agent.apply(messages, tools, kw, req)
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
@@ -11444,7 +11525,8 @@ def make_handler(svc: Service):
             messages = responses_api.input_messages(req)
             tools, names, skipped = responses_api.request_tools(req)
             force = svc.force_text(forced_call(req.get("tool_choice"), tools))   # "required" / {"type": "function", "name": N}
-            kw = responses_api.template_kwargs(req, {"reasoning_effort": svc.effort_default()})
+            asked, agent = svc.agent_plan(req, "responses")      # (its level is only for the template: the response names the request's own)
+            kw = responses_api.template_kwargs(asked, {"reasoning_effort": svc.effort_default()})
             try:
                 self._no_local_images(messages)              # as on the chat route: no file read for a foreign page
             except ValueError as e:
@@ -11488,6 +11570,8 @@ def make_handler(svc: Service):
             # #924 (opt-in): a Codex compaction request is rendered with its conversation's tools, so its prompt
             # starts as the cached one did; the parser and the response keep the request's own tools
             shown = responses_api.prompt_tools(req, tools) if svc.codex_compaction_cache else tools
+            if agent:
+                messages, kw, req = agent.apply(messages, shown, kw, req)
             try:
                 try:
                     ids, thinking, max_new = svc.prepare(messages, shown, kw, int(req.get("max_output_tokens") or 0), force=force,
@@ -11553,6 +11637,7 @@ def make_handler(svc: Service):
                 # defaults change the rendered prompt, and a forced tool call with thinking disabled is written
                 # into the prompt before generation. Counting either request without these transformations gives
                 # clients a prompt length different from the one the engine reads.
+                req, agent = svc.agent_plan(req, "openai")
                 req = svc.with_shared(req, "openai")
                 messages, tools, kw = openai_to_messages(req)
                 require_messages(messages)
@@ -11566,8 +11651,10 @@ def make_handler(svc: Service):
                 if validator is not None and req.get("tundra_mcp"):
                     raise ValueError("structured response_format with MCP is not supported")   # as the chat route says it
                 kw["add_generation_prompt"] = bool(req.get("add_generation_prompt", True))
-                ids = svc.encode_prompt(messages, tools, kw, store=False)
-                if force and kw.get("enable_thinking", True) is False:
+                if agent:
+                    messages, kw, _ = agent.apply(messages, tools, kw)
+                ids = svc.encode_prompt(messages, tools, kw, store=False, **({"force": force} if agent else {}))
+                if force and (kw.get("enable_thinking", True) is False or agent and (svc.inkling or not thinking_enabled(kw))):     # (agent mode: _prepare's own rule)
                     ids = ids + svc.tok.encode(force, parse_special=True)
                 images = images_of(messages)
                 if images:
@@ -11594,14 +11681,18 @@ def make_handler(svc: Service):
         def _count_tokens(self, req):
             """Anthropic's token count, which Claude Code asks for its context figures: the prompt this server would
             read for the same request, rendered and tokenized - the model does not run."""
+            req, agent = svc.agent_plan(req, "anthropic")
             req = svc.with_shared(req, "anthropic")
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
+            if agent:
+                messages, kw, _ = agent.apply(messages, None if tool_choice_of(req.get("tool_choice"))[0] == "none" else req.get("tools"), kw)
             stop_strings(req)                                 # the same 400 as the request itself would get
             check_request_sampling(req)                       # ... likewise a sampling field of the wrong type
             self._json(200, {"input_tokens": len(svc.encode_prompt(messages, tools, kw, store=False))})
 
         def _anthropic(self, req):
             svc.load()
+            req, agent = svc.agent_plan(req, "anthropic")
             req = svc.with_shared(req, "anthropic")
             req = {k: v for k, v in req.items() if k != "prompt_cache_key"}      # accepted and ignored on this route
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
@@ -11617,6 +11708,8 @@ def make_handler(svc: Service):
             svc.validate_loop_request(req)                    # ... and an unsupported loop_passes value
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
+            if agent:                                         # (the deferred tools count: the model can load and call them)
+                messages, kw, req = agent.apply(messages, callable_tools and req.get("tools"), kw, req)
             try:
                 ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
             except ContextOverflow as e:
@@ -11627,7 +11720,7 @@ def make_handler(svc: Service):
             # request did not ask for thinking/effort/budget and the prompt is near the context ceiling.
             req_effort = (req.get("output_config") or {}).get("effort") if isinstance(req.get("output_config"), dict) else None
             asked_thinking = (req.get("thinking") is not None or bool(req_effort)
-                              or req.get("reasoning_budget_tokens") is not None)
+                              or req.get("reasoning_budget_tokens") is not None) and not (agent and agent.defaulted)
             ctx_limit = int(getattr(svc.engine, "max_context", 0) or 0)
             req_max = token_limit(req.get("max_tokens"), "max_tokens") or 0
             near_limit = bool(ctx_limit >= 32768 and len(ids) >= int(ctx_limit * 0.85))
@@ -12561,12 +12654,25 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                          "config, which wins over $TUNDRA_KV_TYPE; auto keeps the config's arguments and the engine's rule")
     ap.add_argument("--lora", dest="lora", action="append", default=None, metavar="FILE[:SCALE]",
                     help="load a runtime GGUF LoRA adapter (repeatable; default scale 1.0, 0 is a no-op; also $TUNDRA_LORA)")
+    ap.add_argument("--agent-template", "--agent-mode", choices=["off", "on"], default=None,
+                    help="working rules for agents in the system message: which tools are there, effort modes, honest reports (off; also $TUNDRA_AGENT_TEMPLATE)")
+    ap.add_argument("--clock-inject", choices=["off", "on"], default=None,
+                    help="the UTC time and the step number at the start of each reply's thinking (follows --agent-template; also $TUNDRA_CLOCK_INJECT)")
+    ap.add_argument("--reasoning-effort", choices=["auto", "minimal", *agent_template.EFFORTS], default=None,
+                    help="the thinking level of requests that name none; chat and brainstorm need --agent-template on (auto; also $TUNDRA_REASONING_EFFORT)")
     launch_args = list(sys.argv[1:] if argv is None else argv)
     hy41_cvec.options(ap)
     a = ap.parse_args(launch_args)
     if a.kv_type is not None:                          # handed on as `tundra serve` hands its flags on (terminal/modular_flags.py): the mark says it was a flag
         for prefix in ("TUNDRA_", "STRATA_"):
             os.environ[prefix + "KV_TYPE"], os.environ[prefix + "KV_TYPE_FLAG"] = a.kv_type, "1"
+    for name in ("AGENT_TEMPLATE", "CLOCK_INJECT", "REASONING_EFFORT"):       # handed on the same way; the flag replaces both variables
+        word = getattr(a, name.lower())
+        if word is not None:
+            if modular_env.flags() is None:
+                ap.error(f"--{name.lower().replace('_', '-')} is not supported in this server build (modular_flags unavailable)")
+            for prefix in ("TUNDRA_", "STRATA_"):
+                os.environ[prefix + name] = word
     if a.lora is not None:
         shared = modular_env.flags()
         if shared is None:
@@ -13044,6 +13150,15 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     from serve.keepawake import KeepAwake
     svc.keep_awake = KeepAwake.create(cfg.get("prevent_sleep") is True)      # #1727: opt-in, Windows only
     level_source = None
+    svc.agent = modular_env.agent_settings(cfg)         # --agent-template, --clock-inject, --reasoning-effort (serve/agent_template.py)
+    if svc.agent.effort:                                # over the config's level; the first of the family's own words that is near it
+        level_source, near = "--reasoning-effort", agent_template.native_effort(svc.agent.effort)
+        for word in (near, "max", "xhigh", "high") if near in ("xhigh", "max") else (near,):
+            try:
+                cfg["reasoning_effort"] = clean_shared_defaults({"reasoning_effort": word}, hy4=hy4_kind.is_hy4(cfg), qwen4=qwen4_kind.is_qwen4(cfg), ling32=ling32_kind.is_ling32(cfg), nemochonk=nemochonk_kind.is_nemochonk(cfg), muse=svc.muse)["reasoning_effort"]
+                break
+            except ValueError:
+                continue
     if qwen4_kind.is_qwen4(cfg) and cfg.get("reasoning_effort") is None:       # Qwen4-35B-A3B: the launcher's thinking effort (off | low | high | xhigh) is the level of requests that name none
         level_source = qwen4_kind.effort_source(cfg)                           # (named in the start line below: which key the level came from)
         cfg["reasoning_effort"] = qwen4_kind.effort_default(cfg)

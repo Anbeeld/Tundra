@@ -783,6 +783,8 @@ def apply(cfg: dict, environ=None, *, engine: bool = True) -> dict:
         del typed[typed.index(KV_FLAG):typed.index(KV_FLAG) + 2]
     mark = {"family": None, "disable": [name.replace("_", "-") for name in config.disabled()], "env": {}, "flags": typed,
             "kv": {"type": kv, "origin": origin, "source": source, "engine": [], "stored": kv, "flag": False}}
+    if config.agent():                               # for the server, not for the engine (serve/agent_template.py)
+        mark["agent"] = config.agent()
     if engine and isinstance(cfg.get("args"), list):
         family = family_of(cfg)
         rules = shared.FAMILY_SUPPORT[family]
@@ -812,6 +814,22 @@ def apply(cfg: dict, environ=None, *, engine: bool = True) -> dict:
         out.pop("mcp_servers", None)
     out[MARK] = mark
     return out
+
+
+def agent_settings(cfg: dict):
+    """--agent-template, --clock-inject and --reasoning-effort of this start (agent_template.Settings; all off by default)."""
+    from serve import agent_template
+    mark = cfg.get(MARK) if isinstance(cfg, dict) else None
+    return agent_template.Settings(**(mark.get("agent") or {})) if isinstance(mark, dict) else agent_template.OFF
+
+
+def agent_argv(cfg: dict) -> list:
+    """The same three settings as flags, for the frontend that serves the Glimmer SM86 runner."""
+    given = agent_settings(cfg)
+    argv = ["--agent-template", "on"] if given.template else []
+    if given.clock is not None:
+        argv += ["--clock-inject", "on" if given.clock else "off"]
+    return argv + (["--reasoning-effort", given.effort] if given.effort else [])
 
 
 def disabled(cfg: dict, name: str) -> bool:

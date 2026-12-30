@@ -1233,7 +1233,7 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
         _validate_glimmer_sm86_args(words, kv["engine"][1] if kv["type"] != "auto" and kv["engine"][:1] == ["--kv-type"] else None,
                                     modular_env.kv_sm86_words(effective_cfg))
         server_args = [str(frontend), "serve", "--runner", cfg["exe"], *words,
-                       "--host", host, "--port", str(values["port"])]
+                       "--host", host, "--port", str(values["port"]), *modular_env.agent_argv(effective_cfg)]
         plan["server_argv"] = server_args
     return plan, server_args
 
