@@ -4440,6 +4440,8 @@ class Vision:
         args = [absolute(cfg["exe"]), "--mmproj", absolute(cfg["mmproj"]), "--model", absolute(cfg["model"])]
         if cfg.get("gpu"):
             args.append("--gpu")
+            if cfg.get("mode") == "on-demand":
+                args += ["--vision-mode", "on-demand"]
         if cfg.get("threads"):
             args += ["--threads", str(cfg["threads"])]
         limit = Vision.token_limit(cfg)
@@ -5282,7 +5284,7 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
     if isinstance(cfg.get("vision"), dict) and "--vision" not in args:
         args.append("--vision")
         note = "added --vision"
-        if cfg["vision"].get("gpu") and "--vram-reserve-mib" not in args:
+        if cfg["vision"].get("gpu") and cfg["vision"].get("mode") != "on-demand" and "--vram-reserve-mib" not in args:
             args += ["--vram-reserve-mib", "700"]
             note += " and --vram-reserve-mib 700"
         print(f'[strata] the config has a "vision" section but no --vision in its args: {note} (run setup again with '
@@ -12022,7 +12024,7 @@ def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: lis
             return start_replicas({**cfg, "replica_shared_arena": False}, groups, exe, effort_end, lazy, offline=offline)
         raise SystemExit(f"[strata] replica {i} did not start: {e}")
     load = int(cfg.get("replica_load_tokens") or rp.LOAD_TOKENS)
-    eng = rp.ReplicaEngine(engines, load_tokens=load)
+    eng = rp.ReplicaEngine(engines, load_tokens=load, mixed_groups=groups if cfg.get("split") == "mixed" else None)
     if arena:
         eng.__dict__["arena_file"] = arena
         import atexit
@@ -12533,6 +12535,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     ap.add_argument("--slot-save-path", default=None, metavar="DIR",
                     help="enable POST /slots/0?action=save|restore {\"filename\": NAME} (llama-server's API): the "
                          "conversation the engine holds, to or from DIR/NAME (also \"slot_save_path\" in the config)")
+    ap.add_argument("--split", choices=["mixed"], help="pair cards for output projections and route by estimated first-token time")
+    ap.add_argument("--kv-archive-gb", type=int, help="pinned conversation archive budget in GiB per engine")
+    ap.add_argument("--vision-mode", choices=["on-demand"], help="pin the projector in RAM and release GPU memory after encoding")
     ap.add_argument("--replicas", type=int, default=None, metavar="N",
                     help="data-parallel replicas (opt-in): cut the \"gpu\" list into N equal groups and run one engine on "
                          "each, requests spread over them (also \"replicas\" in the config: a number, or "
@@ -12687,8 +12692,6 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             idx += 1
         cfg["args"] = [*cleaned, "--ubatch", a.ubatch]
     lift_reasoning_effort_arg(cfg)
-    if a.replicas is not None:
-        cfg["replicas"] = a.replicas
     if a.split_serve is not None:
         pair = [x.strip() for x in a.split_serve.split(",")]
         if len(pair) != 2 or not all(x.isdecimal() for x in pair):
@@ -12697,6 +12700,11 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                               "prefill_gpu": int(pair[0]), "decode_gpu": int(pair[1])}
     if a.gpu is not None:
         cfg["gpu"] = int(a.gpu) if a.gpu.strip().isdigit() else a.gpu
+    if a.replicas is not None or a.split or cfg.get("split") == "mixed" or a.kv_archive_gb is not None or a.vision_mode:
+        try:
+            modular_env.apply_serve_options(cfg, a)
+        except ValueError as e:
+            ap.error(str(e))
     a.host = a.host or cfg.get("host") or "127.0.0.1"   # issue #26: the run scripts pass no --host, the config can
     supplied_args = argv if argv is not None else sys.argv[1:]
     if ("STRATA_API_KEY" in os.environ and not os.environ["STRATA_API_KEY"].strip()) or \

@@ -1440,6 +1440,8 @@ struct Options {
 #endif
     int64_t conversation_cache_mib = -1; // host RAM for independent conversations; -1: not given, --serve sizes it from the free RAM (#3493), 0: off
     int conversation_cache_slots = 4;
+    bool mixed_pair = false; // only the two-card child of --split mixed
+    int64_t archive_gb = -1;
     int conversation_cache_swap_block_mib = strata::core::conversation_cache_swap_default_block_mib;
     int64_t conversation_cache_min_free_mib = 2560;
     /// --serve: park only conversations of at least this many tokens.  Every parked conversation costs one of
@@ -1684,6 +1686,7 @@ void usage() {
                  "  --no-capture         run the layers directly instead of replaying graphs\n"
                  "  --shared-late        A/B: shared expert after the CPU pool (default: overlapped with it)\n"
                  "  --keep-canonical     A/B: also load canonical copies of natively served tensors (more VRAM)\n"
+                 "  --kv-archive-gb N    pinned host conversation budget in GiB\n"
                  "  --vision             --serve takes images too (GENI requests; embeddings from strata-vision)\n"
                  "  --prompt-cache N     --serve: keep N conversation checkpoints between requests (default 6, ~118 MB\n"
                  "                       of RAM each; 0 = read every prompt from the start)\n"
@@ -4933,6 +4936,7 @@ int main(int argc, char** argv) {
         else if (a == "--pcie-mode") o.pcie_mode = next("--pcie-mode");
         else if (a == "--serve") { o.serve = true; strata::core::set_serve_error_line(true); }   // #6054: a check that fails ends at once, with an ERR line
         else if (a == "--vision") o.vision = true;
+        else if (a == "--mixed-replica-pair") o.mixed_pair = true;
         else if (a == "--session-save-reclaim") o.session_save_reclaim = true;
         else if (a == "--prompt-cache") o.prompt_cache = std::max(0, std::atoi(next("--prompt-cache")));
         else if (a == "--no-prompt-cache") o.prompt_cache = 0;
@@ -4953,7 +4957,7 @@ int main(int argc, char** argv) {
                 return 2;
             }
         }
-        else if (a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
+        else if (a == "--kv-archive-gb" || a == "--conversation-cache-mib" || a == "--conversation-cache-slots" ||
                  a == "--conversation-cache-min-free-mib" || a == "--conversation-cache-min-tokens" ||
                  a == "--conversation-cache-park-gain" || a == "--conversation-spill-mib" ||
                  a == "--conversation-cache-rewind-keep" || a == "--conversation-spill-idle-s" ||
@@ -4969,7 +4973,10 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "%s needs a nonnegative integer within range\n", a.c_str());
                 return 2;
             }
-            if (a == "--conversation-cache-mib") o.conversation_cache_mib = number;
+            if (a == "--kv-archive-gb") {
+                if (number > (INT64_MAX >> 30)) { std::fprintf(stderr, "archive too large\n"); return 2; }
+                o.archive_gb = number;
+            } else if (a == "--conversation-cache-mib") o.conversation_cache_mib = number;
             else if (a == "--conversation-cache-min-free-mib") o.conversation_cache_min_free_mib = number;
             else if (a == "--conversation-cache-min-tokens") o.conversation_cache_min_tokens = number;
             else if (a == "--conversation-cache-park-gain") o.conversation_cache_park_gain = number;
@@ -6005,6 +6012,20 @@ int main(int argc, char** argv) {
                              (long long) o.conversation_cache_min_free_mib);
             }
         }
+    }
+    if (o.archive_gb >= 0) {
+#ifdef STRATA_RTX30_CUDA
+        if (o.archive_gb && (!o.serve || !o.prompt_cache || !o.conversation_cache_slots)) {
+            std::fprintf(stderr, "--kv-archive-gb needs --serve with a prompt cache and conversation slots\n");
+            return 2;
+        }
+        o.conversation_cache_mib = o.archive_gb * 1024;
+        tundra::kv_archive::budget = size_t(o.archive_gb) << 30;
+        if (o.archive_gb) o.conversation_cache_swap_block_mib = 0;
+#else
+        std::fprintf(stderr, "--kv-archive-gb requires CUDA\n");
+        return 2;
+#endif
     }
     if (o.serve && o.conversation_cache_mib > 0 && (o.prompt_cache == 0 || o.conversation_cache_slots == 0))
         std::fprintf(stderr, "strata serve: warning: conversation caching is disabled by %s\n",
@@ -7259,6 +7280,15 @@ int main(int argc, char** argv) {
     // the compiled shape; a native model's file replaces it below with its own metadata (read_geometry), which a
     // pruned variant (GSQ-RCO Coder, fewer than 512 experts) differs from
     strata::core::ModelGeometry g = strata::core::kCompiledGeometry;
+    if (o.mixed_pair) {
+        if (!o.serve || multi_gpu || split_same || peer_on(o) || o.native_head_gguf.empty() ||
+            o.native_dense_gguf.empty() || o.prefill_head_alias ||
+            std::any_of(o.expert_cache_remote.begin(), o.expert_cache_remote.end(), [](auto n) { return n > 0; })) {
+            std::fprintf(stderr, "mixed replica pair requires native --serve without other sharding or head alias\n");
+            return 2;
+        }
+        std::fprintf(stderr, "mixed replica pair: split output projections only; attention, GDN and experts on rank 0\n");
+    }
     strata::kernels::PleConsts ple_consts_run = strata::kernels::ple_artifact_consts();   // the model file's PLE hash constants when it has them
     int64_t K = g.n_expert_used;
     // THE ROPE CONFIG RESOLVES HERE, BEFORE ANY WEIGHT MOVES - the CLI and the model file have both spoken,
@@ -7832,7 +7862,7 @@ int main(int argc, char** argv) {
 
     strata::core::NativeDense native_dense;
     if (!metal_window_slim && !o.native_dense_gguf.empty()) {
-        if (!native_dense.load(o.native_dense_gguf, wt, err, o.native_ple_key)) {
+        if (!native_dense.load(o.native_dense_gguf, wt, err, o.native_ple_key, 0, -1, o.mixed_pair)) {
             std::fprintf(stderr, "strata generate: native dense projections: %s\n", err.c_str());
             return 1;
         }
@@ -11822,10 +11852,11 @@ int main(int argc, char** argv) {
     strata::core::NativeHead native_head;
     if (!metal_window_slim && !o.native_head_gguf.empty() && !multi_gpu) {   // a layer split's head is on its last stage
         const auto head_t0 = std::chrono::steady_clock::now();
-        if (!native_head.load(o.native_head_shards, g.n_embd, n_vocab, err, o.peer_device)) {
+        if (!native_head.load(o.native_head_shards, g.n_embd, n_vocab, err, o.peer_device, o.mixed_pair)) {
             std::fprintf(stderr, "strata generate: %s%s%s\n", err.c_str(), vram_free_note().c_str(), vram_batch_hint(err, o.batch).c_str());
             return 1;
         }
+        if (o.mixed_pair) native_head.bind_projections(native_dense);
         std::fprintf(stderr, "strata generate: experimental native %s head, %llu bytes, in %.1f s\n",   // (output.weight's GGUF type; it said Q5_K for every head, #6030)
                      strata::gguf_type_name((uint32_t) native_head.type()), (unsigned long long) native_head.weight_bytes(),
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - head_t0).count());
@@ -19168,6 +19199,7 @@ int main(int argc, char** argv) {
         strata::core::ConversationCache conversations(
             o.prompt_cache > 0 ? (size_t) o.conversation_cache_mib * 1024 * 1024 : 0,
             (size_t) o.conversation_cache_slots, o.conversation_cache_min_tokens);
+        if (o.archive_gb > 0) conversations.set_gdsf(false);
         // The park pools (park_pool_policy.hpp): memory held idle between parks so a park does not pay the first touch of fresh pages.
         //   * the segment pool: one arena for the K/V buffers of parked conversations (STRATA_PARK_SEGPOOL_MIB=N sets its size, 0 turns it
         //     off; unset: min(2 GiB, a quarter of the cache); Linux only, the OS layer of Windows and macOS is not written yet: inert there);
@@ -19209,7 +19241,7 @@ int main(int argc, char** argv) {
         };
         {
             const long long env_mib = park_segpool_env_mib();   // -1 unset
-            const size_t want_mib = env_mib >= 0 ? (size_t) env_mib : park_plan.segpool_mib;
+            const size_t want_mib = o.archive_gb > 0 ? 0 : env_mib >= 0 ? (size_t) env_mib : park_plan.segpool_mib;
             if (want_mib > 0 && conversations.enabled()) {
                 const size_t budget = (size_t) o.conversation_cache_mib * 1024 * 1024;
                 const size_t bytes = std::min(want_mib * 1024 * 1024, budget / 4);   // never more than a quarter of the cache

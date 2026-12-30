@@ -91,6 +91,29 @@ def settled(environ=None):
     return config if config != shared.ModularConfig() else None
 
 
+def apply_serve_options(cfg, args):
+    """Apply the same choices to a CLI dry run and to the live server."""
+    if getattr(args, "replicas", None) is not None:
+        cfg["replicas"] = args.replicas
+    if getattr(args, "split", None) == "mixed" or cfg.get("split") == "mixed":
+        from serve.replicas import configure_mixed
+        configure_mixed(cfg)
+    gb = getattr(args, "kv_archive_gb", None)
+    mode = getattr(args, "vision_mode", None)
+    if gb is None and not mode:
+        return
+    if family_of(cfg) != "qwen4" or cfg.get("backend") not in (None, "cuda"):
+        raise ValueError("pinned KV and vision require a CUDA Qwen4 or Flash-Next profile")
+    if gb is not None:
+        if not 0 <= gb < (1 << 33):
+            raise ValueError("--kv-archive-gb needs a nonnegative integer within range")
+        cfg["args"] = [*cfg.get("args", []), "--kv-archive-gb", str(gb)]
+    if mode:
+        if not isinstance(cfg.get("vision"), dict) or not cfg["vision"].get("mmproj"):
+            raise ValueError("--vision-mode on-demand needs a vision reader and mmproj")
+        cfg["vision"] = {**cfg["vision"], "gpu": True, "elastic": False, "mode": mode}
+
+
 def family_of(cfg: dict) -> str:
     """The model family of a run config, a key of modular_flags.FAMILY_SUPPORT.  The order is the order serve picks the engine's arguments in."""
     from serve import dsv41_kind, hy4_kind, inkling_kind, ling32_kind, muse_kind, nemochonk_kind

@@ -863,6 +863,21 @@ class CliTests(unittest.TestCase):
             self.assertIn(flag, out)
         self.assertIn("requested concurrent engine slots", out)            # the request count is still there
 
+    @unittest.skipUnless(HAVE_SERVER, "the API server's packages are not installed")
+    def test_mixed_native_plan_is_not_a_tensor_parallel_request(self):
+        code, out, err = self.run_cli("serve", "--config", str(self.config), "--gpu", "0,1,2", "--plan",
+                                      "--output", "json", "--replicas", "2", "--split", "mixed",
+                                      "--kv-archive-gb", "2")
+        self.assertEqual(code, 0, err)
+        engines = json.loads(out)["plan"]["replicas"]
+        self.assertEqual([r["gpu"] for r in engines], [[0, 1], [2]])
+        for i, engine in enumerate(engines):
+            args = engine["engine_argv"]
+            self.assertEqual("--mixed-replica-pair" in args, i == 0)
+            self.assertNotIn("--tp", args)
+            self.assertNotIn("--layer-split", args)
+            self.assertEqual(args[args.index("--kv-archive-gb") + 1], "2")
+
     def test_a_wrong_flag_stops_before_anything_starts(self):
         with mock.patch("strata_cli.cli._serve", side_effect=AssertionError("serve ran")):
             code, out, err = self.run_cli("serve", "--profile", str(self.config), "--tp", "3", "--cvec", "x.gguf:nan")

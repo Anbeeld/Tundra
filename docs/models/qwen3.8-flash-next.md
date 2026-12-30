@@ -76,9 +76,14 @@ How to read it:
 | `--offload ram` or `nvme` | Where the weights beyond VRAM live |
 | `--specdec dflash2` or `off` | Use a DFlash-2 drafter when the profile names one |
 | `--parallel N` | Serve N chats at once, see below |
+| `--gpu 0,1,2 --split mixed` | A pair and a single card serve separate chats. The pair shares output projections only. Each engine loads its own model copy. |
+| `--kv-archive-gb N` | Set a parked-chat budget per engine, with KV pages in locked RAM. |
+| `--vision-mode on-demand` | Keep the projector in locked RAM between pictures. |
 | `--cvec FILE:SCALE --cvec-layers 1:47` | Steer answers with a control vector |
 | `--looped-adapter FILE.safetensors` | Load the [Looped checkpoint](https://huggingface.co/alesha-pro/Looped-Qwen3.8-Flash-Next) |
 | `python configs/prepare.py flash --kv-type q4` | Write the KV format into the profile |
+
+Mixed replicas, the RAM archive and the on-demand picture reader use the shared CUDA runner. We have not measured these options with Flash-Next weights.
 
 ## Capabilities
 

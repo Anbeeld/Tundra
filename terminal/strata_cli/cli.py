@@ -100,6 +100,11 @@ def parser(shared=None) -> argparse.ArgumentParser:
     serve.add_argument("--host")
     serve.add_argument("--port", type=int)
     serve.add_argument("--parallel", type=int, help="requested concurrent engine slots")
+    serve.add_argument("--replicas", type=int, help="number of independent engines")
+    serve.add_argument("--gpu", help="visible GPU numbers in replica order, e.g. 0,1,2")
+    serve.add_argument("--split", choices=("mixed",), help="pair GPUs behind one port")
+    serve.add_argument("--kv-archive-gb", type=int, help="pinned KV archive GiB per engine")
+    serve.add_argument("--vision-mode", choices=("on-demand",), help="release picture weights after each image")
     serve.add_argument("--batch-groups", help="requested pipeline groups (auto or positive integer)")
     serve.add_argument("--ubatch", help="prefill micro-batch width for Muse-Glimmer (16, 64, 128, 256, or 512 on SM86; multiple of 64 in 64..4096 on portable)")
     serve.add_argument("--draft-tree", dest="draft_tree", help="DFlash-2 speculative draft policy for Muse-Glimmer SM86: pastree (default) or chain")
@@ -1125,6 +1130,10 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
                    "--port", str(values["port"])]
     if cli is not None:
         server_args += ["--shutdown-timeout", str(cli.shutdown_timeout)]
+        for option in ("gpu", "replicas", "split", "kv_archive_gb", "vision_mode"):
+            value = getattr(cli, option, None)
+            if value is not None:
+                server_args += ["--" + option.replace("_", "-"), str(value)]
     for key, flag in (("parallel", "--parallel"), ("batch_groups", "--batch-groups"),
                       ("max_queue", "--max-queue"), ("queue_timeout", "--queue-timeout")):
         if values[key] is not None and origins[key] != "run_config":
@@ -1175,9 +1184,23 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
     # --tp, --offload, --cvec, --specdec, --no-... (terminal/modular_flags.py): written into the engine's arguments as the server does at its
     # start, so the plan shows the line that will run. A flag this model family cannot take is a ModularFlagError here (exit code 2).
     effective_cfg = modular_env.apply(effective_cfg, engine=getattr(cli, "engine", "strata") == "strata")
+    if getattr(cli, "gpu", None) is not None:
+        effective_cfg["gpu"] = cli.gpu
+    replica_plans = []
+    if (getattr(cli, "replicas", None) is not None or getattr(cli, "split", None)
+            or effective_cfg.get("split") == "mixed" or getattr(cli, "kv_archive_gb", None) is not None
+            or getattr(cli, "vision_mode", None)):
+        from serve.replicas import gpu_groups, replica_cfg
+        try:
+            modular_env.apply_serve_options(effective_cfg, cli)
+            for i, group in enumerate(gpu_groups(effective_cfg)):
+                child = replica_cfg(effective_cfg, i, group)
+                replica_plans.append({"gpu": group, "engine_argv": _redact_argv(engine_args(child, announce=False))})
+        except ValueError as e:
+            raise ProfileError(str(e), 2) from e
     notes = io.StringIO()
     with contextlib.redirect_stdout(notes):
-        engine_argv = engine_args(effective_cfg)
+        engine_argv = (replica_plans[0]["engine_argv"] if replica_plans else engine_args(effective_cfg))
     if cli_draft_tree_norm is not None:
         engine_argv = _replace_cli_flag(engine_argv, ("--draft-tree",), "--draft-tree", cli_draft_tree_norm)
     for line in modular_env.lines(effective_cfg):
@@ -1192,6 +1215,8 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
             "engine_exe": cfg["exe"], "engine_argv": _redact_argv(engine_argv),
             "kv_type": kv["type"], "kv": {key: value for key, value in kv.items() if key != "type"},
             "notes": [line for line in (moved_notes.getvalue() + notes.getvalue()).splitlines() if line]}
+    if replica_plans:
+        plan["replicas"] = replica_plans
     # The SM86 Glimmer runner speaks ATEM. Only its dedicated frontend can drive it.
     if _glimmer_exe_name(cfg["exe"]) == "tundra-glimmer-sm86" and getattr(cli, "engine", "strata") == "strata":
         disables = effective_cfg.get(modular_env.MARK, {}).get("disable") or []
