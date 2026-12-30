@@ -1600,8 +1600,10 @@ void usage() {
                  "  --ple-inflight N     outstanding SSD reads (default 256)\n"
                  "  --ple-delay-us U     fault injection: each row read completes no earlier than U us\n"
                  "  --ple-sync-submit    A/B arm: submit table reads on the token thread (default: an I/O thread)\n"
-                 "  --kv-tail N, --kv-pt N   Keep N exact KV tokens (default 0). KVarN types include kvarn4 and kvarn_k6v4.\n"
+                 "  --kv-tail N            Keep N exact KV tokens (default 0). KVarN types: kvarn2..kvarn8.\n"
                  "  --kv-type FMT, --kv FMT  KV storage (case-insensitive). Overrides TUNDRA_KV_TYPE, then STRATA_KV_TYPE.\n"
+                 "  --k-type FMT, --k FMT    Per-side K format override (e.g. --k kvarn6 --v kvarn4 or --k int8 --v q4_0).\n"
+                 "  --v-type FMT, --v FMT    Per-side V format override. Overrides TUNDRA_{K,V}_TYPE, then STRATA_{K,V}_TYPE.\n"
                  "                       auto (default): int8 for --serve with context >= 131072, otherwise fp16\n"
                  "                       fp16 (f16), bf16, q8 (int8, q8_0, i8: one fp16 scale per 64 values)\n"
                  "                       q4 (int4, q4_0, q4_1, i4): all use rotated Q4_0, 18 bytes per 32 values\n"
@@ -4533,9 +4535,11 @@ int main(int argc, char** argv) {
             return true;
         }
         std::fprintf(stderr, "strata generate: unknown KV type '%s' (--kv-type/--kv): expected "
-                             "auto, fp16, bf16, fp8, q8/int8, q4/int4 or k8v4\n", raw);
+                             "auto, fp16, bf16, fp8, q8/int8, q4/int4, k8v4 or kvarn2..kvarn8\n", raw);
         return false;
     };
+    std::string k_type_arg, v_type_arg;
+    bool k_type_given = false, v_type_given = false;
     int64_t kv_tail = 0;
     bool tail_given = false;
     bool extended_kv = false;
@@ -4612,6 +4616,14 @@ int main(int argc, char** argv) {
                 return 2;
             }
             tail_given=true;
+        }
+        else if (strata::core::kv_type::is_k_option(a)) {
+            k_type_arg = next(a.c_str());
+            k_type_given = true;
+        }
+        else if (strata::core::kv_type::is_v_option(a)) {
+            v_type_arg = next(a.c_str());
+            v_type_given = true;
         }
         else if (strata::core::kv_type::is_option(a)) {
             if (!set_kv(next(a.c_str()))) return 2;
@@ -5035,22 +5047,39 @@ int main(int argc, char** argv) {
         if (!o.kv_given && !set_kv(strata::core::kv_type::environment(
                 strata::program::RuntimeConfig::value("TUNDRA_KV_TYPE"),
                 strata::program::RuntimeConfig::value("STRATA_KV_TYPE")))) return 2;
-        o.kv_given = o.kv != "auto";
+        if (!k_type_given) {
+            k_type_arg = strata::core::kv_type::side_environment(
+                strata::program::RuntimeConfig::value("TUNDRA_K_TYPE"),
+                strata::program::RuntimeConfig::value("STRATA_K_TYPE"));
+        }
+        if (!v_type_given) {
+            v_type_arg = strata::core::kv_type::side_environment(
+                strata::program::RuntimeConfig::value("TUNDRA_V_TYPE"),
+                strata::program::RuntimeConfig::value("STRATA_V_TYPE"));
+        }
         using namespace strata::core;
+        const auto resolved = kv_type::resolve_pair(o.kv, k_type_arg, v_type_arg);
+        if (!resolved.ok) {
+            std::fprintf(stderr, "strata generate: invalid KV type combination (--kv-type '%s', --k-type '%s', --v-type '%s')\n",
+                         o.kv.c_str(), k_type_arg.c_str(), v_type_arg.c_str());
+            return 2;
+        }
+        o.kv = resolved.k_bits ? kv_type::kvarn_pair_label(resolved.k_bits, resolved.v_bits) : resolved.format;
+        o.kv_given = o.kv != "auto";
         if (!tail_given && !kv_type::parse_tail(kv_type::tail_environment(
                 strata::program::RuntimeConfig::value("TUNDRA_KV_TAIL"),
                 strata::program::RuntimeConfig::value("STRATA_KV_TAIL")),kv_tail)) {
             std::fprintf(stderr,"invalid KV tail environment value\n");
             return 2;
         }
-        int kb=0, vb=0;
-        const bool tiled=kv_type::parse_kvarn_bits(o.kv,kb,vb);
+        const int kb = resolved.k_bits, vb = resolved.v_bits;
+        const bool tiled = kb != 0;
         extended_kv=tiled || kv_tail;
         if (extended_kv) {
 #ifdef STRATA_QSA_EXT
             const KvExtConfig cfg{tiled ? KvExtCodec::KVarN : KvExtCodec::Standard,kb,vb,kv_tail};
             const auto context=o.serve && !o.max_context_given ? 262144 : o.max_context;
-            const auto fmt=o.kv_given ? o.kv : kv_type::automatic(o.serve,context);
+            const auto fmt=tiled ? std::string("kvarn") : (o.kv_given ? o.kv : std::string(kv_type::automatic(o.serve,context)));
             const char* tree=strata::program::RuntimeConfig::value("STRATA_UBTREE");
             const int mode=(tree && std::atoi(tree)>0) || o.spec<0 || o.spec>strata::kernels::kWindowMaxT ? 1 :
                 o.draft=="dflash2" ? kKvExtDFlash2 : !o.mtp.empty() || o.draft=="mtp" ? kKvExtMtp :

@@ -12518,19 +12518,34 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             raise argparse.ArgumentTypeError(f"one of {shared.kv_expected() if shared is not None else 'the KV formats'} is expected, got '{text}'")
         return word
     ap.add_argument("--kv-type", "--kv", dest="kv_type", type=kv_format, default=None, metavar="FORMAT",
-                    help="how the KV cache is stored: auto, fp16, bf16, fp8, q8, q4 or KVarN. The flag wins over \"kv_type\" in the "
+                    help="how the KV cache is stored: auto, fp16, bf16, fp8, q8, q4 or kvarn2..kvarn8. The flag wins over \"kv_type\" in the "
                          "config, which wins over $TUNDRA_KV_TYPE; auto keeps the config's arguments and the engine's rule")
+    ap.add_argument("--k-type", "--k", dest="k_type", type=kv_format, default=None, metavar="FORMAT",
+                    help="key KV cache format for asymmetric pairs")
+    ap.add_argument("--v-type", "--v", dest="v_type", type=kv_format, default=None, metavar="FORMAT",
+                    help="value KV cache format for asymmetric pairs")
     if modular_env.flags() is not None:
-        ap.add_argument("--kv-tail", "--kv-pt", type=modular_env.flags().kv_tail, metavar="N",
+        ap.add_argument("--kv-tail", type=modular_env.flags().kv_tail, metavar="N",
                         help="keep N exact KV tokens (default 0)")
     launch_args = list(sys.argv[1:] if argv is None else argv)
     hy41_cvec.options(ap)
     a = ap.parse_args(launch_args)
-    if getattr(a, "kv_tail", None) and a.kv_type in ("fp16", "bf16"):
+    if (a.k_type or a.v_type) and modular_env.flags() is not None:
+        try:
+            modular_env.flags().resolve_kv_pair(a.kv_type or "auto", a.k_type or "", a.v_type or "")
+        except ValueError as exc:
+            ap.error(str(exc))
+    if getattr(a, "kv_tail", None) and a.kv_type in ("fp16", "bf16") and not (a.k_type or a.v_type):
         ap.error("--kv-tail requires a compressed KV format")
     if getattr(a, "kv_tail", None) is not None:
         for prefix in ("TUNDRA_", "STRATA_"):
             os.environ[prefix + "KV_TAIL"], os.environ[prefix + "KV_TAIL_FLAG"] = str(a.kv_tail), "1"
+    if a.k_type is not None:
+        for prefix in ("TUNDRA_", "STRATA_"):
+            os.environ[prefix + "K_TYPE"], os.environ[prefix + "K_TYPE_FLAG"] = a.k_type, "1"
+    if a.v_type is not None:
+        for prefix in ("TUNDRA_", "STRATA_"):
+            os.environ[prefix + "V_TYPE"], os.environ[prefix + "V_TYPE_FLAG"] = a.v_type, "1"
     if a.kv_type is not None:                          # handed on as `tundra serve` hands its flags on (terminal/modular_flags.py): the mark says it was a flag
         for prefix in ("TUNDRA_", "STRATA_"):
             os.environ[prefix + "KV_TYPE"], os.environ[prefix + "KV_TYPE_FLAG"] = a.kv_type, "1"

@@ -106,20 +106,38 @@ inline KvResolution resolve_kv_choice(
 }
 
 using ExtConfig = strata::glimmer::GlimmerKvExtConfig;
-inline bool resolve_extended(KvResolution& kv,ExtConfig& ext,std::string_view tail,int devices) {
-    if(!ext.set_tail(tail))return false;
-    if(!kv.ok){
-        if(!ext.set_pair(kv.bad_value))return false;
-        kv.ok=true;
-        kv.explicit_source=true;
-        kv.choice=KvChoice::Bf16;
+inline bool resolve_extended(KvResolution& kv, ExtConfig& ext, std::string_view tail, int devices,
+                             std::string_view k_raw = "", std::string_view v_raw = "") {
+    if (!ext.set_tail(tail)) return false;
+    if (!k_raw.empty() || !v_raw.empty()) {
+        const std::string base = !kv.ok ? kv.bad_value : std::string(kv_choice_name(kv.choice));
+        const auto pair = strata::core::kv_type::resolve_pair(base, k_raw, v_raw);
+        if (!pair.ok || std::string_view(pair.format) == "k8v4") return false;
+        if (pair.k_bits) {
+            ext.set_sides(pair.k_bits, pair.v_bits);
+            kv.ok = true;
+            kv.explicit_source = true;
+            kv.choice = KvChoice::Bf16;
+        } else {
+            auto parsed = parse_kv_choice(pair.format);
+            if (!parsed.has_value()) return false;
+            ext.k = ext.v = 0;
+            kv.ok = true;
+            kv.explicit_source = *parsed != KvChoice::Auto;
+            kv.choice = *parsed;
+        }
+    } else if (!kv.ok) {
+        if (!ext.set_pair(kv.bad_value)) return false;
+        kv.ok = true;
+        kv.explicit_source = true;
+        kv.choice = KvChoice::Bf16;
     }
-    if(!ext.active())return true;
-    if(kv.choice==KvChoice::Q4)ext.standard=ExtConfig::Q4;
-    if(kv.choice==KvChoice::Q8)ext.standard=ExtConfig::Q8;
-    if(kv.choice==KvChoice::Fp8)ext.standard=ExtConfig::Fp8;
+    if (!ext.active()) return true;
+    if (kv.choice == KvChoice::Q4) ext.standard = ExtConfig::Q4;
+    if (kv.choice == KvChoice::Q8) ext.standard = ExtConfig::Q8;
+    if (kv.choice == KvChoice::Fp8) ext.standard = ExtConfig::Fp8;
     // The rank-sharded runner requires both KV heads on one rank.
-    return devices == 1 && ext.supported(1,devices);
+    return devices == 1 && ext.supported(1, devices);
 }
 
 // Default concrete KV choice when Auto is not decided by fit_memory().

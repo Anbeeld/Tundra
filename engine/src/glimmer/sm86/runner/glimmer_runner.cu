@@ -320,7 +320,7 @@ struct Rank: t::Linear {
     t::ExtendedLayer layers_ext[52];
     const char* kv_name() const {
         const auto& cfg=layers_ext[0].cfg;
-        return cfg.k ? strata::core::kv_type::kKvarnNames[cfg.k-2][cfg.v-2] : kv_choice_name(kv_choice);
+        return cfg.k ? strata::core::kv_type::kvarn_pair_label(cfg.k, cfg.v) : kv_choice_name(kv_choice);
     }
     KvChoice kv_choice=KvChoice::Q8;
     size_t kv_bytes=0,kv_global_bytes=0,kv_local_bytes=0;
@@ -1524,7 +1524,9 @@ std::unique_ptr<glimmer::TokenStream> glimmer::open_stream(const string& model,c
     auto kv_res=resolve_kv_choice(nullptr,getenv("TUNDRA_KV_TYPE"),getenv("STRATA_KV_TYPE"),getenv("GLIMMER_KV"));
     ExtConfig ext;
     require(resolve_extended(kv_res,ext,strata::core::kv_type::tail_environment(
-                getenv("TUNDRA_KV_TAIL"),getenv("STRATA_KV_TAIL")),n),
+                getenv("TUNDRA_KV_TAIL"),getenv("STRATA_KV_TAIL")),n,
+                strata::core::kv_type::side_environment(getenv("TUNDRA_K_TYPE"),getenv("STRATA_K_TYPE")),
+                strata::core::kv_type::side_environment(getenv("TUNDRA_V_TYPE"),getenv("STRATA_V_TYPE"))),
             "invalid KV type or unsupported precision tail");
     Weights wt(model,false);
     Weights dr=draft.empty()?Weights{}:Weights(draft,true);
@@ -1541,8 +1543,8 @@ int glimmer::runner_main(int argc,char** argv){
         };
         string path=setting("GLIMMER_CVEC",""),scale=setting("GLIMMER_CVEC_SCALE","1.0");
         string layers=setting("GLIMMER_CVEC_LAYERS","1:51");
-        string gguf_path,draft_path,cli_kv,cli_kv_flag="--kv-type";
-        bool has_cli_kv=false;
+        string gguf_path,draft_path,cli_kv,cli_kv_flag="--kv-type",cli_k,cli_v;
+        bool has_cli_kv=false,has_cli_k=false,has_cli_v=false;
         ExtConfig ext;
         string tail=strata::core::kv_type::tail_environment(getenv("TUNDRA_KV_TAIL"),getenv("STRATA_KV_TAIL"));
         bool serve=false,no_draft=false,vision=true,reuse=true,explicit_devices=false,explicit_capacity=false;
@@ -1560,8 +1562,22 @@ int glimmer::runner_main(int argc,char** argv){
             }else if(strata::core::kv_type::is_tail_option(key)){
                 if(++i>=argc)throw InvalidArgExit2("missing KV tail length");
                 tail=argv[i];
-            }else if(key.rfind("--kv-tail=",0)==0||key.rfind("--kv-pt=",0)==0){
+            }else if(key.rfind("--kv-tail=",0)==0){
                 tail=key.substr(key.find('=')+1);
+            }else if(strata::core::kv_type::is_k_option(key)){
+                if(++i>=argc)throw InvalidArgExit2("missing "+key+" value");
+                cli_k=argv[i];
+                has_cli_k=true;
+            }else if(key.rfind("--k-type=",0)==0||key.rfind("--k=",0)==0){
+                cli_k=key.substr(key.find('=')+1);
+                has_cli_k=true;
+            }else if(strata::core::kv_type::is_v_option(key)){
+                if(++i>=argc)throw InvalidArgExit2("missing "+key+" value");
+                cli_v=argv[i];
+                has_cli_v=true;
+            }else if(key.rfind("--v-type=",0)==0||key.rfind("--v=",0)==0){
+                cli_v=key.substr(key.find('=')+1);
+                has_cli_v=true;
             }else if(key=="--kv-type"||key=="--kv"){
                 if(++i>=argc)throw InvalidArgExit2("missing "+key+" value; supported: "+string(kKvSupportedList));
                 cli_kv_flag=key;
@@ -1615,7 +1631,9 @@ int glimmer::runner_main(int argc,char** argv){
                                             getenv("STRATA_KV_TYPE"),
                                             getenv("GLIMMER_KV"),
                                             cli_kv_flag.c_str());
-        if(!resolve_extended(kv_res,ext,tail,devices)){
+        if(!has_cli_k)cli_k=strata::core::kv_type::side_environment(getenv("TUNDRA_K_TYPE"),getenv("STRATA_K_TYPE"));
+        if(!has_cli_v)cli_v=strata::core::kv_type::side_environment(getenv("TUNDRA_V_TYPE"),getenv("STRATA_V_TYPE"));
+        if(!resolve_extended(kv_res,ext,tail,devices,cli_k,cli_v)){
             if(ext.k&&!strata::core::kv_ext_kvarn_pair_compiled(ext.k,ext.v))
                 throw InvalidArgExit2(string("unsupported KVarN pair in compiled set ")+
                                       strata::core::kv_ext_kvarn_pair_set_name());
@@ -1632,7 +1650,7 @@ int glimmer::runner_main(int argc,char** argv){
         if(serve?argc!=2:(argc!=3&&argc!=8)){
             cerr<<"strata-glimmer-sm86 MODEL_ROOT PLAN.txt | MODEL_ROOT 1|2|4|hybrid serial|graph|eager a8|mix|qad|a16 fp32|bf16 TOKENS IDS.json\n"
                 <<"strata-glimmer-sm86 MODEL_ROOT --serve-stdio [--gpus 1|2|4] [--capacity N]\n"
-                <<"GGUF: --gguf FILE [--draft-gguf FILE | --no-draft] [--max-ctx N] [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4|kvarnN|kvarn_kNvM] [--kv-tail N] [--vram-budget 12G]\n"
+                <<"GGUF: --gguf FILE [--draft-gguf FILE | --no-draft] [--max-ctx N] [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4|kvarnN] [--k-type|--k kvarnN --v-type|--v kvarnN] [--kv-tail N] [--vram-budget 12G]\n"
                 <<"Options: [--cvec FILE.gguf] [--cvec-scale S] [--cvec-layers FIRST:LAST]\n";
             return 2;
         }

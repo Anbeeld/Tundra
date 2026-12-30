@@ -981,7 +981,7 @@ _GLIMMER_SM86_SWITCHES = frozenset({"--no-draft", "--gpu-embed", "--no-prompt-ca
 _GLIMMER_SM86_VALUE_FLAGS = frozenset({
     "--model-dir", "--gguf", "--draft-gguf", "--capacity", "--max-context",
     "--vision-device", "--cvec", "--cvec-scale", "--cvec-layers",
-    "--kv-type", "--kv", "--kv-tail", "--vram-budget", "--gpus",
+    "--kv-type", "--kv", "--k-type", "--k", "--v-type", "--v", "--kv-tail", "--vram-budget", "--gpus",
 })
 #: The KV formats a profile's own arguments may name on the frontend and runner of before. A build whose two programs take
 #: more lists them itself (serve/modular_env.py kv_sm86_words), and a format --kv-type settles comes through that module.
@@ -999,12 +999,14 @@ def _validate_glimmer_sm86_args(words: list[str], kv: str | None = None, kv_word
     i = 0
     while i < len(words):
         name, eq, inline = words[i].partition("=")
-        if eq and name in ("--kv", "--kv-type", "--kv-tail", "--kv-pt"):
+        if eq and name in ("--kv", "--kv-type", "--k", "--k-type", "--v", "--v-type", "--kv-tail"):
             words[i:i + 1] = [name, inline]                  # `--kv-type=FORMAT`, as the command line takes it: two words for the frontend
         if words[i] == "--kv":
             words[i] = "--kv-type"
-        elif words[i] == "--kv-pt":
-            words[i] = "--kv-tail"
+        elif words[i] == "--k":
+            words[i] = "--k-type"
+        elif words[i] == "--v":
+            words[i] = "--v-type"
         flag = words[i]
         key = "--capacity" if flag == "--max-context" else flag
         if key in seen:
@@ -1020,9 +1022,9 @@ def _validate_glimmer_sm86_args(words: list[str], kv: str | None = None, kv_word
             raise ProfileError("Check Glimmer SM86 frontend arguments", 2)
         if flag in ("--gguf", "--draft-gguf") and Path(val).suffix != ".gguf":
             raise ProfileError(f"{flag} needs a .gguf file", 2)
-        if flag == "--kv-type":
+        if flag in ("--kv-type", "--k-type", "--v-type"):
             if val.lower() not in kv_words and val != kv:
-                raise ProfileError("Glimmer SM86 --kv-type takes " + ", ".join(kv_words) + " in this build", 2)
+                raise ProfileError(f"Glimmer SM86 {flag} takes " + ", ".join(kv_words) + " in this build", 2)
             words[i + 1] = val if val == kv else val.lower()
         if flag == "--kv-tail":
             shared = _modular_flags()

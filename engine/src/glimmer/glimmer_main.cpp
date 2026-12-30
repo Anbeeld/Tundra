@@ -1629,7 +1629,7 @@ void print_usage() {
               << "  strata-glimmer --model MODEL.gguf [--draft DRAFT.gguf] [--mmproj PATH]\n"
               << "                 [--gpus 1|2] [--capacity|--ctx N] [--split-layer N]\n"
 #if STRATA_GLIMMER_CUDA_KV_EXT
-              << "                 [--kv-type kvarn2..kvarn8|kvarn_kNvM] [--kv-tail N|--kv-pt N] [--jobs-full-logits|--jobs-full-logits-f32]\n"
+              << "                 [--kv-type kvarn2..kvarn8] [--k-type|--k kvarn2..kvarn8 --v-type|--v kvarn2..kvarn8] [--kv-tail N] [--jobs-full-logits|--jobs-full-logits-f32]\n"
               << "                 Extended KV with a draft disables TC16 for greedy parity.\n"
               << "                 --jobs-full-logits-f32 writes <id>.logits.f32 in position then vocabulary order\n"
               << "                 [--kv-type|--kv auto|fp16|bf16|fp8|q8|q4|q5_0|q4_1|nvfp4]\n"
@@ -1673,7 +1673,8 @@ int main(int argc, char** argv) {
 
         GlimmerEngineOptions opts;
         opts.max_context = 262144;
-        bool kv_cli_set = false, jobs_full = false, jobs_raw = false;
+        bool kv_cli_set = false, k_cli_set = false, v_cli_set = false, jobs_full = false, jobs_raw = false;
+        std::string kv_raw, k_raw, v_raw;
         std::string tail = strata::core::kv_type::tail_environment(
             std::getenv("TUNDRA_KV_TAIL"), std::getenv("STRATA_KV_TAIL"));
         auto parse_target = [&](const std::string& v) {
@@ -1740,8 +1741,22 @@ int main(int argc, char** argv) {
             } else if (strata::core::kv_type::is_tail_option(a)) {
                 if (++i >= argc) return 2;
                 tail = argv[i];
-            } else if (a.rfind("--kv-tail=",0)==0 || a.rfind("--kv-pt=",0)==0) {
+            } else if (a.rfind("--kv-tail=",0)==0) {
                 tail = a.substr(a.find('=')+1);
+            } else if (strata::core::kv_type::is_k_option(a)) {
+                if (++i >= argc) return 2;
+                k_raw = argv[i];
+                k_cli_set = true;
+            } else if (a.rfind("--k-type=",0)==0 || a.rfind("--k=",0)==0) {
+                k_raw = a.substr(a.find('=')+1);
+                k_cli_set = true;
+            } else if (strata::core::kv_type::is_v_option(a)) {
+                if (++i >= argc) return 2;
+                v_raw = argv[i];
+                v_cli_set = true;
+            } else if (a.rfind("--v-type=",0)==0 || a.rfind("--v=",0)==0) {
+                v_raw = a.substr(a.find('=')+1);
+                v_cli_set = true;
             } else if (a == "--kv" || a == "--kv-type") {
                 if (a == "--kv" && info_mode && (i + 1 >= argc || argv[i + 1][0] == '-')) {
                     info_kv = true;
@@ -1752,6 +1767,7 @@ int main(int argc, char** argv) {
                                   << " (supported: " << kSupportedKvModes << ")\n";
                         return 2;
                     }
+                    kv_raw = v;
                     kv_cli_set = true;
                 } else {
                     std::cerr << a << " requires a value (supported: " << kSupportedKvModes << ")\n";
@@ -1765,6 +1781,7 @@ int main(int argc, char** argv) {
                               << " (supported: " << kSupportedKvModes << ")\n";
                     return 2;
                 }
+                kv_raw = v;
                 kv_cli_set = true;
             } else if (a == "--kv-swa" && i + 1 < argc) {
                 const std::string v = argv[++i];
@@ -1883,7 +1900,31 @@ int main(int argc, char** argv) {
                               << " (supported: " << kSupportedKvModes << ")\n";
                     return 2;
                 }
+                kv_raw = env_val;
                 break;
+            }
+        }
+        if (!info_mode && !k_cli_set) {
+            k_raw = strata::core::kv_type::side_environment(std::getenv("TUNDRA_K_TYPE"), std::getenv("STRATA_K_TYPE"));
+        }
+        if (!info_mode && !v_cli_set) {
+            v_raw = strata::core::kv_type::side_environment(std::getenv("TUNDRA_V_TYPE"), std::getenv("STRATA_V_TYPE"));
+        }
+        if (!info_mode && (!k_raw.empty() || !v_raw.empty())) {
+            const auto pair = strata::core::kv_type::resolve_pair(kv_raw.empty() ? "auto" : kv_raw, k_raw, v_raw);
+            if (!pair.ok || std::string_view(pair.format) == "k8v4") {
+                std::cerr << "Invalid --k-type/--v-type combination ('" << k_raw << "', '" << v_raw << "')\n";
+                return 2;
+            }
+            if (pair.k_bits) {
+                opts.kv_ext.set_sides(pair.k_bits, pair.v_bits);
+                opts.kv_mode = KvMode::Fp16;
+            } else {
+                opts.kv_ext.k = opts.kv_ext.v = 0;
+                if (!parse_kv_mode(pair.format, opts.kv_mode, false)) {
+                    std::cerr << "Unsupported --k-type/--v-type format: " << pair.format << "\n";
+                    return 2;
+                }
             }
         }
 

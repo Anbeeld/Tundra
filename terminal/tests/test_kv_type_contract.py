@@ -45,14 +45,14 @@ HAVE_SERVER = all(importlib.util.find_spec(name) is not None for name in SERVER_
 WORK = Path(os.path.abspath(os.sep)) / "work"
 
 FORMATS = ("auto", "fp16", "bf16", "fp8", "q8", "q4")
-LISTED = "auto, fp16, bf16, fp8, q8, q4, kvarn2..kvarn8, kvarn_kKvV (K,V 2..8)"
-KVARNS = {(k, v): f"kvarn{k}" if k == v else f"kvarn_k{k}v{v}" for k in range(2, 9) for v in range(2, 9)}
-KVARNS_BITS = {word: (k + v) / 2 + 0.375 for (k, v), word in KVARNS.items()}
+LISTED = "auto, fp16, bf16, fp8, q8, q4, kvarn2..kvarn8"
+KVARNS = {b: f"kvarn{b}" for b in range(2, 9)}
+KVARNS_BITS = {word: b + 0.375 for b, word in KVARNS.items()}
 BITS = {"auto": None, "fp16": 16, "bf16": 16, "fp8": 8, "q8": 8, "q4": 4}
 ALIASES = {"f16": "fp16", "fp8_e4m3": "fp8", "e4m3": "fp8", "int8": "q8", "q8_0": "q8", "i8": "q8",
            "int4": "q4", "q4_0": "q4", "q4_1": "q4", "i4": "q4"}
 #: Not one of the six: words of single engines (k8v4, q5_0, nvfp4, f32) and plain mistakes.
-WRONG = ("q5", "fp32", "f32", "k9v8", "k8v4", "k1v2", "kvarn9", "kvarn_k2v1", "q5_0", "nvfp4", "int16", "16", "none", "off")
+WRONG = ("q5", "fp32", "f32", "k9v8", "k8v4", "k6v4", "k4v4", "k1v2", "kvarn9", "kvarn_k6v4", "kvarn_k2v1", "q5_0", "nvfp4", "int16", "16", "none", "off")
 KV_FLAGS = ("--kv", "--kv-type", "--kv-dtype")
 VARIABLES = ("TUNDRA_KV_TYPE", "STRATA_KV_TYPE")
 
@@ -216,12 +216,13 @@ class Words(unittest.TestCase):
         self.assertEqual(modular_env.KV_FLAGS, ("--kv-type", "--kv"))            # the two spellings a program of the contract reads
 
     def test_other_spellings_and_any_case(self):
-        aliases = {f"k{k}v{v}": word for (k, v), word in KVARNS.items() if (k, v) != (8, 4)}
-        aliases.update({f"kvarn_k{k}v{k}": f"kvarn{k}" for k in range(2, 9)})
-        self.assertEqual(mf.KV_ALIASES, ALIASES | aliases)
-        for text, word in {**aliases, **{w: w for w in KVARNS.values()}}.items():
-            self.assertEqual(parse(["--kv-type", text.upper()]).kv_type, word)
-            self.assertEqual(modular_env.kv_bits(text), KVARNS_BITS[word])
+        self.assertEqual(mf.KV_ALIASES, ALIASES)
+        for word in KVARNS.values():
+            self.assertEqual(parse(["--kv-type", word.upper()]).kv_type, word)
+            self.assertEqual(modular_env.kv_bits(word), KVARNS_BITS[word])
+        asym = parse(["--k", "KVARN6", "--v=kvarn4"])
+        self.assertEqual((asym.k_type, asym.v_type), ("kvarn6", "kvarn4"))
+        self.assertEqual(modular_env.kv_bits("kvarn6/kvarn4"), 5.375)
         for text, word in {**ALIASES, **{name: name for name in FORMATS}}.items():
             for spelled in (text, text.upper(), text.capitalize(), f" {text}\t"):
                 self.assertEqual(mf.kv_type(spelled), word, spelled)
@@ -1483,7 +1484,7 @@ class Server(Programs):
         from serve import server
         with mock.patch.dict(os.environ, {"TUNDRA_KV_TAIL": "32"}), mock.patch.object(server, "rttime_limit_note", side_effect=Parsed):
             with self.assertRaises(Parsed):
-                server._main(["--engine", "strata", "--config", str(self.root / "run.json"), "--kv-pt=0"])
+                server._main(["--engine", "strata", "--config", str(self.root / "run.json"), "--kv-tail=0"])
             settled = modular_env.settled(os.environ)
             self.assertEqual((settled.kv_tail, settled.kv_tail_flag), (0, True))
         names = [prefix + name for prefix in ("TUNDRA_", "STRATA_") for name in ("KV_TYPE", "KV_TYPE_FLAG")]
@@ -1597,8 +1598,8 @@ class Prepare(Programs):
                 plain = prepare.prepare(name, root / "build")
                 self.assertNotIn("kv_tail", plain)
                 self.assertEqual(json.dumps(prepare.prepare(name, root / "build", "auto", 0)), json.dumps(plain))
-                self.assertEqual(prepare.prepare(name, root / "build", "k6v4", 128),
-                                 {**plain, "kv_type": "kvarn_k6v4", "kv_tail": 128})
+                self.assertEqual(prepare.prepare(name, root / "build", "auto", 128, "kvarn6", "kvarn4"),
+                                 {**plain, "k_type": "kvarn6", "v_type": "kvarn4", "kv_tail": 128})
                 self.assertNotIn("kv_type", plain, name)                           # the default: the run config of before
                 for word in ("auto", "AUTO", " Auto ", None):                      # auto in any case, and no word at all
                     self.assertEqual(prepare.prepare(name, root / "build", word), plain, (name, word))

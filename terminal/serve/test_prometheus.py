@@ -45,14 +45,14 @@ class Units(unittest.TestCase):
         tok = ByteTokenizer()
         engine = MockEngine(tok, "hello", max_context=4096)
         svc = Service(engine, tok, ChatTemplate(ROOT / "serve/chat_template.jinja"))
-        svc.kv = {"effective": "kvarn_k6v4", "tail_tokens": 64}
+        svc.kv = {"effective": "kvarn6/kvarn4", "tail_tokens": 64}
         self.assertNotIn("tundra:kv_committed_tiles", render(svc.metrics(), svc.latencies.snapshot()))
         engine.info = {"kv_committed_tiles": 3}
         StrataEngine._parse_stat(engine, "STAT kv_ring_occupancy=75")
         facts = svc.metrics()["engine"]
         got = parse(render(svc.metrics(), svc.latencies.snapshot()))
         lab = f'model_name="{facts["model"]}"'
-        self.assertEqual(got[("tundra:kv_format", lab + ',kv_format="kvarn_k6v4"')], 1)
+        self.assertEqual(got[("tundra:kv_format", lab + ',kv_format="kvarn6/kvarn4"')], 1)
         for key, value in (("kv_bits", 5.375), ("kv_tail_tokens", 64), ("kv_committed_tiles", 3), ("kv_ring_occupancy", 75)):
             self.assertEqual(facts[key], value)
             self.assertEqual(got[("tundra:" + key, lab)], value)

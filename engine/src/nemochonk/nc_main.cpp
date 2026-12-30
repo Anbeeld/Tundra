@@ -142,10 +142,10 @@ void print_usage() {
         "  --vram-reserve-gb F    VRAM headroom per GPU in GiB (default: 0.375)\n"
         "  --elastic 0|1          CUDA VMM KV borrowing (automatic above 32768 tokens on CUDA)\n"
         "  --kv-init N            Initial mapped KV tokens when --elastic 1 (default: 4096)\n"
-        "  --kv-tail N, --kv-pt N Exact recent rows for packed trunk KV (default 0)\n"
-        "                         KVarN: kvarn2..8 or kvarn_k6v4 etc.; BF16 index and draft\n"
-        "  --kv-type F, --kv F    K/V: auto (q8_0 above 32768, else bf16), bf16, fp16/f16, fp8, q8/int8, q4/int4\n"
-        "                         Index stays BF16 for every format; --kv-type=F also accepted\n"
+        "  --kv-tail N            Exact recent rows for packed trunk KV (default 0)\n"
+        "  --kv-type F, --kv F    K/V: auto (q8_0 above 32768, else bf16), bf16, fp16/f16, fp8, q8/int8, q4/int4, kvarn2..8\n"
+        "  --k-type F, --k F      Per-side K format override (e.g. --k kvarn6 --v kvarn4); BF16 index and draft\n"
+        "  --v-type F, --v F      Per-side V format override; --kv-type=F, --k-type=F, --v-type=F also accepted\n"
         "  --promote N            Dynamic LRU expert promotion threshold in decode (default: 3, 0 = off)\n"
         "  --expert-profile P     Hot-expert preload: auto (writable cache) | off | PATH (read-only)\n"
         "  --overlap 0|1          Shortcut MoE CPU/GPU overlap (default: 1)\n"
@@ -787,7 +787,7 @@ int main(int argc, char** argv) {
     int bench_repeats = 1;
     bool explicit_gpu_ids = false, prompt_cache = true;
     bool elastic_given = false;
-    std::optional<std::string> kv, tail;
+    std::optional<std::string> kv, k_type, v_type, tail;
     bool peer_auto = false;
     int num_gpus_flag = -1;
     float temp = 0.0f, top_p = 1.0f, min_p = 0.005f;
@@ -840,8 +840,12 @@ int main(int argc, char** argv) {
         }
         else if (a == "--kv-init") opts.kv_init_tokens = std::max(256, std::atoi(nx().c_str()));
         else if (a == "--kv" || a == "--kv-type") kv = nx();
+        else if (strata::core::kv_type::is_k_option(a)) k_type = nx();
+        else if (a.rfind("--k-type=", 0) == 0 || a.rfind("--k=", 0) == 0) k_type = a.substr(a.find('=') + 1);
+        else if (strata::core::kv_type::is_v_option(a)) v_type = nx();
+        else if (a.rfind("--v-type=", 0) == 0 || a.rfind("--v=", 0) == 0) v_type = a.substr(a.find('=') + 1);
         else if (strata::core::kv_type::is_tail_option(a)) tail = nx();
-        else if (a.rfind("--kv-tail=", 0) == 0 || a.rfind("--kv-pt=", 0) == 0) tail = a.substr(a.find('=') + 1);
+        else if (a.rfind("--kv-tail=", 0) == 0) tail = a.substr(a.find('=') + 1);
         else if (a.rfind("--kv-type=", 0) == 0 || a.rfind("--kv=", 0) == 0) kv = a.substr(a.find('=') + 1);
         else if (a == "--promote") opts.promote_thresh = std::atoi(nx().c_str());
         else if (a == "--expert-profile") opts.expert_profile = nx();
@@ -889,8 +893,10 @@ int main(int argc, char** argv) {
 
     if (!strata::nemochonk::nc_parse_kv_ext(strata::nemochonk::nc_kv_env(kv, do_info),
             strata::nemochonk::nc_tail_env(tail, do_info), opts.kv_type, opts.kv_ext,
-            opts.max_ctx > 32768)) {
-        std::fprintf(stderr, "Unsupported --kv-type, --kv-tail or mode. KVarN pair set '%s'. "
+            opts.max_ctx > 32768, true,
+            strata::nemochonk::nc_side_env(k_type, do_info, "TUNDRA_K_TYPE", "STRATA_K_TYPE"),
+            strata::nemochonk::nc_side_env(v_type, do_info, "TUNDRA_V_TYPE", "STRATA_V_TYPE"))) {
+        std::fprintf(stderr, "Unsupported --kv-type/--k-type/--v-type, --kv-tail or mode. KVarN pair set '%s'. "
                      "Use a nonnegative tail with packed trunk KV.\n",
                      strata::core::kv_ext_kvarn_pair_set_name());
         return 2;

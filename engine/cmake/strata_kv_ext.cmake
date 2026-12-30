@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: MIT
-set(STRATA_KVARN_PAIR_SET "default" CACHE STRING "Compiled KVarN key/value bit pairs")
-set_property(CACHE STRATA_KVARN_PAIR_SET PROPERTY STRINGS default k_ge_v all)
-set(_kvarn_sets default k_ge_v all)
-list(FIND _kvarn_sets "${STRATA_KVARN_PAIR_SET}" _kvarn_id)
-if(_kvarn_id LESS 0)
-  message(FATAL_ERROR "STRATA_KVARN_PAIR_SET must be default, k_ge_v or all")
-elseif(_kvarn_id GREATER 0)
-  add_compile_definitions(STRATA_KVARN_PAIR_SET_ID=${_kvarn_id})
+option(STRATA_KVARN_K_GE_V "Compile every KVarN pair with K width at least V width" OFF)
+option(STRATA_KVARN_ALL_PAIRS "Compile all ordered KVarN pairs" OFF)
+if(STRATA_KVARN_ALL_PAIRS)
+  add_compile_definitions(STRATA_KVARN_ALL_PAIRS=1 STRATA_KVARN_PAIR_SET_ID=2)
+elseif(STRATA_KVARN_K_GE_V)
+  add_compile_definitions(STRATA_KVARN_K_GE_V=1 STRATA_KVARN_PAIR_SET_ID=1)
 endif()
 
 if(STRATA_ENABLE_CUDA AND NOT STRATA_HIP_GFX906)

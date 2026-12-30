@@ -27,7 +27,16 @@ struct GlimmerKvExtConfig {
     bool set_pair(std::string_view value) {
         k = v = 0;
         const auto name = core::kv_type::parse(value);
-        return name && core::kv_type::parse_kvarn_bits(name,k,v);
+        int w = 0;
+        if (!name || !core::kv_type::parse_kvarn_width(name, w)) return false;
+        k = v = w;
+        return true;
+    }
+    bool set_sides(int kb, int vb) {
+        if (kb < 2 || kb > 8 || vb < 2 || vb > 8) return false;
+        k = kb;
+        v = vb;
+        return true;
     }
 };
 

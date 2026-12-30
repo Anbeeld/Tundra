@@ -3003,7 +3003,7 @@ struct GlimmerEngine::Impl {
             ws[0].host_kv_bytes + (model.num_gpus > 1 ? ws[1].host_kv_bytes : 0u);
         if (!ws[0].extended.empty()) {
             const auto& ext = opts.kv_ext;
-            if (ext.k) rt_info.global_kv_name = core::kv_type::kKvarnNames[ext.k-2][ext.v-2];
+            if (ext.k) rt_info.global_kv_name = core::kv_type::kvarn_pair_label(ext.k, ext.v);
             rt_info.swa_kv_name = ext.tail >= 2048 ? "native_exact" : rt_info.global_kv_name;
             kv_resident_layers = n_global_layers;
             for (int slot = 0; slot < parallel_slots; ++slot) {

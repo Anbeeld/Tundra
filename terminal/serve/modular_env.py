@@ -580,7 +580,45 @@ def _kv_asked(shared, cfg: dict, config):
     return "auto", "default", "", ""
 
 
-TAIL_FLAGS = ("--kv-tail", "--kv-pt")
+TAIL_FLAGS = ("--kv-tail",)
+SIDE_FLAGS = ("--k-type", "--k", "--v-type", "--v")
+
+
+def _side_asked(shared, cfg, config, words, side: str):
+    flag_attr = f"{side}_type_flag"
+    attr = f"{side}_type"
+    origin_attr = f"{side}_type_origin"
+    key = f"{side}_type"
+    env_names = (f"TUNDRA_{side.upper()}_TYPE", f"STRATA_{side.upper()}_TYPE")
+    spellings = (f"--{side}-type", f"--{side}")
+    if config and getattr(config, flag_attr, False):
+        return getattr(config, attr)
+    if key in cfg and cfg[key] not in (None, ""):
+        word = shared.kv_type(cfg[key])
+        if word is None or word == "auto":
+            raise shared.ModularFlagError([f'"{key}": one of {shared.kv_expected()} (excluding auto) is expected, got {cfg[key]!r}'])
+        return word
+    if config and getattr(config, origin_attr, ""):
+        return getattr(config, attr)
+    block = cfg.get("env")
+    if isinstance(block, dict):
+        for name in env_names:
+            if block.get(name) not in (None, ""):
+                word = shared.kv_type(block[name])
+                if word is None or word == "auto":
+                    raise shared.ModularFlagError([f'"env": {name}: one of {shared.kv_expected()} (excluding auto) is expected, got {block[name]!r}'])
+                return word
+    found = ""
+    for i, word in enumerate(words):
+        name, eq, value = word.partition("=")
+        if name in spellings:
+            if not eq:
+                value = words[i + 1] if i + 1 < len(words) else ""
+            parsed = shared.kv_type(value)
+            if parsed is None or parsed == "auto":
+                raise shared.ModularFlagError([f"{name}: one of {shared.kv_expected()} (excluding auto) is expected, got {value!r}"])
+            found = parsed
+    return found
 
 
 def _tail_asked(shared, cfg, config, words):
@@ -651,6 +689,8 @@ def apply(cfg: dict, environ=None, *, engine: bool = True) -> dict:
     kv, origin, source, asked = _kv_asked(shared, cfg, config)
     words = [str(a) for key in ("args", "user_args") for a in (cfg.get(key) or [])]
     tail = _tail_asked(shared, cfg, config, words)
+    k_side = _side_asked(shared, cfg, config, words, "k")
+    v_side = _side_asked(shared, cfg, config, words, "v")
     # Profile arguments can also select an extended format under auto.
     profile = _kv_read("qwen4", words) if kv == "auto" else []
     effective = shared.kv_type(profile[-1][1]) if profile else kv
@@ -658,13 +698,22 @@ def apply(cfg: dict, environ=None, *, engine: bool = True) -> dict:
         raise shared.ModularFlagError([f"Invalid KVarN format: {profile[-1][1]}"])
     if profile and profile[-1][0] == "--kv" and profile[-1][1].lower() == "k8v8" and family_of(cfg) == "inkling":
         effective = "q8"
-    extended = effective in shared.KVARN_BITS or tail is not None
+    asymmetric = bool(k_side or v_side)
+    pair_k, pair_v = effective, effective
+    if asymmetric:
+        try:
+            pair_k, pair_v = shared.resolve_kv_pair(effective or kv, k_side, v_side)
+        except ValueError as exc:
+            raise shared.ModularFlagError([f"--k-type/--v-type: {exc}"]) from None
+    extended = (effective in shared.KVARN_BITS) or (pair_k in shared.KVARN_BITS) or asymmetric or tail is not None
     if engine and extended and not isinstance(cfg.get("args"), list):
-        raise shared.ModularFlagError(["KVarN and --kv-tail require an engine argument list"])
+        raise shared.ModularFlagError(["KVarN, --k-type/--v-type, and --kv-tail require an engine argument list"])
     if config is None and origin == "default" and not extended:
         return cfg
     config = config or shared.ModularConfig()
     config.kv_type = kv
+    if asymmetric:
+        config.k_type, config.v_type = pair_k, pair_v
     if tail is not None:
         config.kv_tail, config.kv_tail_flag = tail, True
     out = dict(cfg)
@@ -679,15 +728,27 @@ def apply(cfg: dict, environ=None, *, engine: bool = True) -> dict:
         if extended:
             from serve import qwen4_kind
             if family == "qwen4" and not (qwen4_kind.is_qwen4(cfg) or _program(cfg) in ("tundra", "tundra-flash-next")):
-                raise shared.ModularFlagError(["KVarN and --kv-tail require a supported engine"])
+                raise shared.ModularFlagError(["KVarN, --k-type/--v-type, and --kv-tail require a supported engine"])
             config.kv_type = effective or kv
         errors = shared.family_errors(family, config)
         args = _Args(out)
         if not errors:
             try:
                 _TRANSLATE[family](args, config, out, mark["env"], rules.label)
-                if kv != "auto" or effective in shared.KVARN_BITS:
-                    given = _kv(args, effective, asked or KV_FLAG, family, out, mark["env"], rules.label)
+                if asymmetric and pair_k != pair_v:
+                    row = kv_runner(family, out)
+                    for flag in (*(_kv_flags(row) if row else ()), *SIDE_FLAGS):
+                        args.drop(flag)
+                    given_args = ["--k-type", pair_k, "--v-type", pair_v]
+                    out["args"] += given_args
+                    label = shared.kv_pair_label(pair_k, pair_v)
+                    mark["kv"]["type"] = label
+                    mark["kv"]["engine"], mark["kv"]["stored"], mark["kv"]["flag"] = given_args, label, True
+                elif asymmetric or kv != "auto" or effective in shared.KVARN_BITS:
+                    for flag in SIDE_FLAGS:
+                        args.drop(flag)
+                    target = pair_k if asymmetric else effective
+                    given = _kv(args, target, asked or KV_FLAG, family, out, mark["env"], rules.label)
                     mark["kv"]["engine"], mark["kv"]["stored"], mark["kv"]["flag"] = given
                 if tail is not None:
                     for flag in TAIL_FLAGS:
@@ -742,9 +803,14 @@ def lines(cfg: dict) -> list:
 
 
 def kv_bits(word):
-    """Bits one stored K or V value takes in a canonical format; None for auto and for a word that is not one."""
+    """Bits one stored K or V value takes in a canonical format (or 'k/v' pair); None for auto and unknown."""
     shared = flags()
-    return shared.KV_BITS.get(shared.kv_type(word) or "") if shared is not None else None
+    if shared is None or not isinstance(word, str):
+        return None
+    if "/" in word:
+        k_part, _, v_part = word.partition("/")
+        return shared.kv_pair_bits(shared.kv_type(k_part) or "", shared.kv_type(v_part) or "")
+    return shared.KV_BITS.get(shared.kv_type(word) or "")
 
 
 def kv_word_unified(text):

@@ -10,33 +10,49 @@ constexpr bool is_option(std::string_view s) noexcept {
     return s == "--kv" || s == "--kv-type";
 }
 
-inline constexpr const char* kKvarnNames[7][7] = {
-    {"kvarn2", "kvarn_k2v3", "kvarn_k2v4", "kvarn_k2v5", "kvarn_k2v6", "kvarn_k2v7", "kvarn_k2v8"},
-    {"kvarn_k3v2", "kvarn3", "kvarn_k3v4", "kvarn_k3v5", "kvarn_k3v6", "kvarn_k3v7", "kvarn_k3v8"},
-    {"kvarn_k4v2", "kvarn_k4v3", "kvarn4", "kvarn_k4v5", "kvarn_k4v6", "kvarn_k4v7", "kvarn_k4v8"},
-    {"kvarn_k5v2", "kvarn_k5v3", "kvarn_k5v4", "kvarn5", "kvarn_k5v6", "kvarn_k5v7", "kvarn_k5v8"},
-    {"kvarn_k6v2", "kvarn_k6v3", "kvarn_k6v4", "kvarn_k6v5", "kvarn6", "kvarn_k6v7", "kvarn_k6v8"},
-    {"kvarn_k7v2", "kvarn_k7v3", "kvarn_k7v4", "kvarn_k7v5", "kvarn_k7v6", "kvarn7", "kvarn_k7v8"},
-    {"kvarn_k8v2", "kvarn_k8v3", "kvarn_k8v4", "kvarn_k8v5", "kvarn_k8v6", "kvarn_k8v7", "kvarn8"},
+constexpr bool is_k_option(std::string_view s) noexcept {
+    return s == "--k" || s == "--k-type";
+}
+
+constexpr bool is_v_option(std::string_view s) noexcept {
+    return s == "--v" || s == "--v-type";
+}
+
+inline constexpr const char* kKvarnWidths[7] = {
+    "kvarn2", "kvarn3", "kvarn4", "kvarn5", "kvarn6", "kvarn7", "kvarn8",
+};
+
+inline constexpr const char* kKvarnPairLabels[7][7] = {
+    {"kvarn2", "kvarn2/kvarn3", "kvarn2/kvarn4", "kvarn2/kvarn5", "kvarn2/kvarn6", "kvarn2/kvarn7", "kvarn2/kvarn8"},
+    {"kvarn3/kvarn2", "kvarn3", "kvarn3/kvarn4", "kvarn3/kvarn5", "kvarn3/kvarn6", "kvarn3/kvarn7", "kvarn3/kvarn8"},
+    {"kvarn4/kvarn2", "kvarn4/kvarn3", "kvarn4", "kvarn4/kvarn5", "kvarn4/kvarn6", "kvarn4/kvarn7", "kvarn4/kvarn8"},
+    {"kvarn5/kvarn2", "kvarn5/kvarn3", "kvarn5/kvarn4", "kvarn5", "kvarn5/kvarn6", "kvarn5/kvarn7", "kvarn5/kvarn8"},
+    {"kvarn6/kvarn2", "kvarn6/kvarn3", "kvarn6/kvarn4", "kvarn6/kvarn5", "kvarn6", "kvarn6/kvarn7", "kvarn6/kvarn8"},
+    {"kvarn7/kvarn2", "kvarn7/kvarn3", "kvarn7/kvarn4", "kvarn7/kvarn5", "kvarn7/kvarn6", "kvarn7", "kvarn7/kvarn8"},
+    {"kvarn8/kvarn2", "kvarn8/kvarn3", "kvarn8/kvarn4", "kvarn8/kvarn5", "kvarn8/kvarn6", "kvarn8/kvarn7", "kvarn8"},
 };
 
 constexpr bool is_width(char c) noexcept { return c >= '2' && c <= '8'; }
 
-constexpr bool parse_kvarn_bits(std::string_view canonical, int& k, int& v) noexcept {
+constexpr const char* kvarn_name(int bits) noexcept {
+    return bits >= 2 && bits <= 8 ? kKvarnWidths[bits - 2] : nullptr;
+}
+
+constexpr const char* kvarn_pair_label(int k, int v) noexcept {
+    return k >= 2 && k <= 8 && v >= 2 && v <= 8 ? kKvarnPairLabels[k - 2][v - 2] : nullptr;
+}
+
+constexpr bool parse_kvarn_width(std::string_view canonical, int& bits) noexcept {
     if (canonical.size() == 6 && canonical.substr(0, 5) == "kvarn" && is_width(canonical[5])) {
-        k = v = canonical[5] - '0';
+        bits = canonical[5] - '0';
         return true;
     }
-    if (canonical.size() != 10 || canonical.substr(0, 7) != "kvarn_k" ||
-        !is_width(canonical[7]) || canonical[8] != 'v' || !is_width(canonical[9])) return false;
-    k = canonical[7] - '0';
-    v = canonical[9] - '0';
-    return true;
+    return false;
 }
 
 constexpr bool is_kvarn(std::string_view canonical) noexcept {
-    int k = 0, v = 0;
-    return parse_kvarn_bits(canonical, k, v);
+    int bits = 0;
+    return parse_kvarn_width(canonical, bits);
 }
 
 // Preserve the engine's names in INFO, manifests and conversation keys.
@@ -57,21 +73,58 @@ constexpr const char* parse(std::string_view s) noexcept {
     if (is("q8") || is("int8") || is("q8_0") || is("i8")) return "int8";
     if (is("q4") || is("int4") || is("q4_0") || is("q4_1") || is("i4")) return "q4_0";
     if (is("k8v4")) return "k8v4";
-    if (s.size() == 4 || s.size() == 6 || s.size() == 10) {
-        char lower[10]{};
-        for (std::size_t i = 0; i < s.size(); ++i)
+    if (s.size() == 6) {
+        char lower[6]{};
+        for (std::size_t i = 0; i < 6; ++i)
             lower[i] = s[i] >= 'A' && s[i] <= 'Z' ? char(s[i] + 'a' - 'A') : s[i];
-        int k = 0, v = 0;
-        if (s.size() == 4 && lower[0] == 'k' && lower[2] == 'v' &&
-            is_width(lower[1]) && is_width(lower[3]))
-            return kKvarnNames[lower[1] - '2'][lower[3] - '2'];
-        if (parse_kvarn_bits({lower, s.size()}, k, v)) return kKvarnNames[k - 2][v - 2];
+        int bits = 0;
+        if (parse_kvarn_width({lower, 6}, bits)) return kKvarnWidths[bits - 2];
     }
     return nullptr;
 }
 
+struct PairResolution {
+    bool ok = false;
+    const char* format = nullptr;
+    int k_bits = 0;
+    int v_bits = 0;
+};
+
+constexpr PairResolution resolve_pair(std::string_view kv_raw, std::string_view k_raw,
+                                      std::string_view v_raw) noexcept {
+    if (k_raw.empty() && v_raw.empty()) {
+        const char* p = parse(kv_raw);
+        if (!p) return {};
+        int bits = 0;
+        if (parse_kvarn_width(p, bits)) return {true, "kvarn", bits, bits};
+        return {true, p, 0, 0};
+    }
+    std::string_view ks = k_raw, vs = v_raw;
+    if (ks.empty() || vs.empty()) {
+        const char* base = kv_raw.empty() ? nullptr : parse(kv_raw);
+        if (!base || std::string_view(base) == "auto" || std::string_view(base) == "k8v4") return {};
+        if (ks.empty()) ks = base;
+        if (vs.empty()) vs = base;
+    }
+    const char* kf = parse(ks);
+    const char* vf = parse(vs);
+    if (!kf || !vf) return {};
+    const std::string_view ksv(kf), vsv(vf);
+    if (ksv == "auto" || vsv == "auto" || ksv == "k8v4" || vsv == "k8v4") return {};
+    int kb = 0, vb = 0;
+    const bool kk = parse_kvarn_width(ksv, kb);
+    const bool vk = parse_kvarn_width(vsv, vb);
+    if (kk || vk) {
+        if (!kk || !vk) return {};
+        return {true, "kvarn", kb, vb};
+    }
+    if (ksv == vsv) return {true, kf, 0, 0};
+    if (ksv == "int8" && vsv == "q4_0") return {true, "k8v4", 0, 0};
+    return {};
+}
+
 constexpr bool is_tail_option(std::string_view s) noexcept {
-    return s == "--kv-tail" || s == "--kv-pt";
+    return s == "--kv-tail";
 }
 
 constexpr bool parse_tail(std::string_view s, std::int64_t& out) noexcept {
@@ -88,6 +141,11 @@ constexpr bool parse_tail(std::string_view s, std::int64_t& out) noexcept {
 constexpr const char* tail_environment(const char* tundra, const char* strata) noexcept {
     if (tundra && *tundra) return tundra;
     return strata && *strata ? strata : "0";
+}
+
+constexpr const char* side_environment(const char* tundra, const char* strata) noexcept {
+    if (tundra && *tundra) return tundra;
+    return strata && *strata ? strata : "";
 }
 
 constexpr const char* environment(const char* tundra, const char* strata) noexcept {

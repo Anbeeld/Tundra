@@ -63,20 +63,13 @@ KV_ALIASES = {"f16": "fp16", "fp8_e4m3": "fp8", "e4m3": "fp8", "int8": "q8", "q8
 #: Bits one stored value takes. auto has no entry: the engine decides.
 KV_BITS = {"fp16": 16, "bf16": 16, "fp8": 8, "q8": 8, "q4": 4}
 # A 768-byte header per 16,384 values adds 0.375 bits per value.
-KVARN_BITS = {}
-for k in range(2, 9):
-    for v in range(2, 9):
-        pair = f"k{k}v{v}"
-        canonical = f"kvarn{k}" if k == v else f"kvarn_{pair}"
-        KVARN_BITS[canonical] = (k + v) / 2.0 + 0.375
-        if k == v:
-            KV_ALIASES[f"kvarn_{pair}"] = canonical
-        if pair != "k8v4":  # reserved for the native hybrid layout
-            KV_ALIASES[pair] = canonical
+KVARN_BITS = {f"kvarn{bits}": bits + 0.375 for bits in range(2, 9)}
 KV_TYPES += tuple(KVARN_BITS)
 KV_BITS.update(KVARN_BITS)
-#: The run config key that names the format.
+#: The run config keys that name the format.
 KV_KEY = "kv_type"
+K_KEY = "k_type"
+V_KEY = "v_type"
 CAPABILITIES = ("vision", "prompt_cache", "tools", "thinking")
 
 ENV_PREFIX = "TUNDRA_"
@@ -85,7 +78,9 @@ LEGACY_ENV_PREFIX = "STRATA_"
 COMMANDS = ("serve",)
 #: The variables this module owns, without their prefix.
 ENV_NAMES = ("PARALLEL", "TP", "EP", "OFFLOAD", "EXPERT_PREDICTOR", "CVEC", "CVEC_LAYERS", "SPECDEC",
-             "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE", "KV_TYPE", "KV_TYPE_FLAG", "KV_TAIL", "KV_TAIL_FLAG")
+             "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE",
+             "KV_TYPE", "KV_TYPE_FLAG", "K_TYPE", "K_TYPE_FLAG", "V_TYPE", "V_TYPE_FLAG",
+             "KV_TAIL", "KV_TAIL_FLAG")
 
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _PLUGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::.+)?", re.DOTALL)
@@ -93,9 +88,9 @@ _FLOAT32_MAX = 3.4028234663852886e38
 _INTEGER = re.compile(r"[+-]?\d+")
 _VALUE_FLAGS = ("--tp", "--ep", "--offload", "--expert-predictor", "--cvec", "--cvec-scale", "--cvec-layers",
                 "--specdec", "--router-plugin", "--looped-adapter", "--max-context", "--context",
-                "--kv-type", "--kv", "--kv-tail", "--kv-pt")
+                "--kv-type", "--kv", "--k-type", "--k", "--v-type", "--v", "--kv-tail")
 #: Two spellings of one flag: the value is kept under the first.
-_ALIASES = {"--context": "--max-context", "--kv": "--kv-type", "--kv-pt": "--kv-tail"}
+_ALIASES = {"--context": "--max-context", "--kv": "--kv-type", "--k": "--k-type", "--v": "--v-type"}
 #: The largest context the engine's parser reads (a C int).
 _INT_MAX = 2**31 - 1
 #: Flags that change the --cvec written before them.
@@ -128,9 +123,10 @@ modular engine options (every model family):
                                and the engine's rule. The flag wins over the profile's
                                "kv_type", which wins over TUNDRA_KV_TYPE, which wins
                                over STRATA_KV_TYPE
-                               KVarN: kvarn2..kvarn8 or kvarn_kKvV (K,V 2..8),
-                               e.g. kvarn_k6v4 or k6v4 (k8v4 is reserved)
-  --kv-tail N, --kv-pt N       exact KV tokens (default 0, TUNDRA_KV_TAIL or STRATA_KV_TAIL)
+                               KVarN: kvarn2..kvarn8 (sets both K and V)
+  --k-type FORMAT, --k FORMAT  key KV cache format for asymmetric pairs (TUNDRA_K_TYPE)
+  --v-type FORMAT, --v FORMAT  value KV cache format for asymmetric pairs (TUNDRA_V_TYPE)
+  --kv-tail N                  exact KV tokens (default 0, TUNDRA_KV_TAIL or STRATA_KV_TAIL)
   --no-vision --no-prompt-cache --no-tools --no-thinking
                                switch off what is on by default when the model supports it
                                (TUNDRA_DISABLE=vision,prompt-cache,tools,thinking)
@@ -187,6 +183,12 @@ class ModularConfig:
     kv_tail: int = 0
     kv_tail_flag: bool = False
     kv_tail_origin: str = ""
+    k_type: str = ""
+    k_type_flag: bool = False
+    k_type_origin: str = ""
+    v_type: str = ""
+    v_type_flag: bool = False
+    v_type_origin: str = ""
     kv_type: str = "auto"               # a word of KV_TYPES; auto keeps what the profile sets
     kv_type_flag: bool = False          # --kv-type was typed: it then wins over the run config's "kv_type"
     kv_type_origin: str = ""            # the variable the format came from (TUNDRA_KV_TYPE or STRATA_KV_TYPE), when one did
@@ -246,6 +248,14 @@ class ModularConfig:
             values["KV_TAIL"] = str(self.kv_tail)
         if self.kv_tail_flag:
             values["KV_TAIL_FLAG"] = "1"
+        if self.k_type and (self.k_type_flag or not self.k_type_origin):
+            values["K_TYPE"] = self.k_type
+        if self.k_type_flag:
+            values["K_TYPE_FLAG"] = "1"
+        if self.v_type and (self.v_type_flag or not self.v_type_origin):
+            values["V_TYPE"] = self.v_type
+        if self.v_type_flag:
+            values["V_TYPE_FLAG"] = "1"
         if self.kv_type_flag:                               # `--kv-type auto` too: it replaces the run config's key
             values["KV_TYPE_FLAG"] = "1"
         disabled = [name.replace("_", "-") for name in CAPABILITIES if not getattr(self, name)]
@@ -256,6 +266,10 @@ class ModularConfig:
             out.update({LEGACY_ENV_PREFIX + key: value for key, value in values.items()})
         if self.kv_tail_origin:
             out[self.kv_tail_origin] = str(self.kv_tail)
+        if self.k_type and self.k_type_origin and "K_TYPE" not in values:
+            out[self.k_type_origin] = self.k_type
+        if self.v_type and self.v_type_origin and "V_TYPE" not in values:
+            out[self.v_type_origin] = self.v_type
         if named and "KV_TYPE" not in values:               # a variable's own word stays under its own name: the start names it
             out[self.kv_type_origin] = named
         return out
@@ -287,6 +301,10 @@ class ModularConfig:
             argv += ["--max-context", str(self.max_context)]
         if self.kv_type != "auto" or self.kv_type_flag:
             argv += ["--kv-type", self.kv_type]
+        if self.k_type:
+            argv += ["--k-type", self.k_type]
+        if self.v_type:
+            argv += ["--v-type", self.v_type]
         if self.kv_tail or self.kv_tail_flag:
             argv += ["--kv-tail", str(self.kv_tail)]
         argv += [flag for flag, name in _SWITCHES.items() if not getattr(self, name)]
@@ -361,11 +379,16 @@ def family_errors(family: str, config: "ModularConfig") -> list:
         errors.append(f"{flag}: {name} does not take it: {why}")
 
     if not rules.extended_kv:
-        if config.kv_type in KVARN_BITS:
+        if config.kv_type in KVARN_BITS or config.k_type in KVARN_BITS or config.v_type in KVARN_BITS:
             refuse(f"--kv-type {config.kv_type}", "KVarN is unsupported")
+        if config.k_type or config.v_type:
+            refuse("--k-type/--v-type", "asymmetric KV is unsupported")
         if config.kv_tail or config.kv_tail_flag:
             refuse("--kv-tail", "Precision Tail is unsupported")
-    if config.kv_tail and config.kv_type in ("fp16", "bf16"):
+    if config.k_type and config.v_type and config.k_type != config.v_type:
+        if (config.k_type, config.v_type) == ("q8", "q4") and family != "qwen4":
+            refuse("--k-type q8 --v-type q4", "hybrid k8v4 is only supported on Qwen4")
+    if config.kv_tail and config.kv_type in ("fp16", "bf16") and not (config.k_type or config.v_type):
         refuse("--kv-tail", "requires a compressed KV format")
     if config.parallel == "hybrid":
         refuse("--parallel hybrid", rules.notes.get("hybrid") or rules.notes.get("ep") or rules.multi_gpu
@@ -420,8 +443,37 @@ def kv_type(text):
 
 
 def kv_expected() -> str:
-    """The words a refusal lists: auto, fp16, bf16, fp8, q8, q4."""
-    return ", ".join(word for word in KV_TYPES if word not in KVARN_BITS) + ", kvarn2..kvarn8, kvarn_kKvV (K,V 2..8)"
+    """The words a refusal lists: auto, fp16, bf16, fp8, q8, q4, kvarn2..kvarn8."""
+    return ", ".join(word for word in KV_TYPES if word not in KVARN_BITS) + ", kvarn2..kvarn8"
+
+
+def kv_pair_label(k_word: str, v_word: str) -> str:
+    return k_word if k_word == v_word else f"{k_word}/{v_word}"
+
+
+def kv_pair_bits(k_word: str, v_word: str):
+    kb, vb = KV_BITS.get(k_word), KV_BITS.get(v_word)
+    return (kb + vb) / 2.0 if kb is not None and vb is not None else None
+
+
+def resolve_kv_pair(kv_word: str, k_word: str = "", v_word: str = ""):
+    """Resolve (kv_type, k_type, v_type) into (k_word, v_word) or raise ValueError."""
+    if not k_word and not v_word:
+        return kv_word, kv_word
+    ks = k_word or (kv_word if kv_word and kv_word != "auto" else "")
+    vs = v_word or (kv_word if kv_word and kv_word != "auto" else "")
+    if not ks or not vs:
+        raise ValueError("specify both --k-type and --v-type, or set --kv-type alongside one side")
+    if ks == "auto" or vs == "auto":
+        raise ValueError("--k-type and --v-type cannot be 'auto'")
+    kk, vk = ks in KVARN_BITS, vs in KVARN_BITS
+    if kk or vk:
+        if not (kk and vk):
+            raise ValueError(f"cannot mix KVarN and non-KVarN sides ({ks}, {vs})")
+        return ks, vs
+    if ks == vs or (ks, vs) == ("q8", "q4"):
+        return ks, vs
+    raise ValueError(f"unsupported asymmetric KV pair ({ks}, {vs})")
 
 
 def kv_variable(environ):
@@ -586,6 +638,8 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
     given = {}                          # flag -> its last value
     typed = {}                          # flag -> the spelling that was typed (--context for --max-context)
     formats = []                        # every --kv-type and --kv, in order: (the spelling, its value)
+    k_formats = []
+    v_formats = []
     vectors = None                      # --cvec, in order: [text, scale or None, (first, last) or None]
     switches = set()
     rest = []
@@ -653,6 +707,10 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
             typed[_ALIASES.get(flag, flag)] = flag
             if _ALIASES.get(flag, flag) == "--kv-type":
                 formats.append((flag, value))
+            elif _ALIASES.get(flag, flag) == "--k-type":
+                k_formats.append((flag, value))
+            elif _ALIASES.get(flag, flag) == "--v-type":
+                v_formats.append((flag, value))
             elif _ALIASES.get(flag, flag) == "--kv-tail":
                 try:
                     config.kv_tail = kv_tail(value)
@@ -726,6 +784,34 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
         elif found:
             config.kv_type, config.kv_type_flag = word, flagged
             config.kv_type_origin = "" if flagged else found[0]
+    for side_flag, side_formats, suffix, attr in (
+        ("--k-type", k_formats, "K_TYPE", "k_type"),
+        ("--v-type", v_formats, "V_TYPE", "v_type"),
+    ):
+        if side_formats:
+            for origin, text in side_formats:
+                word = kv_type(text)
+                if word is None or word == "auto":
+                    read.fail(origin, f"one of {kv_expected()} (excluding auto) is expected, got '{text}'")
+                else:
+                    setattr(config, attr, word)
+                    setattr(config, attr + "_flag", True)
+        else:
+            found = _env(environ, suffix)
+            if found:
+                word = kv_type(found[1])
+                if word is None or word == "auto":
+                    read.fail(found[0], f"one of {kv_expected()} (excluding auto) is expected, got '{found[1]}'")
+                else:
+                    flagged = _marked(environ, suffix + "_FLAG")
+                    setattr(config, attr, word)
+                    setattr(config, attr + "_flag", flagged)
+                    setattr(config, attr + "_origin", "" if flagged else found[0])
+    if (config.k_type or config.v_type) and not read.errors:
+        try:
+            resolve_kv_pair(config.kv_type, config.k_type, config.v_type)
+        except ValueError as exc:
+            read.fail("--k-type/--v-type", str(exc))
     if vectors is not None:             # the command line replaces TUNDRA_CVEC and TUNDRA_CVEC_LAYERS
         for text, scale, layers in vectors:
             vec = read.cvec("--cvec", text, check_files)

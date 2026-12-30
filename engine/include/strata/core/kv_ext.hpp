@@ -72,11 +72,15 @@ inline KvExtCapability validate_kv_ext_capability(const KvExtConfig& c, std::str
     if (c.pt_tokens < 0 || c.pt_tokens > INT32_MAX || c.sink_tokens != 0 || (c.sinkhorn_iters != 8 && c.sinkhorn_iters != 16))
         return {false, "invalid precision tail, sink or Sinkhorn iteration count"};
     if (c.is_kvarn_codec()) {
-        int k, v;
-        if (!kv_type::parse_kvarn_bits(format, k, v) || k != c.k_bits || v != c.v_bits)
+        if (c.k_bits < 2 || c.k_bits > 8 || c.v_bits < 2 || c.v_bits > 8)
+            return {false, "invalid KVarN bit widths"};
+        int w = 0;
+        const bool sym_match = kv_type::parse_kvarn_width(format, w) && w == c.k_bits && w == c.v_bits;
+        if (format != "kvarn" && !sym_match)
             return {false, "KVarN format and bit widths disagree"};
-        if (!kv_ext_kvarn_pair_compiled(k, v))
-            return {false, std::string(format) + " unavailable in pair set " + kv_ext_kvarn_pair_set_name()};
+        if (!kv_ext_kvarn_pair_compiled(c.k_bits, c.v_bits))
+            return {false, std::string(kv_type::kvarn_pair_label(c.k_bits, c.v_bits)) +
+                    " unavailable in pair set " + kv_ext_kvarn_pair_set_name()};
     } else if (c.codec != KvExtCodec::Standard || c.k_bits || c.v_bits ||
                (format != "fp8" && format != "int8" && format != "q4_0" && format != "k8v4")) {
         return {false, "unsupported extended KV format"};

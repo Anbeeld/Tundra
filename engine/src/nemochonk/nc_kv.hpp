@@ -117,21 +117,31 @@ static inline std::string nc_kv_env(const std::optional<std::string>& cli = {}, 
 }
 
 inline bool nc_parse_kv_ext(std::string_view name, std::string_view tail, NcKvType& type,
-                            NcKvExtConfig& ext, bool portable_long = false, bool split = true) {
-    const char* parsed = core::kv_type::parse(name);
+                            NcKvExtConfig& ext, bool portable_long = false, bool split = true,
+                            std::string_view k_raw = "", std::string_view v_raw = "") {
+    const auto pair = core::kv_type::resolve_pair(name, k_raw, v_raw);
     int64_t n;
-    if (!parsed || !core::kv_type::parse_tail(tail,n) || n > INT32_MAX) return false;
-    ext = {0,0,int(n)};
-    const std::string_view fmt(parsed);
-    if (core::kv_type::parse_kvarn_bits(fmt,ext.k,ext.v)) type = NcKvType::KVarN;
-    else if (fmt == "auto") type = portable_long ? NcKvType::Q8_0 : NcKvType::BF16;
-    else if (fmt == "bf16") type = NcKvType::BF16;
-    else if (fmt == "fp16") type = NcKvType::FP16;
-    else if (fmt == "fp8") type = NcKvType::FP8;
-    else if (fmt == "int8") type = NcKvType::Q8_0;
-    else if (fmt == "q4_0") type = NcKvType::Q4_0;
+    if (!pair.ok || !core::kv_type::parse_tail(tail, n) || n > INT32_MAX) return false;
+    const std::string_view fmt(pair.format);
+    NcKvType parsed_type{};
+    if (pair.k_bits) parsed_type = NcKvType::KVarN;
+    else if (fmt == "auto") parsed_type = portable_long ? NcKvType::Q8_0 : NcKvType::BF16;
+    else if (fmt == "bf16") parsed_type = NcKvType::BF16;
+    else if (fmt == "fp16") parsed_type = NcKvType::FP16;
+    else if (fmt == "fp8") parsed_type = NcKvType::FP8;
+    else if (fmt == "int8") parsed_type = NcKvType::Q8_0;
+    else if (fmt == "q4_0") parsed_type = NcKvType::Q4_0;
     else return false;
-    return ext.supports(type,split);
+    type = parsed_type;
+    ext = {pair.k_bits, pair.v_bits, int(n)};
+    return ext.supports(type, split);
+}
+
+inline std::string nc_side_env(const std::optional<std::string>& cli, bool info,
+                               const char* tundra, const char* strata) {
+    if (cli) return *cli;
+    if (info) return "";
+    return core::kv_type::side_environment(std::getenv(tundra), std::getenv(strata));
 }
 
 inline bool nc_parse_kv(std::string_view name, NcKvType& type, bool portable_long = false) {
