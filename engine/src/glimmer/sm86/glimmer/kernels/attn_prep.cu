@@ -174,6 +174,39 @@ __global__ void commit_tree_kv_regular_kernel(
         dst[size_t(dst_slot)*row_words+w]=src[size_t(src_r)*row_words+w];
     }
 }
+// Quantize the rotated BF16 rows eagerly. This also handles local RoPE keys.
+__global__ void overlay(Cache c,ExtendedLayer a) {
+    if(c.error && *c.error)return;
+    using Config=strata::glimmer::GlimmerKvExtConfig;
+    int t=*c.pos+blockIdx.y,h=blockIdx.x,side=blockIdx.z,i=threadIdx.x;
+    int dst=t%a.standard_cap*2+h;
+    float x=float(static_cast<B*>(side?a.exact[1]:a.exact[0])[(t%a.ring*2+h)*128+i]);
+    auto p=side?a.tiles[1]:a.tiles[0];
+    if(a.cfg.standard==Config::Q4)
+        pack(reinterpret_cast<KV32*>(p)[dst*4+i/32],x);
+    else if(a.cfg.standard==Config::Q8)
+        pack(reinterpret_cast<KV32x8*>(p)[dst*4+i/32],x);
+    else {
+        __shared__ float peaks[4];
+        float v=fabsf(x);
+        for(int d=16;d;d/=2)v=fmaxf(v,__shfl_xor_sync(~0u,v,d));
+        if(i%32==0)peaks[i/32]=v;
+        __syncthreads();
+        float m=fmaxf(fmaxf(peaks[0],peaks[1]),fmaxf(peaks[2],peaks[3]));
+        float scale=fmaxf(m*(1.f/kFp8E4M3Max),1e-30f);
+        auto& cell=reinterpret_cast<KV128Fp8*>(p)[dst];
+        if(!i)cell.scale=scale;
+        cell.bits[i]=fp8_e4m3_from_f32(__fdiv_rn(x,scale));
+    }
+}
+void prepare_extended(Cache c,ExtendedLayer a,int rows,B* q,const B* k,const B* v,cudaStream_t s) {
+    c.k=a.exact[0]; c.v=a.exact[1];
+    c.exact_ring=a.ring;
+    c.fmt=KvFormat::Bf16;
+    prepare(c,rows,q,k,v,s);
+    if(!a.cfg.k && !a.native_exact)
+        overlay<<<dim3(2,rows,2),128,0,s>>>(c,a);
+}
 void prepare(Cache c,int rows,B *q,const B *k,const B *v,cudaStream_t stream){
     dim3 grid(c.heads/4+(c.global?c.kv():1),rows);
     if(c.global)prep<true><<<grid,128,0,stream>>>(c,q,k,v);

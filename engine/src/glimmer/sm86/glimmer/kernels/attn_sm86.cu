@@ -372,6 +372,11 @@ void run(Cache c,int m,int chunk,const B *q,Partial *p,cudaStream_t stream) {
 }
 void attention(Cache c,int m,int chunk,const B *q,const B *gate,B *out,
                Partial *p,Quant z,cudaStream_t stream) {
+    if(c.fmt==KvFormat::Extended){
+        attention_extended(c,m,q,gate,out,stream);
+        if(z.a||z.amax)post<8><<<m,512,0,stream>>>(out,z);
+        return;
+    }
     chunk=unified_chunk(c,chunk);
     static const bool ordered=std::getenv("GLIMMER_STRICT_FP32")!=nullptr;
     // One query row has no parallelism besides its splits. Spread them over

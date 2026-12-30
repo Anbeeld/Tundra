@@ -84,6 +84,21 @@ float host_f16_bits_to_f32(uint16_t h) {
 float host_f16_round(float f) { return host_f16_bits_to_f32(host_f32_to_f16_bits(f)); }
 
 void test_parser_and_env() {
+    for (int devices : {1, 2}) {
+        auto kv = resolve_kv_choice("q4", nullptr, nullptr, nullptr);
+        ExtConfig ext;
+        require(resolve_extended(kv, ext, "128", devices) == (devices == 1),
+                "extended KV requires one SM86 rank");
+    }
+    {
+        auto kv = resolve_kv_choice(nullptr, nullptr, nullptr, nullptr);
+        ExtConfig ext;
+        require(resolve_extended(kv, ext, "128", 1, "kvarn6", "kvarn4") && ext.k == 6 && ext.v == 4,
+                "asymmetric --k-type/--v-type resolves KVarN 6/4");
+        auto bad = resolve_kv_choice("kvarn_k6v4", nullptr, nullptr, nullptr);
+        ExtConfig ext2;
+        require(!resolve_extended(bad, ext2, "0", 1), "legacy combined kvarn_k6v4 rejected");
+    }
     struct Case {
         const char* text;
         KvChoice expected;

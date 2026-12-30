@@ -203,6 +203,11 @@ __global__ void offset(int *dst,const int *src,int skip){*dst=*src+skip;}
 void long_fa(Cache,int,B*,B*,B*,const B*,B*,cudaStream_t);
 #endif
 void prefill_attention(Cache c,int m,int chunk,Workspace& w,Quant z,cudaStream_t st){
+    if(c.fmt==KvFormat::Extended){
+        prepare_extended(c,*static_cast<ExtendedLayer*>(c.k),m,w.q,w.k,w.v,st);
+        attention(c,m,chunk,w.q,w.gate,w.x,w.partial,z,st);
+        return;
+    }
     if(!w.cursor)throw std::invalid_argument("wide prefill cursor");
     // The 2176-position ring must hold both the preceding 2047 keys and
     // the new rows until attention finishes. Global KV is not circular.

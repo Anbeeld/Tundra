@@ -427,6 +427,7 @@ else()
   )
   set(_glimmer_gpu_srcs
     glimmer_engine.cu
+    glimmer_kv_kvarn_enc.cu
     nc_kquant_kernels.cu
     glimmer_vision_cuda.cu
     ${_glimmer_volta_srcs}
@@ -512,7 +513,15 @@ if(STRATA_BUILD_TESTS)
   add_test(NAME glimmer_protocol_tests COMMAND glimmer_protocol_tests)
 endif()
 
+if(NOT STRATA_ENABLE_HIP)
+  set_source_files_properties(glimmer_kv_kvarn_enc.cu PROPERTIES COMPILE_OPTIONS "--fmad=false")
+  target_compile_definitions(strata-glimmer PRIVATE GLIMMER_KV_EXT=1)
+endif()
 if(STRATA_BUILD_TESTS AND NOT STRATA_ENABLE_HIP)
+  add_executable(glimmer_kv_ext_test glimmer_kv_ext_test.cu glimmer_kv_kvarn_enc.cu)
+  target_include_directories(glimmer_kv_ext_test PRIVATE ${_glimmer_includes})
+  target_link_libraries(glimmer_kv_ext_test PRIVATE CUDA::cudart)
+  add_test(NAME glimmer_kv_ext_test COMMAND glimmer_kv_ext_test)
   add_executable(glimmer_unit_tests
     tests/glimmer_unit_tests.cu
     glimmer_vision.cpp

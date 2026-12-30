@@ -115,6 +115,8 @@ void Engine::shadow(int m,cudaStream_t s,bool output,bool is_prefill,const draft
         kv.shadow_k=tree?w.shadow_keys[i]:nullptr;
         kv.shadow_v=tree?w.shadow_values[i]:nullptr;
         kv.tree=tree;
+        if(kv.fmt==KvFormat::Extended)
+            static_cast<ExtendedLayer*>(kv.k)->accepted=&w.state->accepted;
         linear.project(Op::qkvg,i,m,hidden,w,s);
         linear.mark("attn");
         bool tp=c.heads<32;
@@ -128,7 +130,9 @@ void Engine::shadow(int m,cudaStream_t s,bool output,bool is_prefill,const draft
                        [&](const Means& p){return linear.gather(m,w,p,s);});
         else if(m>128)prefill_attention(kv,m,c.chunk,w,z,s);
         else{
-            prepare(kv,m,w.q,w.k,w.v,s);
+            if(kv.fmt==KvFormat::Extended)
+                prepare_extended(kv,*static_cast<ExtendedLayer*>(kv.k),m,w.q,w.k,w.v,s);
+            else prepare(kv,m,w.q,w.k,w.v,s);
             attention(kv,m,c.chunk,w.q,w.gate,w.x,w.partial,z,s);
         }
         linear.mark("verify");
@@ -192,7 +196,22 @@ void Engine::commit_tree(const int *committed_count,const int8_t *path_indices,
     }
     finish(w.state,0,commit_k,false,s);
 }
-void Engine::commit(const int *k,cudaStream_t s) {finish(w.state,0,k,false,s);}
-void Engine::commit(int k,cudaStream_t s) {finish(w.state,k,nullptr,false,s);}
+static void publish(Workspace& w,cudaStream_t s) {
+    if(w.kv_fmt!=KvFormat::Extended)return;
+    for(auto ptr:w.keys){
+        auto a=*static_cast<ExtendedLayer*>(ptr);
+        a.accepted=&w.state->accepted;
+        a.error=&w.state->error;
+        commit_extended(a,&w.state->pos,s);
+    }
+}
+void Engine::commit(const int *k,cudaStream_t s) {
+    finish(w.state,0,k,false,s);
+    publish(w,s);
+}
+void Engine::commit(int k,cudaStream_t s) {
+    finish(w.state,k,nullptr,false,s);
+    publish(w,s);
+}
 void Engine::rollback(cudaStream_t s) {finish(w.state,0,nullptr,true,s);}
 }

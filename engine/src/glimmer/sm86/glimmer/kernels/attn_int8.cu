@@ -1,4 +1,6 @@
 #include "glimmer/kernels/attn_mean.cuh"
+#include "kv_quant.cuh"
+#include "../../../glimmer_kv_ext_attn.cuh"
 #include <algorithm>
 #include <cuda_fp16.h>
 #include <stdexcept>
@@ -842,6 +844,14 @@ __global__ void finish(Means a,const B* gate,B* out){
 }
 void check(cudaError_t e){if(e)throw std::runtime_error(cudaGetErrorString(e));}
 } // namespace
+
+// Extended rows retain the exact suffix and cannot use the packed IMMA layout.
+void attention_extended(Cache c,int rows,const B* q,const B* gate,B* out,cudaStream_t st) {
+    auto a=*static_cast<ExtendedLayer*>(c.k);
+    a.error=c.error;
+    auto rc=strata::glimmer::ext::launch(a,ExtendedIO{q,gate,out},c.pos,rows,st);
+    if(rc!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(rc));
+}
 
 void attention8(Attention a,int rows,B* q,const B* k,const B* v,const B* gate,B* out,
                 Mean* p,int cells,cudaStream_t st,const Gather& gather_all){

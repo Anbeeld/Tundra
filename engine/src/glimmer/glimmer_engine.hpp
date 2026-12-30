@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include "glimmer_kv_ext.hpp"
+
 namespace strata::glimmer {
 
 struct SampleOptions {
@@ -76,6 +78,7 @@ struct GlimmerEngineOptions {
     std::string draft_gguf;
     int gpus = 1;
     int max_context = 131072;
+    GlimmerKvExtConfig kv_ext;
     KvMode kv_mode = KvMode::Auto;          // Global layer KV format (Auto picks optimal per VRAM/arch)
     KvMode swa_kv_mode = KvMode::Auto;      // Local SWA layer KV format (Auto = FP16, or Q8_0 on high-C pressure)
     bool elastic = false;
@@ -235,6 +238,17 @@ public:
                              std::vector<int32_t>& out_top_ids,
                              std::vector<float>& out_top_logits,
                              std::vector<float>& out_lse);
+
+#ifdef GLIMMER_KV_EXT
+    // A row sink receives vocabulary-order FP32 logits instead of materialized top-k arrays.
+    bool eval_teacher_forced(const std::vector<int32_t>& prompt_ids,
+                             const std::vector<int32_t>& cont_ids,
+                             int tf_count, int top_k,
+                             std::vector<int32_t>& out_top_ids,
+                             std::vector<float>& out_top_logits,
+                             std::vector<float>& out_lse,
+                             const std::function<bool(const float*, int)>& write_row);
+#endif
 
     // ---- Multi-request C1..C64 continuous batching API (Shared Paged CoW KV + Bucketed CUDA Graphs) ----
     // Admit and prefill a request into `slot` (0 <= slot < batch_slots()). Emits first token in out_first_token.

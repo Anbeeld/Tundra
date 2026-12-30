@@ -6,6 +6,7 @@
 #include <cstdint>
 #include "kv_fp8_codec.cuh"
 #include "glimmer/draft/tree_plan.hpp"
+#include "../../../glimmer_kv_ext.hpp"
 
 namespace glimmer::target {
 using B = __nv_bfloat16;
@@ -15,6 +16,7 @@ enum class KvFormat : int {
     Fp8  = 2,
     Bf16 = 3,
     Fp16 = 4,
+    Extended = 5,
 };
 struct alignas(4) KV32 {
     unsigned char bits[16];
@@ -45,6 +47,7 @@ struct alignas(4) KV128Fp8 {
 static_assert(sizeof(KV128Fp8)==132);
 __host__ __device__ inline size_t kv_global_head_bytes(KvFormat fmt) noexcept {
     switch (fmt) {
+        case KvFormat::Extended: return 0;
         case KvFormat::Q4:   return 80;
         case KvFormat::Int8: return 144;
         case KvFormat::Fp8:  return sizeof(KV128Fp8);
@@ -72,14 +75,19 @@ struct Cache {
     KvFormat fmt=KvFormat::Q4; // global KV storage format
     void *shadow_k=nullptr,*shadow_v=nullptr; // staged tree KV [M, kv_heads]
     const draft::TreePlan *tree=nullptr; // non-null during tree verification
+    int exact_ring=0;
     __host__ __device__ KvFormat resolved_fmt() const {
         return fmt != KvFormat::Q4 ? fmt : (wide ? KvFormat::Int8 : KvFormat::Q4);
     }
     __host__ __device__ int kv() const { return heads==32 ? 2 : 1; }
     __host__ __device__ int index(int t,int h) const {
-        return (global?t:t%ring)*kv()+h;
+        return (exact_ring?t%exact_ring:global?t:t%ring)*kv()+h;
     }
 };
+using ExtendedLayer = strata::glimmer::GlimmerLayerKvExt;
+void commit_extended(ExtendedLayer,const int*,cudaStream_t);
+void attention_extended(Cache,int,const B*,const B*,B*,cudaStream_t);
+void prepare_extended(Cache,ExtendedLayer,int,B*,const B*,const B*,cudaStream_t);
 // Gate logits remain BF16 until merge. q is normalized/rotated in place.
 void prepare(Cache,int rows,B *q,const B *k,const B *v,cudaStream_t);
 // Copy accepted non-contiguous tree KV entries from shadow buffers into the committed cache.
