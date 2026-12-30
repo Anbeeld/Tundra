@@ -41,7 +41,8 @@ static_assert(static_cast<int>(SpecDecKind::Auto) == 0 && static_cast<int>(SpecD
               static_cast<int>(SpecDecKind::DFlash2) == 2 && static_cast<int>(SpecDecKind::DFly) == 3 &&
               static_cast<int>(SpecDecKind::DSpark) == 4 && static_cast<int>(SpecDecKind::MTP) == 5);
 
-static_assert(std::is_aggregate_v<ControlVecSpec> && std::is_aggregate_v<CapabilityDefaults> &&
+static_assert(std::is_aggregate_v<ControlVecSpec> && std::is_aggregate_v<LoraSpec> &&
+              std::is_aggregate_v<CapabilityDefaults> &&
               std::is_aggregate_v<ExecutionConfig> && std::is_aggregate_v<ModelCapabilities> &&
               std::is_aggregate_v<RuntimeContext>);
 static_assert(std::is_same_v<decltype(ControlVecSpec::path), std::string> &&
@@ -407,6 +408,60 @@ void test_control_vectors() {
     CHECK(has_text(validate(config, false), "a file is expected"));
     config.control_vectors[0] = {"a.gguf", 1.0f, 5, 2};
     CHECK(has_text(validate(config, false), "FIRST:LAST"));
+}
+
+void test_lora(const TempDir& tmp) {
+    LoraSpec spec;
+    std::string error;
+    CHECK(parse_lora_spec("fix.lora.gguf", spec, error) && spec.path == "fix.lora.gguf" &&
+          spec.scale == 1.0f && !spec.scale_explicit);
+    CHECK(parse_lora_spec("fix.lora.gguf:1.0", spec, error) && spec.path == "fix.lora.gguf" &&
+          spec.scale == 1.0f && spec.scale_explicit);
+    CHECK(parse_lora_spec("fix.lora.gguf:0", spec, error) && spec.scale == 0.0f && spec.scale_explicit);
+    CHECK(parse_lora_spec("fix.lora.gguf:-0", spec, error) && spec.scale == 0.0f && !std::signbit(spec.scale));
+    CHECK(parse_lora_spec("fix.lora.gguf:-0.75", spec, error) && spec.scale == -0.75f && spec.scale_explicit);
+    CHECK(parse_lora_spec("C:\\lora\\fix.lora.gguf", spec, error) && spec.path == "C:\\lora\\fix.lora.gguf" &&
+          spec.scale == 1.0f && !spec.scale_explicit);
+    CHECK(parse_lora_spec("C:\\lora\\fix.lora.gguf:0.5", spec, error) && spec.path == "C:\\lora\\fix.lora.gguf" &&
+          spec.scale == 0.5f && spec.scale_explicit);
+    CHECK(parse_lora_spec("C:fix.lora.gguf", spec, error) && spec.path == "C:fix.lora.gguf" && !spec.scale_explicit);
+    CHECK(!parse_lora_spec("", spec, error) && !parse_lora_spec(":0.5", spec, error));
+    CHECK(!parse_lora_spec("a.gguf:", spec, error) && !parse_lora_spec("a.gguf:nan", spec, error));
+    CHECK(!parse_lora_spec("a.gguf:inf", spec, error) && !parse_lora_spec("a.gguf:1e99", spec, error));
+    CHECK(!parse_lora_spec("a.gguf:1e-50", spec, error) && !parse_lora_spec("a.gguf:-1e-50", spec, error));
+    CHECK(parse_lora_spec("a.gguf:0.0", spec, error) && spec.scale == 0.0f);
+    CHECK(!parse_lora_spec("a;b.gguf", spec, error));
+
+    const ParseResult r = parse({"--lora", "a.gguf", "--lora=b.gguf:0.5", "--lora", "c.gguf:0", "--lora", "d.gguf:1.0"});
+    CHECK(r.ok() && r.config.lora_adapters.size() == 4);
+    CHECK(r.config.lora_adapters[0].path == "a.gguf" && !r.config.lora_adapters[0].scale_explicit);
+    CHECK(r.config.lora_adapters[1].path == "b.gguf" && r.config.lora_adapters[1].scale == 0.5f);
+    CHECK(r.config.lora_adapters[2].path == "c.gguf" && r.config.lora_adapters[2].scale == 0.0f);
+    CHECK(r.config.lora_adapters[3].path == "d.gguf" && r.config.lora_adapters[3].scale == 1.0f &&
+          r.config.lora_adapters[3].scale_explicit);
+
+    const std::vector<std::string> argv = to_argv(r.config);
+    CHECK((argv == std::vector<std::string>{"--lora", "a.gguf", "--lora", "b.gguf:0.5",
+                                            "--lora", "c.gguf:0", "--lora", "d.gguf:1"}));
+    Env env;
+    for (const auto& [name, value] : to_environment(r.config)) env[name] = value;
+    CHECK(env["TUNDRA_LORA"] == "a.gguf:1;b.gguf:0.5;c.gguf:0;d.gguf:1");
+    CHECK(env["TUNDRA_LORA_SCALE_FLAG"] == "0;1;1;1");
+    const ParseResult back = parse({}, env);
+    CHECK(back.ok() && to_argv(back.config) == argv);
+    CHECK(parse({"--lora", "cli.gguf"}, env).config.lora_adapters.size() == 1);
+    CHECK(parse({}, {{"STRATA_LORA", "legacy.gguf:-0.25"}}).config.lora_adapters[0].scale == -0.25f);
+
+    CHECK(has_error(parse({"--lora"}), "--lora: a value is expected"));
+    CHECK(has_error(parse({"--lora", "bad.bin"}), "--lora: a .gguf file is expected"));
+    CHECK(has_error(parse({"--lora", "a.gguf:nan"}), "--lora: the scale after ':' must be a number"));
+    CHECK(has_error(parse({"--lora", "a.gguf:1e-50"}), "--lora: non-zero LoRA scale underflows float32"));
+
+    const std::string f1 = tmp.file("lora/ok.lora.gguf");
+    const std::string gone = (tmp.path / "lora" / "missing.lora.gguf").string();
+    CHECK(parse({"--lora", f1 + ":0.5"}, {}, true).ok());
+    CHECK(has_error(parse({"--lora", gone}, {}, true), "--lora: file not found"));
+    CHECK(unified_flags_help().find("--lora FILE.gguf[:SCALE]") != std::string_view::npos);
 }
 
 void test_illegal_values() {
@@ -1035,6 +1090,7 @@ int main() {
     test_parallel_modes();
     test_legacy_flags_stay();
     test_control_vectors();
+    test_lora(tmp);
     test_illegal_values();
     test_files(tmp);
     test_environment();

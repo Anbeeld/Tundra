@@ -173,6 +173,38 @@ class GrammarTests(unittest.TestCase):
         self.assertEqual(mf.ControlVec("a.gguf", 0.8).spec(), "a.gguf:0.8")
         self.assertEqual(mf.ControlVec("a.gguf", -0.8).spec(), "a.gguf:-0.8")
 
+    def test_lora_adapters(self):
+        for text, path, scale, explicit in (
+            ("fix.lora.gguf", "fix.lora.gguf", 1.0, False),
+            ("fix.lora.gguf:1.0", "fix.lora.gguf", 1.0, True),
+            ("fix.lora.gguf:0", "fix.lora.gguf", 0.0, True),
+            ("fix.lora.gguf:-0", "fix.lora.gguf", 0.0, True),
+            ("fix.lora.gguf:-0.5", "fix.lora.gguf", -0.5, True),
+            ("C:\\lora\\fix.lora.gguf", "C:\\lora\\fix.lora.gguf", 1.0, False),
+            ("C:\\lora\\fix.lora.gguf:0.25", "C:\\lora\\fix.lora.gguf", 0.25, True),
+            ("C:fix.lora.gguf", "C:fix.lora.gguf", 1.0, False),
+        ):
+            item = mf.parse_lora(text)
+            self.assertEqual((item.path, item.scale, item.scale_explicit), (path, scale, explicit), text)
+        for bad in ("", ":0.5", "a.gguf:", "a.gguf:nan", "a.gguf:inf", "a.gguf:1e99", "a;b.gguf"):
+            with self.assertRaises(ValueError, msg=bad):
+                mf.parse_lora(bad)
+        cfg = parse(["--lora", "a.gguf", "--lora=b.gguf:0.5", "--lora", "c.gguf:0", "--lora", "d.gguf:1.0"])[0]
+        self.assertEqual([(x.path, x.scale, x.scale_explicit) for x in cfg.lora],
+                         [(at("a.gguf"), 1.0, False), (at("b.gguf"), 0.5, True),
+                          (at("c.gguf"), 0.0, True), (at("d.gguf"), 1.0, True)])
+        self.assertEqual(cfg.to_argv(),
+                         ["--lora", at("a.gguf"), "--lora", f"{at('b.gguf')}:0.5",
+                          "--lora", f"{at('c.gguf')}:0.0", "--lora", f"{at('d.gguf')}:1.0"])
+        env = cfg.to_env(legacy=False)
+        self.assertEqual(env["TUNDRA_LORA_SCALE_FLAG"], "0;1;1;1")
+        rt = parse([], env)[0]
+        self.assertEqual(rt.to_argv(), cfg.to_argv())
+        self.assertEqual(parse(["--lora", "cli.gguf"], env)[0].to_argv(), ["--lora", at("cli.gguf")])
+        self.assertRefused(["--lora", "bad.safetensors"], "--lora: a .gguf file is expected")
+        self.assertRefused(["--lora"], "--lora: a value is expected")
+        self.assertRefused(["--lora", "a.gguf:nan"], "--lora: the scale after ':' must be a number")
+
     def test_the_scale_and_the_layers_of_a_control_vector(self):
         config = parse(["--cvec", "a.gguf", "--cvec-scale", "-0.5", "--cvec-layers", "4:20", "--cvec", "b.gguf:2",
                         "--cvec", "c.gguf", "--cvec-layers=8:-1"])[0]
@@ -487,6 +519,7 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual({name: rules.context[0] for name, rules in table.items() if rules.context[0] != "--max-context"},
                          {"hy41": "--context", "nano": "--ctx", "ling32": "--ctx"})
         self.assertEqual({name for name, rules in table.items() if rules.cvec}, {"hy41", "qwen4", "inkling", "glimmer", "nano"})
+        self.assertEqual({name: rules.lora for name, rules in table.items() if rules.lora}, {"qwen4": mf.MANY})
         self.assertEqual({name for name, rules in table.items() if rules.looped_adapter}, {"qwen4"})
         self.assertFalse(any(rules.expert_predictor or rules.router_plugin for rules in table.values()))
         for name, rules in table.items():
@@ -824,6 +857,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         for flag in ("--parallel tp|ep|hybrid", "--tp 1|2|4", "--ep 1|2|4", "--offload vram|ram|nvme",
                      "--expert-predictor FILE.gguf", "--cvec FILE.gguf[:SCALE]", "--cvec-scale SCALE", "--cvec-layers FIRST:LAST",
+                     "--lora FILE.gguf[:SCALE]",
                      "--specdec auto|dflash2|dfly|dspark|mtp|off", "--router-plugin NAME[:ARG]",
                      "--looped-adapter FILE.gguf", "--max-context N", "--no-vision --no-prompt-cache --no-tools --no-thinking"):
             self.assertIn(flag, out)
@@ -1017,6 +1051,16 @@ class CliTests(unittest.TestCase):
         suf = parse(["--cvec", "a.gguf:1.0"])[0]
         self.assertTrue(suf.cvec[0].scale_explicit)
         self.assertTrue(parse([], suf.to_env(legacy=False))[0].cvec[0].scale_explicit)
+
+    def test_lora_scale_underflow_rejected_while_explicit_zero_works(self):
+        z = parse(["--lora", "a.gguf:0"])[0]
+        self.assertEqual(z.lora[0].scale, 0.0)
+        self.assertTrue(z.lora[0].scale_explicit)
+        for bad in ("a.gguf:1e-50", "a.gguf:-1e-50"):
+            with self.assertRaises(mf.ModularFlagError) as ctx:
+                parse(["--lora", bad])
+            self.assertEqual(ctx.exception.exit_code, 2)
+            self.assertIn("underflows 32-bit float", str(ctx.exception))
 
 
 if __name__ == "__main__":

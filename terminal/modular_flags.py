@@ -8,6 +8,7 @@
     --cvec FILE.gguf[:SCALE]         TUNDRA_CVEC          (repeatable; ';' between entries)
     --cvec-scale SCALE               the scale of the --cvec before it (any finite number)
     --cvec-layers FIRST:LAST         TUNDRA_CVEC_LAYERS   (the layers of the --cvec before it)
+    --lora FILE.gguf[:SCALE]         TUNDRA_LORA          (repeatable; ';' between entries)
     --specdec auto|dflash2|dfly|dspark|mtp|off   TUNDRA_SPECDEC
     --router-plugin NAME[:ARG]       TUNDRA_ROUTER_PLUGIN
     --looped-adapter FILE.gguf       TUNDRA_LOOPED_ADAPTER
@@ -46,6 +47,7 @@ import argparse
 import math
 import os
 import re
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -72,7 +74,7 @@ LEGACY_ENV_PREFIX = "STRATA_"
 COMMANDS = ("serve",)
 #: The variables this module owns, without their prefix.
 ENV_NAMES = ("PARALLEL", "TP", "EP", "OFFLOAD", "EXPERT_PREDICTOR", "CVEC", "CVEC_SCALE_FLAG", "CVEC_LAYERS",
-             "CVEC_START", "CVEC_GATE", "CVEC_DEADLINE", "SPECDEC",
+             "CVEC_START", "CVEC_GATE", "CVEC_DEADLINE", "LORA", "LORA_SCALE_FLAG", "SPECDEC",
              "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE", "KV_TYPE", "KV_TYPE_FLAG")
 
 _NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
@@ -80,7 +82,7 @@ _PLUGIN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::.+)?", re.DOTALL)
 _FLOAT32_MAX = 3.4028234663852886e38
 _INTEGER = re.compile(r"[+-]?\d+")
 _VALUE_FLAGS = ("--tp", "--ep", "--offload", "--expert-predictor", "--cvec", "--cvec-scale", "--cvec-layers",
-                "--cvec-start", "--cvec-gate", "--cvec-deadline",
+                "--cvec-start", "--cvec-gate", "--cvec-deadline", "--lora",
                 "--specdec", "--router-plugin", "--looped-adapter", "--max-context", "--context",
                 "--kv-type", "--kv")
 #: Two spellings of one flag: the value is kept under the first.
@@ -109,6 +111,8 @@ modular engine options (every model family):
   --cvec-start N               reasoning token index to activate additive --cvec (TUNDRA_CVEC_START, default 1024)
   --cvec-gate think|always     conditional reasoning gate for additive --cvec (TUNDRA_CVEC_GATE, default think)
   --cvec-deadline N            optional hardened reasoning deadline exit window (TUNDRA_CVEC_DEADLINE, default 0)
+  --lora FILE.gguf[:SCALE]     a runtime GGUF LoRA adapter, repeatable (TUNDRA_LORA, ';' between entries;
+                               default scale 1.0, 0 is a no-op)
   --specdec auto|dflash2|dfly|dspark|mtp|off
                                speculative decoding (TUNDRA_SPECDEC, default auto)
   --router-plugin NAME[:ARG]   a custom expert router hook (TUNDRA_ROUTER_PLUGIN)
@@ -162,6 +166,16 @@ class ControlVec:
 
 
 @dataclass
+class LoraAdapter:
+    path: str
+    scale: float = 1.0
+    scale_explicit: bool = field(default=True, compare=False)
+
+    def spec(self) -> str:
+        return f"{self.path}:{self.scale!r}"
+
+
+@dataclass
 class ModularConfig:
     """What the flags and the environment ask for. The defaults are the engine's."""
 
@@ -174,6 +188,7 @@ class ModularConfig:
     offload: str = "vram"
     expert_predictor: str = ""
     cvec: list = field(default_factory=list)
+    lora: list = field(default_factory=list)
     specdec: str = "auto"
     router_plugin: str = ""
     looped_adapter: str = ""
@@ -229,6 +244,10 @@ class ModularConfig:
                 values["CVEC_GATE"] = ";".join("" if vec.gate is None else vec.gate for vec in self.cvec)
             if any(vec.deadline is not None for vec in self.cvec):
                 values["CVEC_DEADLINE"] = ";".join("" if vec.deadline is None else str(vec.deadline) for vec in self.cvec)
+        if self.lora:
+            values["LORA"] = ";".join(item.spec() for item in self.lora)
+            if any(item.scale_explicit and item.scale == 1.0 for item in self.lora):
+                values["LORA_SCALE_FLAG"] = ";".join("1" if item.scale_explicit else "0" for item in self.lora)
         if self.specdec != "auto":
             values["SPECDEC"] = self.specdec
         if self.router_plugin:
@@ -276,6 +295,8 @@ class ModularConfig:
                 argv += ["--cvec-gate", vec.gate]
             if vec.deadline is not None:
                 argv += ["--cvec-deadline", str(vec.deadline)]
+        for item in self.lora:
+            argv += ["--lora", item.spec() if item.scale_explicit else item.path]
         if self.specdec != "auto":
             argv += ["--specdec", self.specdec]
         if self.router_plugin:
@@ -303,6 +324,7 @@ class FamilySupport:
     cvec_scale: bool = True             # a --cvec scale other than 1
     cvec_layers: bool = True            # --cvec-layers
     cvec_shared_layers: bool = False    # every vector has to name the same layers
+    lora: int = 0                       # runtime GGUF LoRA adapters at once: 0, 1 or MANY
     expert_predictor: bool = False
     router_plugin: bool = False
     looped_adapter: bool = False
@@ -324,7 +346,7 @@ FAMILY_SUPPORT = {
                          "use --tp 2|4 or --ep 2|4"}),
     "qwen4": FamilySupport(
         "Qwen4", offload=OFFLOAD_TIERS, specdec=("auto", "dflash2", "mtp", "off"), cvec=MANY,
-        cvec_shared_layers=True, looped_adapter=True, context=("--max-context", "--max-ctx"),
+        cvec_shared_layers=True, lora=MANY, looped_adapter=True, context=("--max-context", "--max-ctx"),
         multi_gpu='it serves on one GPU; more cards are a layer split set in the profile ("gpu": [0, 1])'),
     "glimmer": FamilySupport(
         "Glimmer", cvec=1, specdec=("auto", "dflash2", "off"), context=("--max-context", "--ctx", "--capacity", "--max-ctx"),
@@ -389,6 +411,11 @@ def family_errors(family: str, config: "ModularConfig") -> list:
                 refuse("--cvec-layers", "every control vector of one start has to name the same layers")
             if rules.cvec > 1 and any("," in vec.path for vec in config.cvec):
                 refuse("--cvec", "a control vector path cannot contain ','")
+    if config.lora:
+        if not rules.lora:
+            refuse("--lora", "its serve engine loads no GGUF LoRA adapter yet")
+        elif len(config.lora) > rules.lora:
+            refuse("--lora", f"it loads at most {rules.lora} LoRA adapter(s), {len(config.lora)} were given")
     if not config.prompt_cache and not rules.prompt_cache_switch:
         refuse("--no-prompt-cache", "its engine keeps the start of a conversation by itself and has no switch for it")
     return errors
@@ -445,6 +472,32 @@ def parse_cvec(text: str) -> ControlVec:
     if not head:
         raise ValueError("a file is expected before ':'")
     return ControlVec(head, scale + 0.0, scale_explicit=True)
+
+
+def parse_lora(text: str) -> LoraAdapter:
+    """`FILE` or `FILE:SCALE`. A Windows drive letter (C:\\adapter.lora.gguf) is part of
+    the path. ValueError says what is wrong."""
+    text = text.strip()
+    if not text:
+        raise ValueError("a file is expected")
+    if ";" in text:
+        raise ValueError("a LoRA adapter path cannot contain ';'")
+    head, colon, tail = text.rpartition(":")
+    if not colon or "/" in tail or "\\" in tail:
+        return LoraAdapter(text, scale_explicit=False)
+    if not _NUMBER.fullmatch(tail):
+        if len(head) == 1 and head.isascii() and head.isalpha():
+            return LoraAdapter(text, scale_explicit=False)   # C:adapter.lora.gguf
+        raise ValueError(f"the scale after ':' must be a number, got '{tail}'")
+    scale = float(tail)
+    if not math.isfinite(scale) or abs(scale) > _FLOAT32_MAX:
+        raise ValueError(f"the scale must be a finite number, got '{tail}'")
+    scale_f32 = struct.unpack("<f", struct.pack("<f", scale))[0]
+    if scale != 0.0 and scale_f32 == 0.0:
+        raise ValueError(f"non-zero LoRA scale underflows 32-bit float to zero, got '{tail}'")
+    if not head:
+        raise ValueError("a file is expected before ':'")
+    return LoraAdapter(head, scale + 0.0, scale_explicit=True)
 
 
 def parse_nonneg_int(text: str) -> int:
@@ -561,6 +614,24 @@ class _Reader:
             return None
         return vec
 
+    def lora(self, origin: str, text: str, check_files: bool):
+        try:
+            item = parse_lora(text)
+        except ValueError as exc:
+            self.fail(origin, str(exc))
+            return None
+        if not item.path.lower().endswith(".gguf"):
+            self.fail(origin, f"a .gguf file is expected, got '{item.path}'")
+            return None
+        item.path = self.path(item.path)
+        if ";" in item.path:
+            self.fail(origin, "a LoRA adapter path cannot contain ';'")
+            return None
+        if check_files and not Path(item.path).is_file():
+            self.fail(origin, f"file not found: {item.path}")
+            return None
+        return item
+
     def tokens(self, origin: str, text: str):
         """A context in tokens: a whole number, 0 or more. 0 keeps what the profile sets."""
         if not re.fullmatch(r"\+?\d+", text.strip()) or int(text) > _INT_MAX:
@@ -588,6 +659,7 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
     typed = {}                          # flag -> the spelling that was typed (--context for --max-context)
     formats = []                        # every --kv-type and --kv, in order: (the spelling, its value)
     vectors = None                      # --cvec, in order: [text, scale or None, (first, last) or None]
+    loras = None                        # --lora, in order: [text, ...]
     switches = set()
     rest = []
     words = list(argv)
@@ -630,10 +702,14 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
             read.fail(flag, "a value is expected")
             if flag == "--cvec" and vectors is None:
                 vectors = []            # the command line still replaces TUNDRA_CVEC
+            if flag == "--lora" and loras is None:
+                loras = []              # the command line still replaces TUNDRA_LORA
             continue
         value = value.strip()
         if flag == "--cvec":
             vectors = (vectors or []) + [[value, None, None, None, None, None]]
+        elif flag == "--lora":
+            loras = (loras or []) + [value]
         elif flag in _CVEC_FOLLOWERS:
             if flag == "--cvec-layers" and not eq and ":" not in value and i < len(words) \
                     and _INTEGER.fullmatch(value) and _INTEGER.fullmatch(words[i].strip()):
@@ -796,6 +872,29 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
                             setattr(config.cvec[at], attr, parser(item))
                         except ValueError as exc:
                             read.fail(env_pair[0], str(exc))
+    if loras is not None:               # the command line replaces TUNDRA_LORA and TUNDRA_LORA_SCALE_FLAG
+        for text in loras:
+            item = read.lora("--lora", text, check_files)
+            if item:
+                config.lora.append(item)
+    else:
+        found = _env(environ, "LORA")
+        scale_flags = _env(environ, "LORA_SCALE_FLAG")
+        entries = [entry.strip() for entry in found[1].split(";") if entry.strip()] if found else []
+        read_all = True
+        for entry in entries:
+            item = read.lora(found[0], entry, check_files)
+            if item:
+                if scale_flags is None and item.scale == 1.0:
+                    item.scale_explicit = False
+                config.lora.append(item)
+            else:
+                read_all = False
+        if scale_flags and read_all:
+            parts = [p.strip() for p in scale_flags[1].split(";")]
+            for at, part in enumerate(parts):
+                if at < len(config.lora) and part in ("0", "1"):
+                    config.lora[at].scale_explicit = (part == "1")
     found = _env(environ, "DISABLE")
     for item in (found[1].split(",") if found else []):
         name = item.strip().lower().replace("-", "_")

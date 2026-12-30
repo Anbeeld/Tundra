@@ -360,7 +360,39 @@ def _peek_cvec_gguf(path: str) -> tuple[str, str]:
         return "", ""
 
 
+_QWEN4_LORA_ARCHS = frozenset({"qwen4exp", "qwen4exp_q4_lite", "qwen4_moe", "qwen4moe", "q4_lite", "flash_next"})
+
+
+def _is_confirmed_qwen4_lora_profile(args: _Args, cfg: dict) -> bool:
+    """True only when `cfg` is positively confirmed to be a Qwen4 or Flash-Next native run config (never by fallback)."""
+    from serve import qwen4_kind
+    if "arch" in cfg and cfg.get("arch") is not None:
+        arch = str(cfg.get("arch")).strip().lower()
+        if arch not in _QWEN4_LORA_ARCHS:
+            return False
+    else:
+        arch = ""
+    native = args.value("--native")
+    if not native:
+        return False
+    native_path = Path(str(native))
+    if native_path.is_file():
+        gguf_arch, _ = _peek_cvec_gguf(str(native_path))
+        return gguf_arch.strip().lower() in _QWEN4_LORA_ARCHS
+    lower_name = native_path.name.lower()
+    model_name = str(cfg.get("model_name") or "").strip().lower()
+    if any(tag in lower_name or tag in model_name for tag in ("qwen3.6", "qwen35", "ornith", "ling")):
+        return False
+    if arch in _QWEN4_LORA_ARCHS or qwen4_kind.is_qwen4(cfg):
+        return True
+    return args.has("--pack")
+
+
 def _qwen4(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
+    if config.lora and not _is_confirmed_qwen4_lora_profile(args, cfg):
+        shown = str(cfg.get("arch") or "").strip() or "this profile"
+        _refuse("--lora", f"{shown} is not supported in Phase 1",
+                "only confirmed Qwen4 / Flash-Next native GGUF profiles take --lora")
     if config.offload == "ram":
         args.drop("--mmap-experts", 0)
         args.put("--ple-io", "ram")
@@ -393,6 +425,11 @@ def _qwen4(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
             args.cfg["args"] += ["--cvec-gate", first.gate]
         if first.deadline is not None:
             args.cfg["args"] += ["--cvec-deadline", str(first.deadline)]
+    if config.lora:
+        args.drop("--lora")
+        for item in config.lora:
+            spec = f"{item.path}:{_number(item.scale)}" if (item.scale_explicit or item.scale != 1.0) else item.path
+            args.cfg["args"] += ["--lora", spec]
     if config.looped_adapter:
         args.put("--loop-adapter", config.looped_adapter)
     if not config.prompt_cache:
@@ -742,6 +779,8 @@ def apply(cfg: dict, environ=None, *, engine: bool = True) -> dict:
         if not config.vision:
             _without_vision(args, out)
         mark["family"] = family
+    elif config.lora:
+        raise shared.ModularFlagError(["--lora: requires a supported Qwen4 / Flash-Next native engine run config"])
     if not config.thinking:
         out["reasoning_effort"] = "none"             # the thinking level of a request that names none (#1641)
         if mark["family"] == "ling32":

@@ -12552,12 +12552,28 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     ap.add_argument("--kv-type", "--kv", dest="kv_type", type=kv_format, default=None, metavar="FORMAT",
                     help="how the KV cache is stored: auto, fp16, bf16, fp8, q8 or q4. The flag wins over \"kv_type\" in the "
                          "config, which wins over $TUNDRA_KV_TYPE; auto keeps the config's arguments and the engine's rule")
+    ap.add_argument("--lora", dest="lora", action="append", default=None, metavar="FILE[:SCALE]",
+                    help="load a runtime GGUF LoRA adapter (repeatable; default scale 1.0, 0 is a no-op; also $TUNDRA_LORA)")
     launch_args = list(sys.argv[1:] if argv is None else argv)
     hy41_cvec.options(ap)
     a = ap.parse_args(launch_args)
     if a.kv_type is not None:                          # handed on as `tundra serve` hands its flags on (terminal/modular_flags.py): the mark says it was a flag
         for prefix in ("TUNDRA_", "STRATA_"):
             os.environ[prefix + "KV_TYPE"], os.environ[prefix + "KV_TYPE_FLAG"] = a.kv_type, "1"
+    if a.lora is not None:
+        shared = modular_env.flags()
+        if shared is None:
+            ap.error("--lora is not supported in this server build (modular_flags unavailable)")
+        try:
+            lcfg, _ = shared.parse([w for item in a.lora for w in ("--lora", item)], {}, check_files=True)
+        except ValueError as exc:
+            ap.error("\n".join(getattr(exc, "errors", None) or [str(exc)]))
+        for prefix in ("TUNDRA_", "STRATA_"):
+            os.environ.pop(prefix + "LORA", None)
+            os.environ.pop(prefix + "LORA_SCALE_FLAG", None)
+        os.environ.update(lcfg.to_env(legacy=True))
+    elif modular_env.flags() is None and any(str(os.environ.get(p + "LORA") or "").strip() for p in ("TUNDRA_", "STRATA_")):
+        ap.error("TUNDRA_LORA is not supported in this server build (modular_flags unavailable)")
     if a.engine == "strata" and (_rt := rttime_limit_note()):   # #3238: say it before the first unexplained -9
         print("[strata] WARNING: " + _rt, flush=True)
     global OPENS_BROWSER
