@@ -3062,6 +3062,9 @@ __device__ __forceinline__ void d_unpack_smem_kv8(const uint4* smem_row, int lan
         out[2] = p23.x; out[3] = p23.y;
         out[4] = p45.x; out[5] = p45.y;
         out[6] = p67.x; out[7] = p67.y;
+    } else if constexpr (KV == NcKvType::FP16) {
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) out[i] = nc_kv::load<KV>(smem_row, lane * 8 + i);
     } else if constexpr (KV == NcKvType::FP8) {
         #pragma unroll
         for (int i = 0; i < 8; ++i) out[i] = nc_kv::decode_fp8(reinterpret_cast<const uint8_t*>(smem_row)[lane * 8 + i]);
@@ -3111,7 +3114,7 @@ k_mqa_attn_mqa16(const __nv_bfloat16* __restrict__ q,
     const int i0     = sp * chunk;
     const int i1     = min(i0 + chunk, kv_len);
 
-    constexpr int ROW_U4 = KV == NcKvType::BF16 ? 32 : KV == NcKvType::FP8 ? 16 :
+    constexpr int ROW_U4 = (KV == NcKvType::BF16 || KV == NcKvType::FP16) ? 32 : KV == NcKvType::FP8 ? 16 :
                            KV == NcKvType::Q8_0 ? 17 : 9;
     constexpr int ROW_BYTES = ROW_U4 * 16;
     constexpr int SMEM_U4 = (ROW_U4 + 1) & ~1;
@@ -3213,6 +3216,8 @@ template <NcKvType KV>
 __device__ __forceinline__ float d_load_kv_elem(const void* cache, int kv_pos, int d, int head_dim) {
     if constexpr (KV == NcKvType::BF16) {
         return nc_bf16_to_f32_dev(static_cast<const __nv_bfloat16*>(cache)[(int64_t)kv_pos * head_dim + d]);
+    } else if constexpr (KV == NcKvType::FP16) {
+        return nc_kv::load<KV>(cache, size_t(kv_pos) * head_dim + d);
     } else if constexpr (KV == NcKvType::FP8) {
         return nc_kv::decode_fp8(static_cast<const uint8_t*>(cache)[size_t(kv_pos) * head_dim + d]);
     } else if constexpr (KV == NcKvType::Q8_0) {
@@ -3485,7 +3490,13 @@ void nc_mqa_attention(const __nv_bfloat16* q,
                       cudaStream_t stream,
                       uint8_t* out_act_q8,
                       NcKvType kv_type,
-                      bool use_tc) {
+                      bool use_tc, const nc_kv::State* ext) {
+    if (ext && ext->ring) {
+        nc_kv::attention(kv_type,*ext,q,k_cache,v_cache,sparse_idx,topk,pos_start,T,out,
+                         split_out_scratch,split_ml_scratch);
+        return;
+    }
+    if (kv_type == NcKvType::KVarN) std::abort();
     int max_kv = sparse_idx ? topk : (pos_start + T);
     const int K_tot = n_heads * head_dim;
 #if !defined(STRATA_USE_HIP)
@@ -3528,6 +3539,10 @@ void nc_mqa_attention(const __nv_bfloat16* q,
             k_mqa_attn_mqa16<NcKvType::BF16><<<grid, 512, 0, stream>>>(
                 q, k_cache, v_cache, sparse_idx, topk,
                 out, split_out_scratch, split_ml_scratch, pos_start, n_heads, n_splits);
+        } else if (kv_type == NcKvType::FP16) {
+            k_mqa_attn_mqa16<NcKvType::FP16><<<grid, 512, 0, stream>>>(
+                q, k_cache, v_cache, sparse_idx, topk,
+                out, split_out_scratch, split_ml_scratch, pos_start, n_heads, n_splits);
         } else if (kv_type == NcKvType::FP8) {
             k_mqa_attn_mqa16<NcKvType::FP8><<<grid, 512, 0, stream>>>(
                 q, k_cache, v_cache, sparse_idx, topk,
@@ -3557,6 +3572,10 @@ void nc_mqa_attention(const __nv_bfloat16* q,
     dim3 grid(T * n_heads, n_splits);
     if (kv_type == NcKvType::BF16) {
         k_mqa_attn_split<NcKvType::BF16><<<grid, head_dim, 0, stream>>>(
+            q, k_cache, v_cache, sparse_idx, topk,
+            split_out_scratch, split_ml_scratch, pos_start, n_heads, n_splits);
+    } else if (kv_type == NcKvType::FP16) {
+        k_mqa_attn_split<NcKvType::FP16><<<grid, head_dim, 0, stream>>>(
             q, k_cache, v_cache, sparse_idx, topk,
             split_out_scratch, split_ml_scratch, pos_start, n_heads, n_splits);
     } else if (kv_type == NcKvType::FP8) {

@@ -24,6 +24,38 @@ template<class T> struct Buffer {
     Buffer(const Buffer&) = delete;
     Buffer& operator=(const Buffer&) = delete;
 };
+void extended() {
+    constexpr int n=257, d=256;
+    const NcKvExtConfig cfg{6,4,128};
+    nc_kv::State a;
+    a.cfg=cfg;
+    a.ring=n;
+    Buffer<B> k(n*d),v(n*d),ek(n*d),ev(n*d),idx(n*128),q(16*d),out(16*d);
+    Buffer<uint8_t> pk(cfg.tile(6)),pv(cfg.tile(4)),kc(cfg.tile(6)),vc(cfg.tile(4));
+    Buffer<float> partial(16*8*d),stats(16*8*2);
+    Buffer<int> sel(2);
+    Buffer<B> iq(4*128),weights(4);
+    Buffer<float> scores(n);
+    std::fill_n(iq.p,4*128,B(1.f));
+    std::fill_n(weights.p,4,B(1.f));
+    std::fill_n(v.p,n*d,B(1.f));
+    std::fill_n(v.p+256*d,d,B(3.f));
+    std::fill_n(idx.p,128,B(5.f));
+    std::fill_n(idx.p+256*128,128,B(7.f));
+    a.ek=ek.p; a.ev=ev.p; a.pk=pk.p; a.pv=pv.p;
+    cuda_check(nc_kv::init_encoder());
+    nc_kv::prepare(a,k.p,v.p,0,n);
+    cuda_check(nc_kv::retain(a,kc.p,vc.p,n));
+    nc_dsa_indexer_topk(iq.p,weights.p,idx.p,scores.p,sel.p,256,1,4,128,2,nullptr,
+                        nullptr,n,false,nc_sidecar_type(NcKvType::KVarN,cfg));
+    sm86::mqa::attention(NcKvType::KVarN,a,q.p,kc.p,vc.p,sel.p,2,256,1,out.p,partial.p,stats.p);
+    cuda_check(cudaDeviceSynchronize());
+    check(nc_sidecar_type(NcKvType::KVarN)==NcKvType::BF16,"index format");
+    check(std::min(sel.p[0],sel.p[1])==0 && std::max(sel.p[0],sel.p[1])==256,"BF16 index top-2");
+    for (int i=0;i<16*d;++i) check(std::fabs(float(out.p[i])-2.f)<.02f,"KVarN with PT");
+    std::puts("PASS SM86 K6V4 + PT128 split attention and BF16 index isolation");
+}
+
 void native() {
     constexpr int d = 128, n = 11, pos = 7, cap = pos + n + 1;
     Buffer<B> raw(n * d), temp(n * d), w(d), bias(d), direct(cap * d), legacy(cap * d);
@@ -72,7 +104,8 @@ template<NcKvType fmt> void codec() {
 }
 
 template<NcKvType fmt> void packed() {
-    codec<fmt>();
+    if constexpr (fmt != NcKvType::FP16) codec<fmt>();
+    const auto index = nc_sidecar_type(fmt);
     constexpr int d = 256, ix = 128, h = 4, n = 11, cap = n + 2, splits = 8;
     Buffer<B> k(n * d), v(n * d), q(n * d * h), ik(n * ix), iq(ix), w(1), out(n * d * h);
     Buffer<B> kc(cap * nc_kv_row_bytes(d, fmt) / 2), vc(cap * nc_kv_row_bytes(d, fmt) / 2);
@@ -89,13 +122,20 @@ template<NcKvType fmt> void packed() {
     cuda_check(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
     const auto append = [&](int count, const int* pos) {
         nc_kv::append(fmt, k.p, v.p, kc.p, vc.p, 0, count, d, s, pos);
-        nc_kv::append(fmt, ik.p, nullptr, ic.p, nullptr, 0, count, ix, s, pos);
+        if constexpr (fmt == NcKvType::FP16)
+            nc_idx_k_cache_append(ik.p, ic.p, 0, count, ix, s, pos);
+        else
+            nc_kv::append(fmt, ik.p, nullptr, ic.p, nullptr, 0, count, ix, s, pos);
     };
     // Zero Q makes the output a causal average. The workspace only fits
     // one split-decode token, so this also guards the long prefill path.
     append(n, nullptr);
     sm86::mqa::packed<fmt>(q.p, kc.p, vc.p, nullptr, 2, out.p, partial.p, stats.p, 0, n, h, s, nullptr, splits);
     cuda_check(cudaStreamSynchronize(s));
+    if constexpr (fmt == NcKvType::FP16) {
+        check(index == NcKvType::BF16, "FP16 index isolation");
+        check(reinterpret_cast<const uint16_t*>(vc.p)[0] == 0x3c00, "IEEE half one");
+    }
     for (int i = 0; i < n * d * h; ++i)
         check(std::fabs(float(out.p[i]) - (1.f + .5f * (i / (d * h)))) < .04f, "causal prefill");
 
@@ -103,7 +143,7 @@ template<NcKvType fmt> void packed() {
     cudaGraphExec_t exec;
     cuda_check(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
     append(1, live.p);
-    nc_dsa_indexer_topk(iq.p, w.p, ic.p, scores.p, top.p, 0, 1, 1, ix, 2, s, live.p, cap, false, fmt);
+    nc_dsa_indexer_topk(iq.p, w.p, ic.p, scores.p, top.p, 0, 1, 1, ix, 2, s, live.p, cap, false, index);
     sm86::mqa::packed<fmt>(q.p, kc.p, vc.p, top.p, 2, out.p, partial.p, stats.p, 0, 1, h, s, live.p, splits);
     cuda_check(cudaStreamEndCapture(s, &graph));
     cuda_check(cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
@@ -157,6 +197,8 @@ int main() {
     if (rc == cudaErrorNoDevice || rc == cudaErrorInsufficientDriver || (rc == cudaSuccess && !n)) return 77;
     cuda_check(rc);
     native();
+    extended();
+    packed<NcKvType::FP16>();
     packed<NcKvType::FP8>();
     packed<NcKvType::Q8_0>();
     packed<NcKvType::Q4_0>();
