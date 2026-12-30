@@ -153,6 +153,7 @@
 #endif
 #include "strata/prefill/gemm.hpp"
 #include "strata/prefill/suffix_batch.hpp"
+#include "strata/prefill/route_hooks.hpp"
 #include "strata/prefill/kva.hpp"
 #include "strata/prefill/kva_floor.hpp"
 #include "strata/prefill/prefill.hpp"
@@ -5914,6 +5915,14 @@ int main(int argc, char** argv) {
     if (o.serve && o.conversation_cache_mib > 0 && (o.prompt_cache == 0 || o.conversation_cache_slots == 0))
         std::fprintf(stderr, "strata serve: warning: conversation caching is disabled by %s\n",
                      o.prompt_cache == 0 ? "--prompt-cache 0" : "--conversation-cache-slots 0");
+    // STRATA_DBG_FEAT / STRATA_DBG_ROUTE_OVERRIDE (research hooks in the prefill) count positions once per process: refused
+    // with --batch/--slots, and with --serve unless the prompt cache and the short reads are off (route_hooks.hpp)
+    {
+        const std::string why = strata::prefill::route_hooks::mode_conflict(std::getenv("STRATA_DBG_FEAT") != nullptr,
+                                                                             std::getenv("STRATA_DBG_ROUTE_OVERRIDE") != nullptr,
+                                                                             o.serve, o.batch, o.prompt_cache, o.short_read);
+        if (!why.empty()) { std::fprintf(stderr, "strata generate: %s\n", why.c_str()); return 2; }
+    }
     // STRATA_PRIMARY_DEVICE: which VISIBLE device the engine's own session runs on.  The Windows HIP runtime
     // enumerates the cards in a fixed order no HIP_VISIBLE_DEVICES list can change (it only filters), so with a
     // slower card first a run could only put the model on it (RX 6600 before RX 6800).  0 (unset) is upstream's
@@ -30719,6 +30728,7 @@ int main(int argc, char** argv) {
                         const char* p = ::strata::program::RuntimeConfig::value("STRATA_LOGPOS");
                         return p != nullptr ? std::fopen(p, "ab") : nullptr;
                     }();
+                    if (logpos == nullptr && ::strata::program::RuntimeConfig::value("STRATA_LOGPOS") != nullptr) { e = "STRATA_LOGPOS: the file cannot be opened"; return false; }
                     static const int32_t logpos_extra = [] {
                         const char* p = ::strata::program::RuntimeConfig::value("STRATA_LOGPOS_EXTRA");
                         return p != nullptr ? (int32_t) std::atoi(p) : (int32_t) 248046;
@@ -37590,6 +37600,9 @@ int main(int argc, char** argv) {
             }
         }
         save_profile("exit");   // #477: QUIT, or the server closed stdin
+        std::string ovr_err;   // STRATA_DBG_ROUTE_OVERRIDE: the run fails unless every record of the file was used
+        const bool ovr_done = strata::prefill::Prefill::route_override_done(ovr_err);
+        if (!ovr_done) std::fprintf(stderr, "strata serve: %s\n", ovr_err.c_str());
         // --conversation-spill-persist: a graceful stop writes what the SSD tier lacks - the evictions still queued, the live
         // conversation, then the parked ones - so a restart finds them.  Bounded: the server waits ENGINE_QUIT_WAIT_S (20 s)
         // for the engine to end.
@@ -37618,9 +37631,9 @@ int main(int argc, char** argv) {
         // locking that mutex once this scope has destroyed it throws (the engine ended with an abort): end here
         std::fflush(stdout);
         std::fflush(stderr);
-        std::_Exit(0);
+        std::_Exit(ovr_done ? 0 : 1);
 #endif
-        return 0;
+        return ovr_done ? 0 : 1;
     }
 
     // ---- plan v0.3 P5: the prompt's conditioning positions [0, n_prompt - 1) in batched chunks.  The token loop
@@ -40051,6 +40064,11 @@ int main(int argc, char** argv) {
     }
     cudaFree(sbuf);
     cudaFree(arena);
+    std::string ovr_err;   // STRATA_DBG_ROUTE_OVERRIDE: the run fails unless every record of the file was used
+    if (!strata::prefill::Prefill::route_override_done(ovr_err)) {
+        std::fprintf(stderr, "strata: %s\n", ovr_err.c_str());
+        return 1;
+    }
     return 0;
 }
 

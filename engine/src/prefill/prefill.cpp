@@ -45,6 +45,7 @@
 #include "strata/prefill/fewrows.hpp"
 #include "strata/prefill/gp100_prompt_default.hpp"
 #include "strata/prefill/suffix_batch.hpp"
+#include "strata/prefill/route_hooks.hpp"
 #include "strata/core/dispatch_stats.hpp"
 #if defined(STRATA_HAVE_DFLASH2)
 #include "strata/kernels/dflash2.hpp"
@@ -5133,6 +5134,21 @@ struct KvaTap {
 };
 }  // namespace
 
+// The routing research hooks of run_impl (STRATA_DBG_FEAT, STRATA_DBG_ROUTE_OVERRIDE): one state per process, the position
+// counter of every layer and the override file's records with how many were used (route_hooks.hpp). Prefill::run says the
+// count after each call, and route_override_done checks it when the engine ends.
+namespace {
+strata::prefill::route_hooks::State g_route_hooks;
+}  // namespace
+
+bool Prefill::route_override_done(std::string& err) {
+    if (std::getenv("STRATA_DBG_ROUTE_OVERRIDE") == nullptr) return true;
+    std::string summary;
+    const bool ok = g_route_hooks.done(err, summary);
+    if (!summary.empty()) std::fprintf(stderr, "route override: %s\n", summary.c_str());
+    return ok;
+}
+
 bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::string& err) {
     err.clear();
     // force_chunk is for this run only: taken before any early return can leave it to the next one
@@ -7454,6 +7470,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         static const char* ovr_path = std::getenv("STRATA_DBG_ROUTE_OVERRIDE");
                         if (feat_path != nullptr || ovr_path != nullptr) {
                             static std::FILE* ff = feat_path ? std::fopen(feat_path, "wb") : nullptr;
+                            if (feat_path != nullptr && ff == nullptr) { err = "prefill: STRATA_DBG_FEAT: the file cannot be written"; return false; }
                             static std::vector<bool> featl = [] {
                                 std::vector<bool> r(64, false);
                                 const char* e = std::getenv("STRATA_DBG_FEAT_LAYERS");
@@ -7462,47 +7479,30 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 while (i < s.size()) { size_t j = s.find(',', i); if (j == std::string::npos) j = s.size(); int v = std::atoi(s.substr(i, j - i).c_str()); if (v >= 0 && v < 64) r[(size_t) v] = true; i = j + 1; }
                                 return r;
                             }();
-                            static int64_t posl[64] = {};
-                            struct Ovr { std::vector<int32_t> ids; std::vector<float> w; };
-                            static std::map<std::pair<int32_t, int32_t>, Ovr> ovr = [] {
-                                std::map<std::pair<int32_t, int32_t>, Ovr> mp;
-                                const char* p = std::getenv("STRATA_DBG_ROUTE_OVERRIDE");
-                                std::FILE* f = p ? std::fopen(p, "rb") : nullptr;
-                                if (f == nullptr) return mp;
-                                int32_t h[3];
-                                while (std::fread(h, 4, 3, f) == 3) {
-                                    Ovr o; o.ids.resize((size_t) h[2] * K); o.w.resize((size_t) h[2] * K);
-                                    if (std::fread(o.ids.data(), 4, o.ids.size(), f) != o.ids.size()) break;
-                                    if (std::fread(o.w.data(), 4, o.w.size(), f) != o.w.size()) break;
-                                    mp[{h[0], h[1]}] = std::move(o);
-                                }
-                                std::fclose(f);
-                                std::fprintf(stderr, "route override: %zu records\n", mp.size());
-                                return mp;
-                            }();
-                            const int32_t pos = (int32_t) posl[l & 63];
-                            posl[l & 63] += T;
+                            // The override file may name only some layers and positions; a record must start where a chunk of its layer
+                            // starts, and every record must be used before the engine ends (route_hooks.hpp has the format and the rules).
+                            if (g_route_hooks.open(ovr_path, (int32_t) m.g->n_layers, (int32_t) m.g->n_expert, (int32_t) K) && ovr_path != nullptr &&
+                                g_route_hooks.rejected().empty())
+                                std::fprintf(stderr, "route override: %zu records\n", g_route_hooks.records());
+                            if (const std::string bad = g_route_hooks.rejected(); !bad.empty()) { err = "prefill: STRATA_DBG_ROUTE_OVERRIDE: " + bad; return false; }
+                            const auto chunk = g_route_hooks.next((int32_t) l, (int64_t) T);
+                            const int32_t pos = (int32_t) chunk.pos;
                             cudaStreamSynchronize((cudaStream_t) m.cs);
                             if (ff != nullptr) {
                                 std::vector<int32_t> hid((size_t) T * K); std::vector<float> hw((size_t) T * K);
-                                cudaMemcpy(hid.data(), m.ids, hid.size() * 4, cudaMemcpyDeviceToHost);
-                                cudaMemcpy(hw.data(), m.w, hw.size() * 4, cudaMemcpyDeviceToHost);
-                                std::vector<uint16_t> ids16(hid.size()), w16(hw.size());
-                                for (size_t i = 0; i < hid.size(); ++i) { ids16[i] = (uint16_t) hid[i]; const uint32_t b = *(const uint32_t*) &hw[i]; w16[i] = (b & 0x7fffffffu) > 0x7f800000u ? (uint16_t) ((b >> 16) | 64u) : (uint16_t) ((b + 0x8000u) >> 16); }
-                                const int32_t hd[4] = {(int32_t) l, pos, (int32_t) T, featl[(size_t) (l & 63)] ? 1 : 0};
-                                std::fwrite(hd, 4, 4, ff);
-                                std::fwrite(ids16.data(), 2, ids16.size(), ff);
-                                std::fwrite(w16.data(), 2, w16.size(), ff);   // bf16 weights
-                                if (hd[3]) {
-                                    std::vector<uint16_t> hx((size_t) T * N);
-                                    cudaMemcpy(hx.data(), m.mixed_bf, hx.size() * 2, cudaMemcpyDeviceToHost);
-                                    std::fwrite(hx.data(), 2, hx.size(), ff);
-                                }
+                                std::vector<uint16_t> hx(featl[(size_t) (l & 63)] ? (size_t) T * N : 0);
+                                const bool ok = cudaMemcpy(hid.data(), m.ids, hid.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                                                cudaMemcpy(hw.data(), m.w, hw.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                                                (hx.empty() || cudaMemcpy(hx.data(), m.mixed_bf, hx.size() * 2, cudaMemcpyDeviceToHost) == cudaSuccess) &&
+                                                g_route_hooks.feat(ff, (int32_t) l, pos, (int32_t) T, hid.data(), hw.data(), hid.size(),
+                                                                   hx.empty() ? nullptr : hx.data(), hx.size());
+                                if (!ok) { err = "prefill: STRATA_DBG_FEAT: the record cannot be written"; return false; }
                             }
-                            auto it = ovr.find({(int32_t) l, pos});
-                            if (it != ovr.end() && (int64_t) it->second.ids.size() == T * K) {
-                                cudaMemcpy(m.ids, it->second.ids.data(), (size_t) T * K * 4, cudaMemcpyHostToDevice);
-                                cudaMemcpy(m.w, it->second.w.data(), (size_t) T * K * 4, cudaMemcpyHostToDevice);
+                            if (!chunk.err.empty()) { err = "prefill: STRATA_DBG_ROUTE_OVERRIDE: " + chunk.err; return false; }
+                            if (chunk.record != nullptr) {
+                                if (cudaMemcpy(m.ids, chunk.record->ids.data(), (size_t) T * K * 4, cudaMemcpyHostToDevice) != cudaSuccess ||
+                                    cudaMemcpy(m.w, chunk.record->w.data(), (size_t) T * K * 4, cudaMemcpyHostToDevice) != cudaSuccess) { err = "prefill: STRATA_DBG_ROUTE_OVERRIDE: the record cannot be copied"; return false; }
+                                g_route_hooks.applied();
                             }
                         }
                     }
@@ -13833,6 +13833,8 @@ bool Prefill::run(const int64_t* tokens, int64_t n, int64_t pos0, std::string& e
         err = drain_err;
         return false;
     }
+    // STRATA_DBG_ROUTE_OVERRIDE: the records this call used, and how many of the file's records are used so far
+    if (const std::string r = g_route_hooks.report(); !r.empty()) std::fprintf(stderr, "route override: %s\n", r.c_str());
     // STRATA_MMQ_DIRECT=1 with STRATA_MMQ_DIRECT_LOG=1 (a check, not a default): each stage's totals so far - how many
     // resident experts its prompt MMQ read in their slots, of all its resident and streamed ones
     if (mmq::direct_mode() == 1) {
