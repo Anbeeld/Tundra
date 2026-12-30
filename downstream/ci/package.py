@@ -243,6 +243,8 @@ def stage(build, folder, version, archs):
         "engine/third_party/libstrix/NOTICE.md",
         "engine/sycl/include/dpct/LICENSE.TXT",
         "notices/DFLASH2-TJM8874-MIT.txt",
+        "notices/QENGINE-BPX03-MIT.txt",
+        "notices/ODS-OSMANTIC-APACHE-2.0.txt",
         "notices/INKLING-2-MINI-DFLASH2-APACHE-2.0.txt",
         "notices/QWEN4-35B-A3B-APACHE-2.0.txt",
         "docs/media/models/LICENSE",
