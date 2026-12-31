@@ -100,7 +100,13 @@ void host() {
     rejects([&]{ adapters::detail::prepare(ctx, ink.capabilities()); });
     c.parallel_mode = ParallelMode::Single;
     c.tp_degree = 2;
+    check(ink.capabilities().supports_tp, "inkling TP2 capability");
+#if defined(TUNDRA_MODEL_PARALLEL) || defined(TUNDRA_MODEL_EXPERTS)
+    const auto tp_cfg = adapters::detail::prepare(ctx, ink.capabilities());
+    check(tp_cfg.parallel_mode == ParallelMode::TP && tp_cfg.tp_degree == 2, "inkling TP2 prepare");
+#else
     rejects([&]{ adapters::detail::prepare(ctx, ink.capabilities()); });
+#endif
     c.tp_degree = 1;
     c.ep_degree = 4;
     rejects([&]{ adapters::detail::prepare(ctx, ink.capabilities()); });
