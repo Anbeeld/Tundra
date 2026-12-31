@@ -1889,13 +1889,18 @@ void usage() {
                  "                       deviation from `cpu_s2` is attributed.\n"
                  "  --pool-tasks N       Batched CPU expert tasks per GU/Down phase (0..4096). Default 0 =\n"
                  "                       3 per participating thread; positive counts are capped by row count.\n"
-                 "  --host-core WHERE    The host thread's core: first (the default: the first physical core, as always) or\n"
+                 "  --host-core WHERE    The host thread's core: first (default) or\n"
                  "                       last (the last physical core, the workers on the others).  Windows sends a GPU's\n"
                  "                       interrupts to one logical processor, usually the first, and every copy that lands\n"
                  "                       raises one: a spinning host there waits for them.  Moves threads only, never a\n"
                  "                       result.  Not on hybrid CPUs.  sibling: the first core's other hardware thread\n"
                  "                       (SMT), so the interrupts keep the first logical processor and the workers keep\n"
                  "                       every core; hybrid CPUs too, first without SMT (STRATA_HOST_CORE sets it too).\n"
+#if defined(__linux__) && defined(STRATA_Q4_OPT) && !defined(STRATA_USE_HIP)
+                 "                       On multi-GPU Linux, single-card CUDA servers can divide the full CPU set\n"
+                 "                       by PCI address and default to last. TUNDRA_GPU_CPU_SPLIT=0 disables this,\n"
+                 "                       =1 also divides a shared taskset. Leave unset for per-service CPU masks.\n"
+#endif
                  "  --pool-cores LIST    Experimental, off by default: pin the CPU workers to exactly these logical\n"
                  "                       processors (0,2,4,6 or 2-14:2; the numbers Task Manager and lscpu show).  The\n"
                  "                       default is one worker per physical core, which the start-up line names.  Two\n"
@@ -2983,13 +2988,14 @@ private:
     void loop() {
         // the job's memcpys stay off the host's core and the pool's: by default the spare SMT sibling of the last
         // two-thread core (Windows); STRATA_ADAPT_JOB_CPU=<logical cpu>, or -1 for no pinning.  Without either, --aux-cpus
-        // (off by default) puts the thread on the spare CPUs; an explicit STRATA_ADAPT_JOB_CPU is the user's word over it.
+        // puts the thread on the spare CPUs. A request outside the home mask also falls back to the aux set.
         strata::platform::name_this_thread("strata-adapt-job");
         const char* c = ::strata::program::RuntimeConfig::value("STRATA_ADAPT_JOB_CPU");
         const int cpu = c != nullptr ? std::atoi(c) : smt_spare_cpu();
-        if (cpu >= 0) (void) strata::kernels::cpu::pin_current_thread(cpu);
-        if (c != nullptr) strata::aux_cpus::note_owned_thread();
-        else if (cpu < 0) strata::aux_cpus::pin_current_thread();
+        const bool pinned = cpu >= 0 && strata::platform::home_cpu_allowed(cpu);
+        if (pinned) (void) strata::kernels::cpu::pin_current_thread(cpu);
+        if (c != nullptr && (cpu < 0 || pinned)) strata::aux_cpus::note_owned_thread();
+        else strata::aux_cpus::pin_current_thread();
         for (;;) {
             std::function<void()> f;
             {
@@ -5886,24 +5892,34 @@ int main(int argc, char** argv) {
 #if defined(__linux__) && !defined(STRATA_GPU_METAL)
     {   // THE CARD'S NUMA NODE (strata/kernels/cpu/card_node.hpp): on a machine with two or more memory nodes the process
         // restricts itself to the CPUs of the card's node, here, before the pool, the host thread and the stagers exist
-        // and before the first large allocation, so every thread and the pinned memory they touch first follow.  One node,
-        // STRATA_NUMA_CARD=0, or any case decide_card_node leaves as it is: nothing changes.
+        // and before the first large allocation, so every thread and the pinned memory they touch first follow.
+        // STRATA_NUMA_CARD=0 disables both NUMA placement and the per-card partition below.
         namespace kc = strata::kernels::cpu;
         kc::CardNodeInput ci;
         ci.switch_off = kc::card_node_switch_off(::strata::program::RuntimeConfig::value("STRATA_NUMA_CARD"));
         const std::map<int, std::vector<int>> node_cpus =
             ci.switch_off ? std::map<int, std::vector<int>>{} : kc::card_node_node_cpus("/sys");
         ci.nodes_with_cpus = ci.switch_off ? 1 : (std::max)(1, (int) node_cpus.size());
+        const char* pv = ::strata::program::RuntimeConfig::value("STRATA_PRIMARY_DEVICE");
+        const int primary = pv != nullptr && std::atoi(pv) > 0 ? std::atoi(pv) : 0;
+        bool several = !o.layer_split.empty() || peer_on(o);
+        for (int r = 0; r < 3; ++r) several = several || o.expert_cache_remote[(size_t) r] > 0 || o.expert_cache_remote_auto[(size_t) r];
+        // the person placed the threads: their placement stays
+        std::string pc = o.pool_cores, ac = o.aux_cpus;
+        if (pc.empty())
+            if (const char* e = ::strata::program::RuntimeConfig::value("STRATA_POOL_CORES")) pc = e;
+        if (ac.empty())
+            if (const char* e = ::strata::program::RuntimeConfig::value("STRATA_AUX_CPUS")) ac = e;
+        const char* split_env = ::strata::program::RuntimeConfig::value("STRATA_NUMA_SPLIT");
+        if (!pc.empty()) ci.user_placed = "--pool-cores is set";
+        else if (split_env != nullptr && *split_env != '\0') ci.user_placed = "STRATA_NUMA_SPLIT is set";
+        else if (!ac.empty() && ac != "auto" && ac != "off") ci.user_placed = "an --aux-cpus list is set";
         std::string cards_text;
         if (!ci.switch_off && ci.nodes_with_cpus >= 2) {
             ci.mask = kc::card_node_describe("/sys", kc::card_node_thread_cpus(), node_cpus);
             std::string status;
             if (kc::card_node_read_file("/proc/self/status", status)) ci.mems_known = kc::card_node_mems_allowed(status, ci.mems_allowed);
             // the cards the run uses: the primary one; with a layer split, helper caches or a peer card, every visible one
-            const char* pv = ::strata::program::RuntimeConfig::value("STRATA_PRIMARY_DEVICE");
-            const int primary = pv != nullptr && std::atoi(pv) > 0 ? std::atoi(pv) : 0;
-            bool several = !o.layer_split.empty() || peer_on(o);
-            for (int r = 0; r < 3; ++r) several = several || o.expert_cache_remote[(size_t) r] > 0 || o.expert_cache_remote_auto[(size_t) r];
             int n_dev = 0;
             if (cudaGetDeviceCount(&n_dev) != cudaSuccess) n_dev = 0;
             (void) cudaGetLastError();
@@ -5923,16 +5939,6 @@ int main(int argc, char** argv) {
             if (ci.card_nodes.empty() && primary >= n_dev) ci.card_nodes.push_back(-1);   // the primary is not visible: unknown
             if (!ci.card_nodes.empty()) ci.card_node_free_bytes = kc::card_node_free_bytes("/sys", ci.card_nodes.front());
             ci.pinned_need_bytes = kc::card_node_pinned_need(o.max_context);
-            // the person placed the threads: their placement stays
-            std::string pc = o.pool_cores, ac = o.aux_cpus;
-            if (pc.empty())
-                if (const char* e = ::strata::program::RuntimeConfig::value("STRATA_POOL_CORES")) pc = e;
-            if (ac.empty())
-                if (const char* e = ::strata::program::RuntimeConfig::value("STRATA_AUX_CPUS")) ac = e;
-            const char* split_env = ::strata::program::RuntimeConfig::value("STRATA_NUMA_SPLIT");
-            if (!pc.empty()) ci.user_placed = "--pool-cores is set";
-            else if (split_env != nullptr && *split_env != '\0') ci.user_placed = "STRATA_NUMA_SPLIT is set";
-            else if (!ac.empty() && ac != "auto" && ac != "off") ci.user_placed = "an --aux-cpus list is set";
             // the pool's worker count without the rule, as ExpertPool picks it (the span plan when the per-node split may run)
             const kc::CpuTopology topo = kc::detect_cpu_topology(true, o.pool_affinity);
             ci.hybrid = topo.is_hybrid;
@@ -5948,10 +5954,40 @@ int main(int argc, char** argv) {
         const kc::CardNodeDecision cd = kc::decide_card_node(ci);
         int moved = 0, refused = 0;
         if (cd.on) moved = kc::restrict_process_cpus(cd.cpus, refused);
-        // the threads that widen their mask later (background copies, checkpoint helpers) widen to the process's CPU set
-        // as it is now: the card's node, or the set the process was started with (a taskset is kept); the switch off:
-        // every CPU, as before
-        if (!ci.switch_off) strata::platform::set_home_cpus(kc::card_node_thread_cpus());
+        bool gpu_partition = false;
+#if defined(STRATA_Q4_OPT) && !defined(STRATA_USE_HIP)
+        // Partition before the pool, host and auxiliary threads snapshot their CPU sets.
+        // Independent services have no common launcher to assign replica masks.
+        using Config = ::strata::program::RuntimeConfig;
+        if (o.serve && !several && !o.mixed_pair && ci.user_placed.empty() && !ci.switch_off) {
+            cudaDeviceProp p{};
+            if (cudaGetDeviceProperties(&p, primary) == cudaSuccess) {
+                const auto bdf = kc::card_node_bdf(p.pciDomainID, p.pciBusID, p.pciDeviceID);
+                const auto allowed = kc::card_node_thread_cpus();
+                const auto split = kc::decide_card_cpu_split("/sys", bdf, allowed, node_cpus, cd.on ? cd.node : -1,
+                                                             Config::value("STRATA_GPU_CPU_SPLIT"), o.pool_workers);
+                if (!split.why.empty()) {
+                    std::fprintf(stderr, "strata generate: GPU %s: keeping %zu logical CPUs, %s\n",
+                                 bdf.c_str(), allowed.size(), split.why.c_str());
+                } else if (!split.cpus.empty()) {
+                    int failed = 0;
+                    kc::restrict_process_cpus(split.cpus, failed);
+                    if (kc::card_node_thread_cpus() == split.cpus) {
+                        gpu_partition = true;
+                        const char* host = Config::value("STRATA_HOST_CORE");
+                        if (o.host_core.empty() && (!host || !*host)) o.host_core = "last";
+                        if (ac.empty()) o.aux_cpus = "auto";
+                        std::fprintf(stderr, "strata generate: GPU %s: %zu of %zu logical CPUs (%zu cards, %d thread refusals, "
+                                     "TUNDRA_GPU_CPU_SPLIT=0 disables)\n", bdf.c_str(), split.cpus.size(), allowed.size(), split.cards, failed);
+                    } else {
+                        std::fprintf(stderr, "strata generate: no separate CPU set for %s, check CPU affinity across services\n", bdf.c_str());
+                    }
+                }
+            } else (void) cudaGetLastError();
+        }
+#endif
+        // Disabling NUMA placement still leaves taskset and systemd CPUAffinity in force.
+        strata::platform::set_home_cpus(kc::card_node_thread_cpus(), gpu_partition);
         if (::strata::program::RuntimeConfig::value("STRATA_TRACE") != nullptr) {
             std::string cpus;
             for (size_t i = 0; i < cd.cpus.size(); ++i) cpus += (i ? "," : "") + std::to_string(cd.cpus[i]);

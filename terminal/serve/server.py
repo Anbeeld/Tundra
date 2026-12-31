@@ -1439,7 +1439,13 @@ class StrataEngine:
         self.max_context = 0                             # before the new process is visible: never its predecessor's
         pin = {}
         if cpus and hasattr(os, "sched_setaffinity"):    # replicas: this engine's own physical cores (serve/replicas.py)
-            pin["preexec_fn"] = lambda: os.sched_setaffinity(0, cpus)
+            def pin_cpus():
+                # A restart can inherit a new cpuset disjoint from the original replica plan.
+                allowed = os.sched_getaffinity(0).intersection(cpus)
+                if allowed:
+                    os.sched_setaffinity(0, allowed)
+
+            pin["preexec_fn"] = pin_cpus
         nice = engine_nice(env)                          # Linux with built-in Radeon graphics: the desktop keeps its share of the CPU
         if nice:
             say_nice = pin.get("preexec_fn")
@@ -12525,8 +12531,12 @@ def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: lis
         if arena:
             rc["args"] = list(rc["args"]) + ["--shared-expert-arena", arena]
         try:
+            env = child_env(rc, offline=offline)
+            if cpus or cfg.get("replica_cpus") is False:
+                # The launcher allocated the cores (or the user declined). Never divide them a second time.
+                env["STRATA_GPU_CPU_SPLIT"] = "0"
             engines[i] = StrataEngine(exe, engine_args(rc, exe) + effort_end, cwd=rc.get("cwd"), log=rc.get("log"),
-                                      env=child_env(rc, offline=offline), lazy=lazy, cpus=cpus[i] if cpus else None,
+                                      env=env, lazy=lazy, cpus=cpus[i] if cpus else None,
                                       retry_args=mtp_retry_args(rc, exe, effort_end), retry_vram_args=nodraft_retry_args(rc, exe, effort_end),
                                       inkling=inkling_kind.is_inkling(rc), muse=muse_kind.is_muse(rc))
         except BaseException as e:        # noqa: BLE001
