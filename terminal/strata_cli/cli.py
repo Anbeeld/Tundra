@@ -35,10 +35,17 @@ class _VersionAction(argparse.Action):
 
     def __call__(self, parser, namespace, values, option_string=None):
         import strata_cli
-        # People read the product version. The updater's own start test (STRATA_NO_ACQUIRE=1, strata_control/updater.py) still reads the
-        # files' build number here, which is what it installed.
-        build = f"build {strata_cli.version()}; " if os.environ.get("STRATA_NO_ACQUIRE") == "1" else ""
-        sys.stdout.write(f"{brand.CLI_PROG} {strata_cli.PRODUCT_VERSION} ({build}python {sys.version.split()[0]} at {sys.executable})\n")
+        # People read the installed package version when running from a staged release (for example nightly),
+        # or PRODUCT_VERSION in a source tree. The updater's own start test (STRATA_NO_ACQUIRE=1) still reads
+        # the files' build number here.
+        ver, channel = strata_cli.installed_version()
+        details = []
+        if channel == "nightly":
+            details.append("nightly")
+        if os.environ.get("STRATA_NO_ACQUIRE") == "1":
+            details.append(f"build {strata_cli.version()}")
+        details.append(f"python {sys.version.split()[0]} at {sys.executable}")
+        sys.stdout.write(f"{brand.CLI_PROG} {ver} ({'; '.join(details)})\n")
         parser.exit()
 
 
@@ -1281,7 +1288,10 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
             raise ProfileError(str(e), 2) from e
     notes = io.StringIO()
     with contextlib.redirect_stdout(notes):
-        engine_argv = (replica_plans[0]["engine_argv"] if replica_plans else engine_args(effective_cfg))
+        try:
+            engine_argv = (replica_plans[0]["engine_argv"] if replica_plans else engine_args(effective_cfg))
+        except ValueError as e:
+            raise ProfileError(str(e), 2) from e
     if cli_draft_tree_norm is not None:
         engine_argv = _replace_cli_flag(engine_argv, ("--draft-tree",), "--draft-tree", cli_draft_tree_norm)
     if cli_fast_prefill and "--fast-prefill" not in engine_argv:
@@ -1311,6 +1321,12 @@ def _launch_plan(ref: str, cli: argparse.Namespace | None = None) -> tuple[dict,
             raise ProfileError("Glimmer SM86 does not support server queue options", 2)
         if values["parallel"] is not None and not 1 <= int(values["parallel"]) <= 64:
             raise ProfileError("Glimmer SM86 --parallel must be in 1..64", 2)
+        if getattr(cli, "gpu", None) is not None:
+            raise ProfileError(
+                "Glimmer SM86 does not support serve --gpu; configure multi-GPU via "
+                "configs/prepare.py glimmer --gpus N (or --gpu LIST)",
+                2,
+            )
         frontend = Path(__file__).resolve().parents[2] / "glimmer_serve.py"
         if not frontend.exists():
             frontend = frontend.parent / "engine/src/glimmer/sm86/glimmer_serve.py"

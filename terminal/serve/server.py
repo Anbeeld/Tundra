@@ -6135,6 +6135,14 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
     if dirs:
         var = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
         env[var] = os.pathsep.join(dirs + ([env[var]] if env.get(var) else []))
+    if sys.platform.startswith("linux") and cfg.get("backend") in (None, "cuda"):
+        try:
+            from serve.loader_diag import with_linux_cuda12_env
+            exe_parent = Path(str(cfg.get("exe") or "")).parent if cfg.get("exe") else None
+            extra = [exe_parent / "lib"] if exe_parent is not None else []
+            env = with_linux_cuda12_env(env, extra_dirs=extra)
+        except Exception:
+            pass
     if cfg.get("backend") == "hip":
         hip_env_guard(env, cfg)
         rocblas_generic_libpath(env, cfg)
