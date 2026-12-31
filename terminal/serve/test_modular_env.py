@@ -104,9 +104,9 @@ class Families(unittest.TestCase):
 
     def test_a_wrong_variable_stops_the_start(self):
         with self.assertRaises(mf.ModularFlagError) as caught:
-            modular_env.apply(HY41, {"TUNDRA_TP": "3"})
+            modular_env.apply(HY41, {"TUNDRA_TP": "5"})
         self.assertEqual(caught.exception.exit_code, 2)
-        self.assertIn("TUNDRA_TP: 1, 2 or 4 is expected", caught.exception.errors[0])
+        self.assertIn("TUNDRA_TP: 1, 2, 3 or 4 is expected", caught.exception.errors[0])
 
 
 class Hy41(unittest.TestCase):
@@ -318,6 +318,20 @@ class OtherFamilies(unittest.TestCase):
         self.assertTrue(g_err and "multi-GPU" in g_err[0], g_err)
         g_zero = modular_env.apply(g_tp2, asked("--lora", "fix.lora.gguf:0"))["args"]
         self.assertEqual(pair(g_zero, "--lora"), ["--lora", f"{at('fix.lora.gguf')}:0.0"])
+
+        # Glimmer SM86 supports --tp 1/2/3/4, replacing saved --gpus, and refuses --tp > 1 with active --lora.
+        g_sm86 = {"exe": "/opt/tundra/tundra-glimmer-sm86", "arch": muse_kind.ARCH,
+                  "args": ["--model-dir", "/m", "--gpus", "4"]}
+        for deg in ("1", "2", "3", "4"):
+            tp_out = modular_env.apply(g_sm86, asked("--tp", deg))["args"]
+            self.assertNotIn("--gpus", tp_out)
+            self.assertEqual(pair(tp_out, "--tp"), ["--tp", deg])
+        tp3_lora_err = refused(g_sm86, "--tp", "3", "--lora", "fix.lora.gguf")
+        self.assertTrue(tp3_lora_err and "multi-GPU" in tp3_lora_err[0], tp3_lora_err)
+        g_prof_lora = {"exe": "/opt/tundra/tundra-glimmer-sm86", "arch": muse_kind.ARCH,
+                       "args": ["--model-dir", "/m", "--lora", "/m/fix.lora.gguf"]}
+        prof_lora_err = refused(g_prof_lora, "--tp", "2")
+        self.assertTrue(prof_lora_err and "multi-GPU" in prof_lora_err[0], prof_lora_err)
 
     def test_glimmer_is_dense(self):
         for words in (("--offload", "ram"), ("--offload", "nvme"), ("--expert-predictor", "net.gguf"), ("--tp", "2"), ("--cvec", "a.gguf"),

@@ -244,15 +244,54 @@ void translate(Options& o, ExecutionConfig& c, bool spec, [[maybe_unused]] bool 
     }
     const bool nvme = c.offload_tier == OffloadTier::NVMe;
     [[maybe_unused]] const bool ram = c.offload_tier == OffloadTier::RAM;
+    [[maybe_unused]] int glimmer_eff_devs = c.tp_degree;
 #if defined(SM_RUN_glimmer)
     require(!ram && !nvme, "dense Glimmer supports only --offload vram");
 #ifdef SM_RUN_SM86
+    require(c.tp_degree >= 1 && c.tp_degree <= 4,
+            "--tp: 1, 2, 3 or 4 is expected");
+    {
+        std::vector<int> explicit_ids;
+        for (const auto& v : o.get_all("--gpu-ids")) {
+            std::vector<int> ids;
+            require(Options::parse_id_list(v, ids) && ids.size() >= 1 && ids.size() <= 4,
+                    "--gpu-ids expects 1..4 non-negative distinct device IDs");
+            if (!explicit_ids.empty()) require(explicit_ids == ids, "conflicting --gpu-ids flags");
+            explicit_ids = std::move(ids);
+        }
+        int explicit_gpus = -1;
+        for (const auto& v : o.get_all("--gpus")) {
+            int cnt = 0;
+            require(Options::parse_nonneg_int(v, cnt) && cnt >= 1 && cnt <= 4,
+                    "--gpus: 1, 2, 3 or 4 is expected, got '" + v + "'");
+            if (explicit_gpus >= 0) require(explicit_gpus == cnt, "conflicting --gpus flags");
+            explicit_gpus = cnt;
+        }
+        if (!explicit_ids.empty() && explicit_gpus > 0) {
+            require(static_cast<int>(explicit_ids.size()) == explicit_gpus,
+                    "--gpus disagrees with --gpu-ids count");
+            o.drop("--gpus");
+        }
+        if (tp) {
+            if (!explicit_ids.empty()) {
+                require(static_cast<int>(explicit_ids.size()) == c.tp_degree,
+                        "--gpu-ids disagrees with --tp");
+            }
+            if (explicit_gpus > 0) {
+                require(explicit_gpus == c.tp_degree,
+                        "--gpus disagrees with --tp");
+            }
+            o.set("--tensor-degree", std::to_string(c.tp_degree));
+        }
+        glimmer_eff_devs = std::max({c.tp_degree,
+                                     explicit_gpus > 0 ? explicit_gpus : 1,
+                                     static_cast<int>(explicit_ids.size())});
+    }
     const char* draft = "--draft-gguf";
     c.model_path = o.get("--gguf");
     if (o.has("--draft")) { o.set(draft, o.get("--draft")); o.drop("--draft"); }
     if (!c.defaults.vision) o.args.push_back("--no-vision");
     if (!c.defaults.prompt_cache) o.args.push_back("--no-prompt-cache");
-    if (tp) o.set("--tensor-degree", std::to_string(c.tp_degree));
 #else
     const char* draft = "--draft";
     require(c.tp_degree == 1, "tensor parallelism requires tundra-glimmer-sm86; --gpus on this runner splits layers");
@@ -468,7 +507,7 @@ void translate(Options& o, ExecutionConfig& c, bool spec, [[maybe_unused]] bool 
         for (const auto& item : c.lora_adapters) {
             require(fs::is_regular_file(item.path), "--lora not found: " + item.path);
             if (item.scale != 0.0f) {
-                require(c.tp_degree == 1,
+                require(glimmer_eff_devs == 1,
                         "--lora is not supported with multi-GPU tensor parallelism on Glimmer in Phase 2A");
             }
             o.args.push_back("--lora");
@@ -507,12 +546,26 @@ int TUNDRA_NATIVE_ENTRY_MAIN(int argc, char** argv) try {
     bool spec = env("TUNDRA_SPECDEC") || env("STRATA_SPECDEC");
     bool offload = env("TUNDRA_OFFLOAD") || env("STRATA_OFFLOAD");
     bool tp = env("TUNDRA_TP") || env("STRATA_TP");
-#if defined(SM_RUN_dsv41) || (defined(SM_RUN_nano) && defined(SM_RUN_SM86))
+#if defined(SM_RUN_dsv41) || ((defined(SM_RUN_nano) || defined(SM_RUN_glimmer)) && defined(SM_RUN_SM86))
     bool tp3 = false, cli_tp = false;
 #endif
-#if defined(SM_RUN_nano) && defined(SM_RUN_SM86)
+#if (defined(SM_RUN_nano) || defined(SM_RUN_glimmer)) && defined(SM_RUN_SM86)
     std::optional<ParallelMode> explicit_parallel;
     bool cli_parallel = false;
+    auto parse_sm86_tp_degree = [](std::string_view raw, int& deg_out) -> bool {
+        while (!raw.empty() && (raw.front() == ' ' || raw.front() == '\t' || raw.front() == '\r' || raw.front() == '\n'))
+            raw.remove_prefix(1);
+        while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\t' || raw.back() == '\r' || raw.back() == '\n'))
+            raw.remove_suffix(1);
+        if (!raw.empty() && raw.front() == '+') raw.remove_prefix(1);
+        if (raw.empty()) return false;
+        int val = 0;
+        const auto r = std::from_chars(raw.data(), raw.data() + raw.size(), val);
+        if (r.ec != std::errc{} || r.ptr != raw.data() + raw.size()) return false;
+        if (val < 1 || val > 4) return false;
+        deg_out = val;
+        return true;
+    };
 #endif
     for (int i = 1; i < argc; ++i) {
         const std::string_view token(argv[i]);
@@ -521,20 +574,40 @@ int TUNDRA_NATIVE_ENTRY_MAIN(int argc, char** argv) try {
             break;
         }
         const auto flag = token.substr(0, token.find('='));
-#if defined(SM_RUN_dsv41) || (defined(SM_RUN_nano) && defined(SM_RUN_SM86))
+#if defined(SM_RUN_dsv41) || ((defined(SM_RUN_nano) || defined(SM_RUN_glimmer)) && defined(SM_RUN_SM86))
         // Three-way sharding is native to this runner, not a degree offered
         // by the shared collective backend or other families.
         if (flag == "--tp") {
             require(!cli_tp, "specify --tp once");
             cli_tp = true;
+#if (defined(SM_RUN_nano) || defined(SM_RUN_glimmer)) && defined(SM_RUN_SM86)
+            std::string_view tp_raw;
+            if (token != flag) {
+                tp_raw = token.substr(flag.size() + 1);
+                require(!tp_raw.empty(), "--tp: a value is expected");
+            } else {
+                require(i + 1 < argc && !std::string_view(argv[i + 1]).starts_with("--"),
+                        "--tp: a value is expected");
+                tp_raw = argv[i + 1];
+            }
+            int deg = 0;
+            require(parse_sm86_tp_degree(tp_raw, deg),
+                    "--tp: 1, 2, 3 or 4 is expected, got '" + std::string(tp_raw) + "'");
+            if (deg == 3) {
+                if (token == flag) ++i;
+                tp3 = tp = true;
+                continue;
+            }
+#else
             if (token == "--tp=3" || (token == flag && i + 1 < argc && std::string_view(argv[i+1]) == "3")) {
                 if (token == flag) ++i;
                 tp3 = tp = true;
                 continue;
             }
+#endif
         }
 #endif
-#if defined(SM_RUN_nano) && defined(SM_RUN_SM86)
+#if (defined(SM_RUN_nano) || defined(SM_RUN_glimmer)) && defined(SM_RUN_SM86)
         if (flag == "--parallel") {
             const std::string_view next = (token != flag)
                 ? token.substr(flag.size() + 1)
@@ -559,22 +632,35 @@ int TUNDRA_NATIVE_ENTRY_MAIN(int argc, char** argv) try {
         if (flag == "--expert-profile" && token != flag) {
             args.push_back(flag);
             args.push_back(token.substr(flag.size()+1));
+#if (defined(SM_RUN_nano) || defined(SM_RUN_glimmer)) && defined(SM_RUN_SM86)
+        } else if ((flag == "--gpu-ids" || flag == "--gpus") && token != flag) {
+            args.push_back(flag);
+            args.push_back(token.substr(flag.size()+1));
+#endif
         } else args.push_back(token);
     }
     auto lookup = process_environment();
-#if defined(SM_RUN_nano) && defined(SM_RUN_SM86)
+#if (defined(SM_RUN_nano) || defined(SM_RUN_glimmer)) && defined(SM_RUN_SM86)
     auto trim_ws = [](std::string_view sv) -> std::string_view {
         while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n')) sv.remove_prefix(1);
         while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n')) sv.remove_suffix(1);
         return sv;
     };
     if (!cli_tp) {
-        auto read_tp_env = [&]() -> std::string {
-            if (auto v = lookup("TUNDRA_TP"); v && !trim_ws(*v).empty()) return std::string(trim_ws(*v));
-            if (auto v = lookup("STRATA_TP"); v && !trim_ws(*v).empty()) return std::string(trim_ws(*v));
-            return {};
-        };
-        if (read_tp_env() == "3") { tp3 = tp = true; }
+        std::string env_name, env_val;
+        if (auto v = lookup("TUNDRA_TP"); v && !trim_ws(*v).empty()) {
+            env_name = "TUNDRA_TP";
+            env_val = std::string(trim_ws(*v));
+        } else if (auto v2 = lookup("STRATA_TP"); v2 && !trim_ws(*v2).empty()) {
+            env_name = "STRATA_TP";
+            env_val = std::string(trim_ws(*v2));
+        }
+        if (!env_val.empty()) {
+            int deg = 0;
+            require(parse_sm86_tp_degree(env_val, deg),
+                    env_name + ": 1, 2, 3 or 4 is expected, got '" + env_val + "'");
+            if (deg == 3) { tp3 = tp = true; }
+        }
     }
     if (!cli_parallel) {
         auto read_par_env = [&]() -> std::string {
@@ -597,10 +683,10 @@ int TUNDRA_NATIVE_ENTRY_MAIN(int argc, char** argv) try {
 #endif
     if (!parsed.ok()) throw std::invalid_argument(parsed.errors.front());
     auto& c = parsed.config;
-#if defined(SM_RUN_dsv41) || (defined(SM_RUN_nano) && defined(SM_RUN_SM86))
+#if defined(SM_RUN_dsv41) || ((defined(SM_RUN_nano) || defined(SM_RUN_glimmer)) && defined(SM_RUN_SM86))
     if (tp3) {
         require(c.ep_degree == 1, "--tp 3 cannot be combined with expert parallelism");
-#if defined(SM_RUN_nano) && defined(SM_RUN_SM86)
+#if (defined(SM_RUN_nano) || defined(SM_RUN_glimmer)) && defined(SM_RUN_SM86)
         if (explicit_parallel) {
             require(*explicit_parallel == ParallelMode::TP,
                     "--parallel " + std::string(to_string(*explicit_parallel)) + " cannot be combined with --tp 3");
@@ -612,7 +698,7 @@ int TUNDRA_NATIVE_ENTRY_MAIN(int argc, char** argv) try {
 #endif
     c.drafter_path = std::move(drafter);
     Options o{std::move(parsed.passthrough)};
-#if defined(SM_RUN_nano) && defined(SM_RUN_SM86)
+#if (defined(SM_RUN_nano) || defined(SM_RUN_glimmer)) && defined(SM_RUN_SM86)
     translate(o, c, spec, offload, tp, explicit_parallel);
 #else
     translate(o, c, spec, offload, tp);

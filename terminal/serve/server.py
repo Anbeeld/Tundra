@@ -13215,6 +13215,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             ap.error("--parallel must be in 1..1024; the engine may reduce it to the supported count")
         if parallel_flag_conflicts(cfg):
             ap.error("--parallel conflicts with an explicit --batch/--slots in the saved engine args")
+        if muse_kind.is_muse(cfg):
+            muse_kind.strip_parallel_flags(cfg)
         cfg["parallel"] = a.parallel
     if a.batch_groups is not None:
         if a.batch_groups != "auto" and (not a.batch_groups.isdecimal() or int(a.batch_groups) < 1):

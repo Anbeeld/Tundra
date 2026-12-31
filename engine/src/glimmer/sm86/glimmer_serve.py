@@ -3,14 +3,16 @@
 import argparse
 import importlib.util
 import json
+import queue
 import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
 from glimmer_protocol import Channels, Policy, fail, history
@@ -114,10 +116,35 @@ class Runner:
         self.args = args
         self.format = ChatFormat(args.model_dir)
         self.vision = None
-        cmd = [str(args.runner.resolve()), str(args.model_dir), "--serve-stdio",
-               "--gpus", str(args.gpus)]
+        self.vision_lock = threading.Lock()
+        self.parallel = int(getattr(args, "parallel", 1) or 1)
+        self.multi_slot = self.parallel > 1
+        self.stdin_lock = threading.Lock()
+        self.pending_lock = threading.Lock()
+        self.pending = {}
+        self.req_seq = 0
+        self.reader_thread = None
+        self.reader_eof = False
+        tp_arg = getattr(args, "tp", None)
+        gpus_arg = getattr(args, "gpus", None)
+        gpu_ids_arg = getattr(args, "gpu_ids", None)
+        if tp_arg is not None and gpus_arg is not None and int(tp_arg) != int(gpus_arg):
+            raise ValueError("--tp disagrees with --gpus")
+        cmd = [str(args.runner.resolve()), str(args.model_dir), "--serve-stdio"]
+        if tp_arg is not None:
+            cmd.extend(["--tp", str(tp_arg)])
+        elif gpus_arg is not None:
+            cmd.extend(["--gpus", str(gpus_arg)])
+        elif not gpu_ids_arg:
+            cmd.extend(["--gpus", "1"])
+        if gpu_ids_arg:
+            cmd.extend(["--gpu-ids", str(gpu_ids_arg)])
+        if self.multi_slot:
+            cmd.extend(["--parallel", str(self.parallel)])
         if args.capacity is not None:
             cmd.extend(["--capacity", str(args.capacity)])
+        if getattr(args, "fast_prefill", False):
+            cmd.append("--fast-prefill")
         if getattr(args, "gpu_embed", False):
             cmd.append("--gpu-embed")
         if getattr(args, "no_draft", False):
@@ -134,38 +161,79 @@ class Runner:
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, bufsize=1)
         try:
-            ready = self.read()
+            ready = self._read_raw()
             if not ready.get("ready"):
                 raise RuntimeError("runner failed to initialize")
             if isinstance(ready.get("capacity"), int) and ready["capacity"] > 0:
                 self.args.capacity = ready["capacity"]
             elif self.args.capacity is None:
                 raise RuntimeError("runner did not report its capacity")
+            if self.multi_slot:
+                self.reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
+                self.reader_thread.start()
         except BaseException:
             self.close()
             raise
 
-    def read(self):
+    def _read_raw(self):
         line = self.proc.stdout.readline()
         if not line:
             raise RuntimeError("runner exited")
         return json.loads(line)
 
+    def _reader_loop(self):
+        try:
+            while True:
+                line = self.proc.stdout.readline()
+                if not line:
+                    break
+                row = json.loads(line)
+                req_id = str(row.get("req_id", ""))
+                with self.pending_lock:
+                    q = self.pending.get(req_id)
+                if q is not None:
+                    q.put(row)
+        except BaseException:
+            pass
+        finally:
+            with self.pending_lock:
+                self.reader_eof = True
+                queues = list(self.pending.values())
+            for q in queues:
+                q.put(None)
+
+    def read(self, q=None):
+        if q is None:
+            return self._read_raw()
+        item = q.get()
+        if item is None:
+            raise RuntimeError("runner exited")
+        return item
+
+    def _next_req_id(self):
+        with self.pending_lock:
+            self.req_seq += 1
+            return f"r{self.req_seq}"
+
     def close(self):
         try:
-            if self.proc.poll() is None:
-                self.proc.stdin.write("QUIT\n")
-        except BrokenPipeError:
+            with self.stdin_lock:
+                if self.proc.poll() is None:
+                    self.proc.stdin.write("QUIT\n")
+                    self.proc.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
             pass
         try:
             self.proc.stdin.close()
-        except BrokenPipeError:
+        except (BrokenPipeError, OSError, ValueError):
             pass
         try:
             self.proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
             self.proc.kill()
             self.proc.wait()
+        if self.reader_thread is not None:
+            self.reader_thread.join(timeout=2)
         self.proc.stdout.close()
 
     def complete(self, request, send=None):
@@ -200,9 +268,10 @@ class Runner:
         urls = []
         ids = self.format.encode(messages, effort, policy=policy, images=urls, **({"layer": layer} if agent and agent.clock else {}))
         if urls:
-            if self.vision is None:
-                from glimmer_vision import Vision
-                self.vision = Vision(self.args.model_dir, self.args.vision_device)
+            with self.vision_lock:
+                if self.vision is None:
+                    from glimmer_vision import Vision
+                    self.vision = Vision(self.args.model_dir, self.args.vision_device)
             ids, images = self.vision.prepare(ids, urls, self.format.tok)
         if len(ids) + limit + 16 > self.args.capacity:
             fail("prompt and output exceed capacity minus 16 reserved tokens")
@@ -228,34 +297,100 @@ class Runner:
         decoder = DecodeStream(skip_special_tokens=False)
         if urls:
             params["image_rows"] = sum(h * w for _, _, (h, w) in images)
-            payload, vision_stats = self.vision.features(images)
+            with self.vision_lock:
+                payload, vision_stats = self.vision.features(images)
             if len(payload) != params["image_rows"] * 6656 * 2:
                 raise RuntimeError("unexpected image embedding size")
-        self.proc.stdin.write(json.dumps(params, allow_nan=False) + "\n")
-        row = self.read()
+
+        if not self.multi_slot:
+            with self.stdin_lock:
+                self.proc.stdin.write(json.dumps(params, allow_nan=False) + "\n")
+                self.proc.stdin.flush()
+                row = self.read()
+                if "error" in row:
+                    fail(row["error"])
+                if urls:
+                    if row.get("image_bytes") != len(payload):
+                        raise RuntimeError("incompatible image protocol")
+                    self.proc.stdin.buffer.write(payload)
+                    self.proc.stdin.buffer.flush()
+                    row = self.read()
+                # Always drain the current response on disconnect or malformed output.
+                # A subsequent client must never consume the previous turn's IDs.
+                try:
+                    chunk({"role": "assistant"})
+                    while "delta" in row:
+                        text = "".join(decoder.step(self.format.tok, i) or "" for i in row["delta"])
+                        channels.feed(text)
+                        if feedback:
+                            self.proc.stdin.write("stop\n" if channels.stopped else "next\n")
+                            self.proc.stdin.flush()
+                        row = self.read()
+                finally:
+                    while "delta" in row and self.proc.poll() is None:
+                        if feedback:
+                            self.proc.stdin.write("stop\n")
+                            self.proc.stdin.flush()
+                        row = self.read()
+        else:
+            req_id = self._next_req_id()
+            params["req_id"] = req_id
+            q = queue.Queue()
+            with self.pending_lock:
+                if self.reader_eof:
+                    raise RuntimeError("runner exited")
+                self.pending[req_id] = q
+            row = {}
+            try:
+                with self.stdin_lock:
+                    self.proc.stdin.write(json.dumps(params, allow_nan=False) + "\n")
+                    self.proc.stdin.flush()
+                    if urls:
+                        row = self.read(q)
+                        if "error" in row:
+                            fail(row["error"])
+                        if row.get("image_bytes") != len(payload):
+                            raise RuntimeError("incompatible image protocol")
+                        self.proc.stdin.buffer.write(payload)
+                        self.proc.stdin.buffer.flush()
+                row = self.read(q)
+                if "error" in row:
+                    fail(row["error"])
+                try:
+                    chunk({"role": "assistant"})
+                    while "delta" in row:
+                        text = "".join(decoder.step(self.format.tok, i) or "" for i in row["delta"])
+                        channels.feed(text)
+                        if feedback:
+                            cmd_str = json.dumps({"req_id": req_id, "cmd": "stop" if channels.stopped else "next"}) + "\n"
+                            with self.stdin_lock:
+                                self.proc.stdin.write(cmd_str)
+                                self.proc.stdin.flush()
+                        row = self.read(q)
+                finally:
+                    if "delta" in row and self.proc.poll() is None:
+                        stop_cmd = json.dumps({"req_id": req_id, "cmd": "stop"}) + "\n"
+                        try:
+                            with self.stdin_lock:
+                                self.proc.stdin.write(stop_cmd)
+                                self.proc.stdin.flush()
+                        except (BrokenPipeError, OSError):
+                            pass
+                        while "delta" in row and self.proc.poll() is None:
+                            if feedback:
+                                try:
+                                    with self.stdin_lock:
+                                        self.proc.stdin.write(stop_cmd)
+                                        self.proc.stdin.flush()
+                                except (BrokenPipeError, OSError):
+                                    break
+                            row = self.read(q)
+            finally:
+                with self.pending_lock:
+                    self.pending.pop(req_id, None)
+
         if "error" in row:
             fail(row["error"])
-        if urls:
-            if row.get("image_bytes") != len(payload):
-                raise RuntimeError("incompatible image protocol")
-            self.proc.stdin.buffer.write(payload)
-            self.proc.stdin.buffer.flush()
-            row = self.read()
-        # Always drain the current response on disconnect or malformed output.
-        # A subsequent client must never consume the previous turn's IDs.
-        try:
-            chunk({"role": "assistant"})
-            while "delta" in row:
-                text = "".join(decoder.step(self.format.tok, i) or "" for i in row["delta"])
-                channels.feed(text)
-                if feedback:
-                    self.proc.stdin.write("stop\n" if channels.stopped else "next\n")
-                row = self.read()
-        finally:
-            while "delta" in row and self.proc.poll() is None:
-                if feedback:
-                    self.proc.stdin.write("stop\n")
-                row = self.read()
         output = row.pop("ids")
         if not params["stream"]:
             channels.feed(self.format.tok.decode(output, skip_special_tokens=False))
@@ -407,9 +542,17 @@ def main():
     parser.add_argument("--vram-budget", help="Fit the KV type and prefill width, for example 12G")
     parser.add_argument("--ubatch", type=int, choices=(16, 64, 128, 256, 512),
                         help="Prefill micro-batch width (use 128 for tight VRAM)")
+    parser.add_argument("--fast-prefill", action="store_true",
+                        help="Enable W4A8/INT8 Tensor Core prefill engine (opt-in)")
+    parser.add_argument("--parallel", type=int, default=1,
+                        help="Concurrent continuous batching slots (1..64)")
     parser.add_argument("--gpu-embed", action="store_true", help="Keep GGUF token embeddings on each device")
     parser.add_argument("--runner", type=Path, default=default_runner())
-    parser.add_argument("--gpus", type=int, choices=(1, 2, 4), default=1)
+    parser.add_argument("--tp", type=int, choices=(1, 2, 3, 4), default=None,
+                        help="Tensor parallel degree (1, 2, 3, or 4)")
+    parser.add_argument("--gpus", type=int, choices=(1, 2, 3, 4), default=None)
+    parser.add_argument("--gpu-ids", dest="gpu_ids", default=None,
+                        help="Comma-separated ordered CUDA device IDs (for example 2,1,0)")
     parser.add_argument("--vision-device", choices=("auto", "gpu", "cpu"), default="auto")
     parser.add_argument("--capacity", "--max-context", "--max-ctx", type=int,
                         help="Fixed capacity. By default the runner targets 262144 and can step down to fit")
@@ -435,6 +578,10 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18000)
     args = parser.parse_args()
+    if not 1 <= args.parallel <= 64:
+        parser.error("--parallel must be in 1..64")
+    if args.tp is not None and args.gpus is not None and args.tp != args.gpus:
+        parser.error("--tp disagrees with --gpus")
     args.no_prompt_cache = args.no_prompt_cache or not args.prompt_cache
     args.agent, args.agent_effort = None, args.reasoning_effort
     if args.reasoning_effort in ("chat", "brainstorm") and args.agent_template == "off":
@@ -449,7 +596,8 @@ def main():
         if args.command == "chat":
             chat(runner, args.prompt)
         else:
-            with HTTPServer((args.host, args.port), Handler) as server:
+            server_cls = ThreadingHTTPServer if runner.multi_slot else HTTPServer
+            with server_cls((args.host, args.port), Handler) as server:
                 server.runner = runner
                 print(f"Serving on {server.server_address}", file=sys.stderr, flush=True)
                 server.serve_forever()

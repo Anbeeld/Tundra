@@ -1,7 +1,7 @@
 """The unified modular flags of `serve`, the same for every model family.
 
     --parallel tp|ep|hybrid          TUNDRA_PARALLEL
-    --tp 1|2|4                       TUNDRA_TP            (STRATA_TP)
+    --tp 1|2|3|4                     TUNDRA_TP            (STRATA_TP)
     --ep 1|2|4                       TUNDRA_EP            (STRATA_EP)
     --offload vram|ram|nvme          TUNDRA_OFFLOAD
     --expert-predictor FILE.gguf     TUNDRA_EXPERT_PREDICTOR
@@ -60,6 +60,7 @@ from pathlib import Path
 FAMILIES = ("hy41", "qwen4", "glimmer", "nano", "inkling", "dsv41")
 PARALLEL_MODES = ("tp", "ep", "hybrid")
 DEGREES = (1, 2, 4)
+TP_DEGREES = (1, 2, 3, 4)
 OFFLOAD_TIERS = ("vram", "ram", "nvme")
 SPECDEC_KINDS = ("auto", "dflash2", "dfly", "dspark", "mtp", "off")
 #: --kv-type: how the KV cache is stored, in the order a refusal lists the words. auto keeps the
@@ -110,7 +111,7 @@ modular engine options (every model family):
   --parallel tp|ep|hybrid      how several GPUs share the model (TUNDRA_PARALLEL);
                                by default it follows --tp and --ep. A number keeps
                                its meaning: the requests served at once
-  --tp 1|2|4                   tensor parallel degree (TUNDRA_TP, default 1)
+  --tp 1|2|3|4                 tensor parallel degree (TUNDRA_TP, default 1)
   --ep 1|2|4                   expert parallel degree (TUNDRA_EP, default 1)
   --offload vram|ram|nvme      where experts live beyond VRAM (TUNDRA_OFFLOAD, default vram)
   --expert-predictor FILE.gguf a trained predictor that prefetches experts (TUNDRA_EXPERT_PREDICTOR)
@@ -391,7 +392,7 @@ FAMILY_SUPPORT = {
         cvec_shared_layers=True, lora=MANY, looped_adapter=True, context=("--max-context", "--max-ctx"),
         multi_gpu='it serves on one GPU; more cards are a layer split set in the profile ("gpu": [0, 1])'),
     "glimmer": FamilySupport(
-        "Glimmer", cvec=1, lora=MANY, specdec=("auto", "dflash2", "off"),
+        "Glimmer", tp=(1, 2, 3, 4), cvec=1, lora=MANY, specdec=("auto", "dflash2", "off"),
         context=("--max-context", "--ctx", "--capacity", "--max-ctx"),
         multi_gpu="it is a dense model; two cards are a layer split set in the profile (--gpus 2)",
         notes={"offload": "a dense model has no experts to move"}),
@@ -459,7 +460,7 @@ def family_errors(family: str, config: "ModularConfig") -> list:
             refuse("--lora", "its serve engine loads no GGUF LoRA adapter yet")
         elif len(config.lora) > rules.lora:
             refuse("--lora", f"it loads at most {rules.lora} LoRA adapter(s), {len(config.lora)} were given")
-        elif family == "hy41" and (config.tp > 1 or config.ep > 1) and any(item.scale != 0.0 for item in config.lora):
+        elif family in ("hy41", "glimmer") and (config.tp > 1 or config.ep > 1) and any(item.scale != 0.0 for item in config.lora):
             refuse("--lora", "multi-GPU TP/EP with active --lora is not supported yet (use --tp 1)")
     if not config.prompt_cache and not rules.prompt_cache_switch:
         refuse("--no-prompt-cache", "its engine keeps the start of a conversation by itself and has no switch for it")
@@ -631,9 +632,9 @@ class _Reader:
             path = (self.cwd or Path.cwd()) / path
         return str(path)
 
-    def degree(self, origin: str, text: str):
-        if not re.fullmatch(r"\+?\d+", text.strip()) or int(text) not in DEGREES:
-            self.fail(origin, f"1, 2 or 4 is expected, got '{text}'")
+    def degree(self, origin: str, text: str, allowed=DEGREES, words: str = "1, 2 or 4"):
+        if not re.fullmatch(r"\+?\d+", text.strip()) or int(text) not in allowed:
+            self.fail(origin, f"{words} is expected, got '{text}'")
             return None
         return int(text)
 
@@ -805,10 +806,12 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
         mode = read.choice(origin, text, PARALLEL_MODES, "tp, ep or hybrid")
         if mode:
             config.parallel, config.parallel_explicit = mode, True
-    for flag, suffix, name in (("--tp", "TP", "tp"), ("--ep", "EP", "ep")):
+    for flag, suffix, name, allowed, words in (
+            ("--tp", "TP", "tp", TP_DEGREES, "1, 2, 3 or 4"),
+            ("--ep", "EP", "ep", DEGREES, "1, 2 or 4")):
         origin, text = setting(flag, suffix)
         if text is not None:
-            degree = read.degree(origin, text)
+            degree = read.degree(origin, text, allowed, words)
             if degree:
                 setattr(config, name, degree)
                 setattr(config, name + "_named", True)

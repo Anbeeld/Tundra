@@ -787,6 +787,82 @@ void test_native_entry_nano_sm86_cli() {
               "direct stage2 rejects malformed/duplicate/negative gpu-ids");
     }
 }
+
+void test_native_entry_glimmer_sm86_cli() {
+    ScopedTempDir tmp("tundra_glimmer_sm86_cli_test");
+    const std::string f1 = (tmp.dir / "g1.lora.gguf").string();
+    {
+        std::ofstream out(f1, std::ios::binary);
+        out << "GGUF";
+    }
+    ScopedLoraEnv guard;
+    auto has_flag = [](const std::vector<std::string>& av, std::string_view key) {
+        return std::find(av.begin(), av.end(), key) != av.end();
+    };
+    auto get_flag = [](const std::vector<std::string>& av, std::string_view key) -> std::string {
+        for (std::size_t i = 1; i + 1 < av.size(); ++i) {
+            if (av[i] == key) return av[i + 1];
+        }
+        return {};
+    };
+
+    // TP2, TP3, TP4 and TUNDRA_TP=3 translate cleanly to --tensor-degree with ordered --gpu-ids.
+    guard.clear_all();
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "2"}) == 0 &&
+              get_flag(g_captured_native_argv, "--tensor-degree") == "2",
+          "glimmer sm86 --tp 2");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "3"}) == 0 &&
+              get_flag(g_captured_native_argv, "--tensor-degree") == "3",
+          "glimmer sm86 --tp 3");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp=3", "--parallel", "4"}) == 0 &&
+              get_flag(g_captured_native_argv, "--tensor-degree") == "3" &&
+              get_flag(g_captured_native_argv, "--parallel") == "4",
+          "glimmer sm86 --tp=3 --parallel 4");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "3", "--gpu-ids", "2,1,0"}) == 0 &&
+              get_flag(g_captured_native_argv, "--tensor-degree") == "3" &&
+              get_flag(g_captured_native_argv, "--gpu-ids") == "2,1,0",
+          "glimmer sm86 --tp 3 --gpu-ids 2,1,0");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "3", "--gpu-ids=2,1,0", "--gpus=3"}) == 0 &&
+              get_flag(g_captured_native_argv, "--gpu-ids") == "2,1,0" &&
+              !has_flag(g_captured_native_argv, "--gpus"),
+          "glimmer sm86 --tp 3 --gpu-ids=2,1,0 drops redundant --gpus=3");
+
+    set_test_env("TUNDRA_TP", "3");
+    check(run_glimmer_entry({"tundra-glimmer-sm86"}) == 0 &&
+              get_flag(g_captured_native_argv, "--tensor-degree") == "3",
+          "glimmer sm86 TUNDRA_TP=3");
+    guard.clear_all();
+
+    // Invalid TP degrees, duplicate/mismatched --gpu-ids, and EP conflicts fail with rc=2.
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "5"}) == 2, "glimmer sm86 --tp 5 must fail");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp=0"}) == 2, "glimmer sm86 --tp=0 must fail");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp"}) == 2, "glimmer sm86 bare --tp must fail");
+    set_test_env("TUNDRA_TP", "5");
+    check(run_glimmer_entry({"tundra-glimmer-sm86"}) == 2, "glimmer sm86 TUNDRA_TP=5 must fail");
+    guard.clear_all();
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "3", "--gpu-ids", "1,1,1"}) == 2,
+          "glimmer sm86 duplicate --gpu-ids must fail");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "3", "--gpu-ids", "0,1"}) == 2,
+          "glimmer sm86 mismatched --gpu-ids count must fail");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "1", "--gpus", "2"}) == 2,
+          "glimmer sm86 --tp 1 --gpus 2 must fail");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "3", "--parallel", "ep"}) == 2,
+          "glimmer sm86 --tp 3 --parallel ep must fail");
+
+    // Active LoRA is accepted on 1 GPU and refused on TP > 1 / --gpus > 1 / multi-ID --gpu-ids; :0 is allowed.
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--gpu-ids", "2", "--lora", f1}) == 0,
+          "glimmer sm86 single --gpu-ids 2 + active --lora must succeed");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "2", "--lora", f1}) == 2,
+          "glimmer sm86 --tp 2 + active --lora must fail");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "3", "--lora", f1}) == 2,
+          "glimmer sm86 --tp 3 + active --lora must fail");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--gpus", "2", "--lora", f1}) == 2,
+          "glimmer sm86 --gpus 2 + active --lora must fail");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--gpu-ids", "0,1", "--lora", f1}) == 2,
+          "glimmer sm86 --gpu-ids 0,1 + active --lora must fail");
+    check(run_glimmer_entry({"tundra-glimmer-sm86", "--tp", "3", "--lora", f1 + ":0"}) == 0,
+          "glimmer sm86 --tp 3 + zero-scale --lora must succeed");
+}
 } // namespace
 #endif
 
@@ -795,6 +871,7 @@ int main(int argc, char** argv) try {
 #if defined(SM_GN_CORE) && defined(SM_GN_PLUGINS)
     test_native_entry_lora_bridge();
     test_native_entry_nano_sm86_cli();
+    test_native_entry_glimmer_sm86_cli();
 #endif
     if (argc != 1) {
         const bool glimmer = std::string(argv[1]) == "glimmer";
