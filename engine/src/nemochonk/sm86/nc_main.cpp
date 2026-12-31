@@ -4,6 +4,7 @@
 #include "nc_engine.hpp"
 #include "../../../include/strata/platform/product.hpp"   // the product name and release number --version prints
 #include "nc_gguf.hpp"
+#include <tundra/core/lora.hpp>
 #if defined(TUNDRA_NATIVE_ENTRY) && defined(SM_GN_EXPERTS)
 #include "nano_planes.hpp"
 #endif
@@ -137,6 +138,7 @@ void print_usage() {
         "  --cvec FILE            Project wide residual streams using an NCV1 basis\n"
         "  --cvec-scale F         Multiply per-direction strengths (default: 1.0)\n"
         "  --cvec-layers A B      Inclusive block range (default: all blocks)\n"
+        "  --lora PATH[:SCALE]    Load native GGUF LoRA adapter (repeatable; :0 = bit-exact zero impact)\n"
         "  --bench                Run official pp/tg benchmark sweep\n"
         "  --bench-kind KIND      Prompt style for --bench: mixed (default), prose, or code\n"
         "  --kld-eval N           Teacher-forced N-token logits dump to --dump-taps DIR (for KLD/PPL check)\n"
@@ -228,6 +230,7 @@ int main(int argc, char** argv) {
     bool route_requested = false;
     std::optional<std::string> kv;
     bool context_given = false;
+    std::vector<tundra::core::LoraArgSpec> cli_lora_specs;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -449,6 +452,16 @@ int main(int argc, char** argv) {
             }
             opts.cvec_deadline_explicit = true;
         }
+        else if (a == "--lora" || a.rfind("--lora=", 0) == 0) {
+            const std::string raw = (a == "--lora") ? nx() : a.substr(7);
+            tundra::core::LoraArgSpec spec;
+            std::string lerr;
+            if (!tundra::core::parse_lora_arg(raw, spec, lerr)) {
+                std::fprintf(stderr, "ERROR: --lora: %s\n", lerr.c_str());
+                return 2;
+            }
+            cli_lora_specs.push_back(std::move(spec));
+        }
         else if (a == "--pp") pp_csv = nx();
         else if (a == "--tg") bench_tg = std::atoi(nx().c_str());
         else if (a == "--repeats") bench_repeats = std::atoi(nx().c_str());
@@ -473,6 +486,35 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (do_info) return run_info(opts.model_dir);
+
+    {
+        auto get_env_nonempty = [](const char* k1, const char* k2) -> std::string {
+            if (const char* v = std::getenv(k1); v && *v) return v;
+            if (const char* v = std::getenv(k2); v && *v) return v;
+            return {};
+        };
+        const std::string env_lora = get_env_nonempty("TUNDRA_LORA", "STRATA_LORA");
+        const std::string env_scale = get_env_nonempty("TUNDRA_LORA_SCALE", "STRATA_LORA_SCALE");
+        std::string lerr;
+        if (cli_lora_specs.empty() && !env_lora.empty()) {
+            if (!tundra::core::parse_lora_env_list(env_lora, cli_lora_specs, lerr)) {
+                std::fprintf(stderr, "ERROR: TUNDRA_LORA: %s\n", lerr.c_str());
+                return 2;
+            }
+        }
+        if (!env_scale.empty()) {
+            if (cli_lora_specs.empty()) {
+                std::fprintf(stderr, "ERROR: TUNDRA_LORA_SCALE requires TUNDRA_LORA or --lora\n");
+                return 2;
+            }
+            if (!tundra::core::apply_lora_scale_env(env_scale, cli_lora_specs, 0u, lerr)) {
+                std::fprintf(stderr, "ERROR: TUNDRA_LORA_SCALE: %s\n", lerr.c_str());
+                return 2;
+            }
+        }
+        for (auto& item : cli_lora_specs) opts.lora_specs.emplace_back(std::move(item.path), item.scale);
+    }
+    opts.lora_serve_mode = do_serve || (http.port != 0);
 
     if (route_requested && !opts.split_fast) {
         std::fprintf(stderr, "--route-packet requires --split-fast on split placement\n");

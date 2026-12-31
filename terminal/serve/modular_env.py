@@ -542,6 +542,13 @@ def _glimmer(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
 
 def _nano(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
     _native_vector(args, config, label, 39, "tundra-nemochonk-sm86")
+    if config.lora:
+        if _program(cfg) != "tundra-nemochonk-sm86":
+            _refuse("--lora", label + " does not take it", "use tundra-nemochonk-sm86")
+        args.drop("--lora")
+        for item in config.lora:
+            spec = f"{item.path}:{_number(item.scale)}" if (item.scale_explicit or item.scale != 1.0) else item.path
+            args.cfg["args"] += ["--lora", spec]
     if config.specdec == "off":
         cfg.pop("nemochonk_dmtp5", None)             # the drafter's key: a key that is gone means off (serve/nemochonk_kind.py)
         for flag in ("--dmtp5", "--spec-pack", "--mtp-dir", "--mtp-gguf"):
@@ -574,6 +581,11 @@ def _dsv41(args: _Args, config, cfg: dict, env: dict, label: str) -> None:
         args.put("--tp", str(config.tp))
     if config.offload != "vram":
         args.put("--mmap-experts", "on" if config.offload == "nvme" else "off")
+    if config.lora:
+        args.drop("--lora")
+        for item in config.lora:
+            spec = f"{item.path}:{_number(item.scale)}" if (item.scale_explicit or item.scale != 1.0) else item.path
+            args.cfg["args"] += ["--lora", spec]
     if config.specdec == "off":
         cfg["drafting"] = "off"                      # serve/dsv41_kind.py turns it into --dspark off
     elif config.specdec != "auto":

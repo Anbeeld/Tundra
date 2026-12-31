@@ -2203,6 +2203,141 @@ void nc_mxfp4_experts_gpu_batched(
         latent_dim, inter_dim, partial);
 }
 
+__global__ void __launch_bounds__(128, 4) k_mxfp4_w1_linear_batched(
+    const __nv_bfloat16* __restrict__ latent_in,
+    const uint8_t* const* __restrict__ w1_ptrs,
+    const uint8_t* const* __restrict__ s1_ptrs,
+    const int32_t* __restrict__ tok_idx,
+    __nv_bfloat16* __restrict__ inter_out,
+    int inter_dim, int latent_dim) {
+
+    const int task_i   = blockIdx.y;
+    const uint8_t* w1_base = w1_ptrs[task_i];
+    if (w1_base == nullptr) return;
+    const int sub_wid  = threadIdx.x >> 3;
+    const int sub_lane = threadIdx.x & 7;
+    const int row      = blockIdx.x * 16 + sub_wid;
+    if (row >= inter_dim) return;
+
+    const int tok = tok_idx[task_i];
+    const int n_blocks = latent_dim >> 5;
+    const uint4* wp = reinterpret_cast<const uint4*>(w1_base + (int64_t)row * (latent_dim >> 1));
+    const uint8_t* sp = s1_ptrs[task_i] + (int64_t)row * n_blocks;
+    const uint4* xp = reinterpret_cast<const uint4*>(latent_in + (int64_t)tok * latent_dim);
+
+    float acc = 0.0f;
+    for (int blk = sub_lane; blk < n_blocks; blk += 8) {
+        uint4 wv = __ldg(wp + blk);
+        float sc_half = 0.5f * d_e8m0_to_f32(__ldg(sp + blk));
+        acc += dot32_mxfp4_bf16(wv, sc_half, xp + (blk << 2));
+    }
+    acc += __shfl_xor_sync(0xFFFFFFFFu, acc, 4);
+    acc += __shfl_xor_sync(0xFFFFFFFFu, acc, 2);
+    acc += __shfl_xor_sync(0xFFFFFFFFu, acc, 1);
+    if (sub_lane == 0) {
+        inter_out[(int64_t)task_i * inter_dim + row] = nc_f32_to_bf16_dev(acc);
+    }
+}
+
+__global__ void __launch_bounds__(128, 4) k_mxfp4_w2_linear_batched(
+    const __nv_bfloat16* __restrict__ inter_in,
+    const uint8_t* const* __restrict__ w2_ptrs,
+    const uint8_t* const* __restrict__ s2_ptrs,
+    float* __restrict__ partial_out,
+    int latent_dim, int inter_dim) {
+
+    const int task_i = blockIdx.y;
+    const int wid    = threadIdx.x >> 5;
+    const int lane   = threadIdx.x & 31;
+    const int row    = blockIdx.x * 4 + wid;
+    if (row >= latent_dim) return;
+
+    const uint8_t* w2_base = w2_ptrs[task_i];
+    if (w2_base == nullptr) {
+        if (lane == 0) partial_out[(int64_t)task_i * latent_dim + row] = 0.0f;
+        return;
+    }
+
+    const int n_blocks = inter_dim >> 5;
+    const uint4* wp = reinterpret_cast<const uint4*>(w2_base + (int64_t)row * (inter_dim >> 1));
+    const uint8_t* sp = s2_ptrs[task_i] + (int64_t)row * n_blocks;
+    const uint4* xp = reinterpret_cast<const uint4*>(inter_in + (int64_t)task_i * inter_dim);
+
+    float acc = 0.0f;
+    for (int blk = lane; blk < n_blocks; blk += 32) {
+        uint4 wv = __ldg(wp + blk);
+        float sc_half = 0.5f * d_e8m0_to_f32(__ldg(sp + blk));
+        acc += dot32_mxfp4_bf16(wv, sc_half, xp + (blk << 2));
+    }
+    acc = warp_reduce_sum(acc);
+    if (lane == 0) {
+        partial_out[(int64_t)task_i * latent_dim + row] = acc;
+    }
+}
+
+__global__ void __launch_bounds__(128, 4) k_moe_weighted_reduce_f32(
+    const float* __restrict__ partial_in,
+    const int32_t* __restrict__ tok_idx,
+    const float* __restrict__ weights,
+    const uint8_t* const* __restrict__ valid_ptrs,
+    float* __restrict__ out_accum,
+    int n_tasks, int latent_dim, int K_contiguous, int accumulate) {
+
+    const int t = blockIdx.y;
+    const int h = blockIdx.x * 128 + threadIdx.x;
+    if (h >= latent_dim) return;
+
+    float sum = accumulate ? out_accum[(int64_t)t * latent_dim + h] : 0.0f;
+    if (K_contiguous > 0) {
+        const int i0 = t * K_contiguous;
+        const int i1 = i0 + K_contiguous;
+        for (int i = i0; i < i1; ++i) {
+            if (valid_ptrs != nullptr && valid_ptrs[i] == nullptr) continue;
+            sum = fmaf(partial_in[(int64_t)i * latent_dim + h], weights[i], sum);
+        }
+    } else {
+        for (int i = 0; i < n_tasks; ++i) {
+            if (tok_idx[i] != t) continue;
+            if (valid_ptrs != nullptr && valid_ptrs[i] == nullptr) continue;
+            sum = fmaf(partial_in[(int64_t)i * latent_dim + h], weights[i], sum);
+        }
+    }
+    out_accum[(int64_t)t * latent_dim + h] = sum;
+}
+
+void nc_mxfp4_w1_linear_batched(
+    const __nv_bfloat16* latent_in,
+    const uint8_t* const* d_w1_ptrs, const uint8_t* const* d_s1_ptrs,
+    const int32_t* d_tok_idx, __nv_bfloat16* inter_out,
+    int n_tasks, int latent_dim, int inter_dim, cudaStream_t stream) {
+    if (n_tasks <= 0) return;
+    dim3 g1((inter_dim + 15) / 16, n_tasks);
+    k_mxfp4_w1_linear_batched<<<g1, 128, 0, stream>>>(
+        latent_in, d_w1_ptrs, d_s1_ptrs, d_tok_idx, inter_out, inter_dim, latent_dim);
+}
+
+void nc_mxfp4_w2_linear_batched(
+    const __nv_bfloat16* inter_in,
+    const uint8_t* const* d_w2_ptrs, const uint8_t* const* d_s2_ptrs,
+    float* partial_out, int n_tasks, int latent_dim, int inter_dim, cudaStream_t stream) {
+    if (n_tasks <= 0) return;
+    dim3 g2((latent_dim + 3) / 4, n_tasks);
+    k_mxfp4_w2_linear_batched<<<g2, 128, 0, stream>>>(
+        inter_in, d_w2_ptrs, d_s2_ptrs, partial_out, latent_dim, inter_dim);
+}
+
+void nc_moe_weighted_reduce_f32(
+    const float* partial_in, const int32_t* d_tok_idx, const float* d_weights,
+    const uint8_t* const* d_valid_ptrs, float* out_accum,
+    int n_tasks, int n_tokens, int latent_dim, int K_contiguous,
+    cudaStream_t stream, bool accumulate) {
+    if (n_tokens <= 0 || latent_dim <= 0) return;
+    dim3 gr((latent_dim + 127) / 128, n_tokens);
+    k_moe_weighted_reduce_f32<<<gr, 128, 0, stream>>>(
+        partial_in, d_tok_idx, d_weights, d_valid_ptrs, out_accum,
+        n_tasks, latent_dim, K_contiguous, accumulate ? 1 : 0);
+}
+
 // Grouped Prefill W1: decodes each 8-weight word ONCE into 8 regs, multiplies across cnt<=8 tokens (low regs, 0 spills, 0B smem!)
 __global__ void __launch_bounds__(128, 4) k_mxfp4_w1_act_grouped(
     const __nv_bfloat16* __restrict__ latent_in,

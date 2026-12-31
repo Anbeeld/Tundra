@@ -520,7 +520,7 @@ class FamilyTests(unittest.TestCase):
                          {"hy41": "--context", "nano": "--ctx", "ling32": "--ctx"})
         self.assertEqual({name for name, rules in table.items() if rules.cvec}, {"hy41", "qwen4", "inkling", "glimmer", "nano"})
         self.assertEqual({name: rules.lora for name, rules in table.items() if rules.lora},
-                         {"hy41": mf.MANY, "qwen4": mf.MANY, "glimmer": mf.MANY})
+                         {"hy41": mf.MANY, "qwen4": mf.MANY, "glimmer": mf.MANY, "nano": mf.MANY, "dsv41": mf.MANY})
         self.assertEqual({name for name, rules in table.items() if rules.looped_adapter}, {"qwen4"})
         self.assertFalse(any(rules.expert_predictor or rules.router_plugin for rules in table.values()))
         for name, rules in table.items():
@@ -549,6 +549,10 @@ class FamilyTests(unittest.TestCase):
         self.assertTrue(any("multi-GPU" in e for e in mf.family_errors("hy41", parse(["--tp", "4", "--lora", "a.gguf"])[0])))
         self.assertTrue(any("multi-GPU" in e for e in mf.family_errors("hy41", parse(["--ep", "2", "--lora", "a.gguf"])[0])))
         self.assertEqual(mf.family_errors("glimmer", parse(["--lora", "a.gguf", "--lora", "b.gguf:0.5"])[0]), [])
+        self.assertEqual(mf.family_errors("nano", parse(["--lora", "a.gguf", "--lora", "b.gguf:0.5"])[0]), [])
+        self.assertEqual(mf.family_errors("dsv41", parse(["--tp", "2", "--lora", "a.gguf", "--lora", "b.gguf:0.5"])[0]), [])
+        self.assertEqual(mf.family_errors("dsv41", parse(["--tp", "4", "--lora", "a.gguf:0"])[0]), [])
+        self.assertTrue(mf.family_errors("inkling", parse(["--lora", "a.gguf"])[0])[0].startswith("--lora: Inkling"))
         for family in mf.FAMILIES:                                                # all four switches and 256K start everywhere
             self.assertEqual(mf.family_errors(family, parse(["--no-vision", "--no-prompt-cache", "--no-tools", "--no-thinking", "--max-context", "262144"])[0]), [], family)
             self.assertTrue(mf.family_errors(family, parse(["--parallel", "hybrid", "--tp", "2", "--ep", "2"])[0]), family)

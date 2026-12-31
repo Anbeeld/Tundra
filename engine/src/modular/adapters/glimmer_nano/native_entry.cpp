@@ -476,6 +476,14 @@ void translate(Options& o, ExecutionConfig& c, bool spec, [[maybe_unused]] bool 
                                  ? (item.path + ":" + strength(item.scale))
                                  : item.path);
         }
+#elif (defined(SM_RUN_nano) && defined(SM_RUN_SM86)) || defined(SM_RUN_dsv41)
+        for (const auto& item : c.lora_adapters) {
+            require(fs::is_regular_file(item.path), "--lora not found: " + item.path);
+            o.args.push_back("--lora");
+            o.args.push_back((item.scale_explicit || item.scale != 1.0f)
+                                 ? (item.path + ":" + strength(item.scale))
+                                 : item.path);
+        }
 #else
         throw std::invalid_argument("--lora is unavailable on this native runner");
 #endif

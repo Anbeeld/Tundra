@@ -122,6 +122,29 @@ void host() {
         const auto cfg = adapters::detail::prepare(ctx, ds.capabilities());
         check(cfg.offload_tier == tier && cfg.drafter_path.empty() && cfg.vision_path.empty(), "tier/opt-out");
     }
+    // Phase 2C: DeepSeek-V4.1-Flash accepts --lora (TP1 always, TP2/TP4 when parallel built); Inkling rejects --lora.
+#ifdef TUNDRA_MODEL_PARALLEL
+    for (int tp : {1, 2, 4}) {
+#else
+    for (int tp : {1}) {
+#endif
+        ExecutionConfig lc;
+        lc.model_path = "missing/base.gguf";
+        lc.tp_degree = tp;
+        lc.lora_adapters = {{"a.lora.gguf", 0.5f, true}, {"b.lora.gguf", 0.0f, true}};
+        const auto cfg = adapters::detail::prepare({&lc}, ds.capabilities());
+        check(cfg.tp_degree == tp && cfg.lora_adapters.size() == 2 &&
+                  cfg.lora_adapters[0].scale == 0.5f && cfg.lora_adapters[1].scale == 0.0f,
+              "dsv41 TP LoRA accept");
+    }
+    {
+        ExecutionConfig bad_lc;
+        bad_lc.model_path = "missing/base.gguf";
+        bad_lc.lora_adapters = {{"", 1.0f, false}};
+        rejects([&]{ adapters::detail::prepare({&bad_lc}, ds.capabilities()); });
+        bad_lc.lora_adapters = {{"a.lora.gguf", 1.0f, true}};
+        rejects([&]{ adapters::detail::prepare({&bad_lc}, ink.capabilities()); });
+    }
     TestSession session;
     int32_t prompt[]{5, 6};
     std::vector<int32_t> out;

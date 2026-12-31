@@ -83,7 +83,7 @@ LEGACY_ENV_PREFIX = "STRATA_"
 COMMANDS = ("serve",)
 #: The variables this module owns, without their prefix.
 ENV_NAMES = ("PARALLEL", "TP", "EP", "OFFLOAD", "EXPERT_PREDICTOR", "CVEC", "CVEC_SCALE_FLAG", "CVEC_LAYERS",
-             "CVEC_START", "CVEC_GATE", "CVEC_DEADLINE", "LORA", "LORA_SCALE_FLAG", "SPECDEC",
+             "CVEC_START", "CVEC_GATE", "CVEC_DEADLINE", "LORA", "LORA_SCALE", "LORA_SCALE_FLAG", "SPECDEC",
              "ROUTER_PLUGIN", "LOOPED_ADAPTER", "MAX_CONTEXT", "DISABLE", "KV_TYPE", "KV_TYPE_FLAG",
              "AGENT_TEMPLATE", "CLOCK_INJECT", "REASONING_EFFORT")
 
@@ -396,14 +396,14 @@ FAMILY_SUPPORT = {
         multi_gpu="it is a dense model; two cards are a layer split set in the profile (--gpus 2)",
         notes={"offload": "a dense model has no experts to move"}),
     "nano": FamilySupport(
-        "Nano", cvec=1, offload=("vram", "ram"), specdec=("auto", "mtp", "off"), context=("--ctx",),
+        "Nano", cvec=1, lora=MANY, offload=("vram", "ram"), specdec=("auto", "mtp", "off"), context=("--ctx",),
         multi_gpu="it serves on one or two cards set in the profile (--gpus 2)",
         notes={"offload": "the experts the card cannot hold stay in RAM; there is no NVMe tier"}),
     "inkling": FamilySupport(
         "Inkling", offload=OFFLOAD_TIERS, specdec=("auto", "dspark", "off"), cvec=1, context=("--max-context", "--ctx"),
         multi_gpu='more cards are a layer split set in the profile ("gpu": [0, 1])'),
     "dsv41": FamilySupport(
-        "DeepSeek V4.1", tp=(1, 2, 4), offload=OFFLOAD_TIERS, specdec=("auto", "dspark", "dfly", "off"),
+        "DeepSeek V4.1", tp=(1, 2, 4), lora=MANY, offload=OFFLOAD_TIERS, specdec=("auto", "dspark", "dfly", "off"),
         notes={"ep": "it shares the model by tensor parallel: use --tp 2 or --tp 4"}),
     # Engines of the Terminal that are not one of the six modular families: the four --no-... switches and
     # --max-context reach them.
@@ -519,6 +519,22 @@ def parse_cvec(text: str) -> ControlVec:
     return ControlVec(head, scale + 0.0, scale_explicit=True)
 
 
+def parse_lora_scale(text: str) -> float:
+    """Parse a strict ASCII finite float32 LoRA scale (rejects NaN, Inf, non-ASCII digits, and non-zero f32 underflow)."""
+    tail = text.strip()
+    if not tail or not tail.isascii() or not _NUMBER.fullmatch(tail):
+        raise ValueError(f"a finite ASCII number is expected, got '{text}'")
+    significand = tail.split("e", 1)[0].split("E", 1)[0]
+    has_nonzero_significand = any("1" <= ch <= "9" for ch in significand)
+    scale = float(tail)
+    if not math.isfinite(scale) or abs(scale) > _FLOAT32_MAX:
+        raise ValueError(f"the scale must be a finite number, got '{tail}'")
+    scale_f32 = struct.unpack("<f", struct.pack("<f", scale))[0]
+    if has_nonzero_significand and scale_f32 == 0.0:
+        raise ValueError(f"non-zero LoRA scale underflows 32-bit float to zero, got '{tail}'")
+    return 0.0 if not has_nonzero_significand else (scale + 0.0)
+
+
 def parse_lora(text: str) -> LoraAdapter:
     """`FILE` or `FILE:SCALE`. A Windows drive letter (C:\\adapter.lora.gguf) is part of
     the path. ValueError says what is wrong."""
@@ -534,17 +550,10 @@ def parse_lora(text: str) -> LoraAdapter:
         if len(head) == 1 and head.isascii() and head.isalpha():
             return LoraAdapter(text, scale_explicit=False)   # C:adapter.lora.gguf
         raise ValueError(f"the scale after ':' must be a number, got '{tail}'")
-    significand = tail.split("e", 1)[0].split("E", 1)[0]
-    has_nonzero_significand = any("1" <= ch <= "9" for ch in significand)
-    scale = float(tail)
-    if not math.isfinite(scale) or abs(scale) > _FLOAT32_MAX:
-        raise ValueError(f"the scale must be a finite number, got '{tail}'")
-    scale_f32 = struct.unpack("<f", struct.pack("<f", scale))[0]
-    if has_nonzero_significand and scale_f32 == 0.0:
-        raise ValueError(f"non-zero LoRA scale underflows 32-bit float to zero, got '{tail}'")
+    scale = parse_lora_scale(tail)
     if not head:
         raise ValueError("a file is expected before ':'")
-    return LoraAdapter(head, 0.0 if not has_nonzero_significand else (scale + 0.0), scale_explicit=True)
+    return LoraAdapter(head, scale, scale_explicit=True)
 
 
 def parse_nonneg_int(text: str) -> int:
@@ -922,7 +931,7 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
                             setattr(config.cvec[at], attr, parser(item))
                         except ValueError as exc:
                             read.fail(env_pair[0], str(exc))
-    if loras is not None:               # the command line replaces TUNDRA_LORA and TUNDRA_LORA_SCALE_FLAG
+    if loras is not None:               # the command line replaces TUNDRA_LORA and TUNDRA_LORA_SCALE*
         for text in loras:
             item = read.lora("--lora", text, check_files)
             if item:
@@ -930,6 +939,7 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
     else:
         found = _env(environ, "LORA")
         scale_flags = _env(environ, "LORA_SCALE_FLAG")
+        scale_env = _env(environ, "LORA_SCALE")
         entries = [entry.strip() for entry in found[1].split(";") if entry.strip()] if found else []
         read_all = True
         for entry in entries:
@@ -948,6 +958,27 @@ def parse(argv, environ=None, *, check_files: bool = True, cwd=None):
                         config.lora[at].scale_explicit = True
                     elif part == "0" and config.lora[at].scale == 1.0:
                         config.lora[at].scale_explicit = False
+        if scale_env and not found:
+            read.fail(scale_env[0], f"it sets a scale for {ENV_PREFIX}LORA, which is not set")
+        elif scale_env and read_all:
+            raw_parts = [p.strip() for p in scale_env[1].split(";")]
+            parsed_scales = []
+            for p in raw_parts:
+                try:
+                    parsed_scales.append(parse_lora_scale(p))
+                except ValueError as exc:
+                    read.fail(scale_env[0], str(exc))
+                    parsed_scales = []
+                    break
+            if parsed_scales:
+                if len(parsed_scales) not in (1, len(config.lora)):
+                    read.fail(scale_env[0],
+                              f"expected 1 or {len(config.lora)} scale value(s), got {len(parsed_scales)}")
+                else:
+                    for at, item in enumerate(config.lora):
+                        if not item.scale_explicit:
+                            item.scale = parsed_scales[0] if len(parsed_scales) == 1 else parsed_scales[at]
+                            item.scale_explicit = True
     for flag, suffix, name in (("--agent-template", "AGENT_TEMPLATE", "agent_template"),
                                ("--clock-inject", "CLOCK_INJECT", "clock_inject")):
         origin, text = setting(flag, suffix)

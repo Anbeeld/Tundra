@@ -25,9 +25,17 @@ struct CpuExpertGroup {
     const uint8_t* w2_packed = nullptr;  // MXFP4 w2 (row-major or W2ColBlockMXFP4) or S_K w2 bytes
     const uint8_t* w2_scale  = nullptr;  // MXFP4 w2 UE8M0 scales (null for S_K or w2_col_blocked)
     bool w2_col_blocked = false;         // true when w2_packed uses 2176B W2ColBlockMXFP4 layout
+    int expert_id = -1;                  // 0..num_experts-1 for optional CPU MoE LoRA
     int count = 0;                       // 1..8 tokens hitting this expert
     int token_idx[8] = {};
     float weight[8]  = {};
+};
+
+// Optional host-side 3D MoE LoRA callbacks (null when inactive -> zero overhead).
+struct CpuLoraMoeView {
+    const void* ctx = nullptr;
+    void (*apply_up)(const void* ctx, int expert_id, const float* x, int n_in, float* y, int n_out) = nullptr;
+    void (*apply_down)(const void* ctx, int expert_id, const float* x, int n_in, float* y, int n_out) = nullptr;
 };
 
 // Backwards-compatible single-token task helper (used by unit tests)
@@ -70,12 +78,14 @@ public:
     // out_accum:     [n_tokens, latent_dim] FP32 (caller zeroes before call)
     void run_groups(const CpuExpertGroup* groups, int n_groups,
                     const float* latent_in_all, float* out_accum, int n_tokens,
-                    int latent_dim, int inter_dim, float clamp_scale);
+                    int latent_dim, int inter_dim, float clamp_scale,
+                    const CpuLoraMoeView* lora = nullptr);
 
     // Zero-syscall async dispatch on persistent coordinator thread (avoids pthread_create per MoE layer)
     void start_groups_async(const CpuExpertGroup* groups, int n_groups,
                             const float* latent_in_all, float* out_accum, int n_tokens,
-                            int latent_dim, int inter_dim, float clamp_scale);
+                            int latent_dim, int inter_dim, float clamp_scale,
+                            const CpuLoraMoeView* lora = nullptr);
     void wait_groups_async();
 
     // Single-task convenience wrapper (unit tests)
@@ -108,6 +118,8 @@ private:
     int cur_inter_dim_ = 4096;
     int cur_slices_ = 1;
     float cur_clamp_ = 16.0f;
+    CpuLoraMoeView cur_lora_{};
+    bool cur_lora_active_ = false;
 
     // Pre-transformed Q8_1_G64 fwht64 activations for S_K experts [n_tokens * (latent_dim/64)]
     bool has_sk_groups_ = false;
@@ -130,6 +142,8 @@ private:
     int async_latent_dim_ = 768;
     int async_inter_dim_ = 4096;
     float async_clamp_ = 16.0f;
+    CpuLoraMoeView async_lora_{};
+    bool async_lora_active_ = false;
 };
 
 // Runtime-dispatched single-row MXFP4 dot product (AVX2+FMA -> ARM64 NEON -> scalar)

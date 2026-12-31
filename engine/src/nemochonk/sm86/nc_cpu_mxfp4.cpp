@@ -286,14 +286,16 @@ void CpuMxfp4Pool::async_loop() {
         seen = cur;
         if (stop_.load(std::memory_order_acquire)) break;
         run_groups(async_groups_, async_n_groups_, async_latent_all_, async_out_,
-                   async_n_tokens_, async_latent_dim_, async_inter_dim_, async_clamp_);
+                   async_n_tokens_, async_latent_dim_, async_inter_dim_, async_clamp_,
+                   async_lora_active_ ? &async_lora_ : nullptr);
         async_done_.store(true, std::memory_order_release);
     }
 }
 
 void CpuMxfp4Pool::start_groups_async(const CpuExpertGroup* groups, int n_groups,
                                       const float* latent_in_all, float* out_accum, int n_tokens,
-                                      int latent_dim, int inter_dim, float clamp_scale) {
+                                      int latent_dim, int inter_dim, float clamp_scale,
+                                      const CpuLoraMoeView* lora) {
     if (n_groups <= 0) {
         async_done_.store(true, std::memory_order_release);
         return;
@@ -306,6 +308,13 @@ void CpuMxfp4Pool::start_groups_async(const CpuExpertGroup* groups, int n_groups
     async_latent_dim_ = latent_dim;
     async_inter_dim_ = inter_dim;
     async_clamp_ = clamp_scale;
+    if (lora && (lora->apply_up || lora->apply_down)) {
+        async_lora_ = *lora;
+        async_lora_active_ = true;
+    } else {
+        async_lora_ = CpuLoraMoeView{};
+        async_lora_active_ = false;
+    }
     async_done_.store(false, std::memory_order_release);
     async_epoch_.fetch_add(1, std::memory_order_release);
 }
@@ -516,6 +525,10 @@ void CpuMxfp4Pool::run_single_range(int tid) {
                 continue;
             }
 #endif
+            const bool defer_act = cur_lora_active_ && (cur_lora_.apply_up != nullptr);
+            auto act_or_raw = [&](float v) noexcept {
+                return defer_act ? v : clamped_relu2_scalar(v, cur_clamp_);
+            };
             if (grp.fmt == ExpertFmt::MXFP4) {
                 if (cnt == 1) {
                     const float* x = cur_latent_all_ + static_cast<size_t>(grp.token_idx[0]) * H;
@@ -528,16 +541,15 @@ void CpuMxfp4Pool::run_single_range(int tid) {
                             grp.w1_packed + static_cast<size_t>(r) * w1_pstride, w1_pstride,
                             grp.w1_scale  + static_cast<size_t>(r) * w1_sstride, w1_sstride,
                             x, H, o4);
-                        dst[r + 0] = clamped_relu2_scalar(o4[0], cur_clamp_);
-                        dst[r + 1] = clamped_relu2_scalar(o4[1], cur_clamp_);
-                        dst[r + 2] = clamped_relu2_scalar(o4[2], cur_clamp_);
-                        dst[r + 3] = clamped_relu2_scalar(o4[3], cur_clamp_);
+                        dst[r + 0] = act_or_raw(o4[0]);
+                        dst[r + 1] = act_or_raw(o4[1]);
+                        dst[r + 2] = act_or_raw(o4[2]);
+                        dst[r + 3] = act_or_raw(o4[3]);
                     }
                     for (; r < r1; ++r) {
-                        dst[r] = clamped_relu2_scalar(
+                        dst[r] = act_or_raw(
                             mxfp4_dot_f32_avx2(grp.w1_packed + static_cast<size_t>(r) * w1_pstride,
-                                               grp.w1_scale  + static_cast<size_t>(r) * w1_sstride, x, H),
-                            cur_clamp_);
+                                               grp.w1_scale  + static_cast<size_t>(r) * w1_sstride, x, H));
                     }
                 } else {
                     const float* x_ptrs[8];
@@ -550,7 +562,7 @@ void CpuMxfp4Pool::run_single_range(int tid) {
                             grp.w1_scale  + static_cast<size_t>(r) * w1_sstride,
                             x_ptrs, cnt, H, om);
                         for (int m = 0; m < cnt; ++m) {
-                            inter_buf_[static_cast<size_t>(ioff + m) * I + r] = clamped_relu2_scalar(om[m], cur_clamp_);
+                            inter_buf_[static_cast<size_t>(ioff + m) * I + r] = act_or_raw(om[m]);
                         }
                     }
                 }
@@ -565,7 +577,7 @@ void CpuMxfp4Pool::run_single_range(int tid) {
                     for (int r = r0; r < r1; ++r) {
                         float v = strata::quant::sk::dot_sk_q8_1_row(
                             grp.w1_packed + static_cast<size_t>(r) * row_bytes, code, qx, static_cast<size_t>(H));
-                        dst[r] = clamped_relu2_scalar(v, cur_clamp_);
+                        dst[r] = act_or_raw(v);
                     }
                 } else {
                     qx_grp.resize(static_cast<size_t>(cnt) * q8_per_H);
@@ -582,7 +594,7 @@ void CpuMxfp4Pool::run_single_range(int tid) {
                     for (int m = 0; m < cnt; ++m) {
                         float* dst = inter_buf_.data() + static_cast<size_t>(ioff + m) * I + r0;
                         const float* src = sk_tile_out.data() + static_cast<size_t>(m) * nrows;
-                        for (int j = 0; j < nrows; ++j) dst[j] = clamped_relu2_scalar(src[j], cur_clamp_);
+                        for (int j = 0; j < nrows; ++j) dst[j] = act_or_raw(src[j]);
                     }
                 }
             }
@@ -705,7 +717,8 @@ void CpuMxfp4Pool::run_single_range(int tid) {
 
 void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
                               const float* latent_in_all, float* out_accum, int n_tokens,
-                              int latent_dim, int inter_dim, float clamp_scale) {
+                              int latent_dim, int inter_dim, float clamp_scale,
+                              const CpuLoraMoeView* lora) {
     if (n_groups <= 0) return;
     cur_groups_ = groups;
     cur_n_groups_ = n_groups;
@@ -715,11 +728,18 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
     cur_latent_dim_ = latent_dim;
     cur_inter_dim_ = inter_dim;
     cur_clamp_ = clamp_scale;
+    if (lora && (lora->apply_up || lora->apply_down)) {
+        cur_lora_ = *lora;
+        cur_lora_active_ = true;
+    } else {
+        cur_lora_ = CpuLoraMoeView{};
+        cur_lora_active_ = false;
+    }
 
     grp_inter_off_.resize(static_cast<size_t>(n_groups));
     int total_toks = 0;
     has_sk_groups_ = false;
-    bool all_w2_col = (latent_dim % 128 == 0) && (inter_dim % 32 == 0);
+    bool all_w2_col = !cur_lora_active_ && (latent_dim % 128 == 0) && (inter_dim % 32 == 0);
     for (int g = 0; g < n_groups; ++g) {
         grp_inter_off_[static_cast<size_t>(g)] = total_toks;
         total_toks += groups[g].count;
@@ -807,7 +827,7 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
     if (inter_buf_.size() < need_inter) inter_buf_.resize(need_inter);
 
 #if defined(NC_HAVE_AVX2_TU)
-    use_q8_ = stable_ && q8_ && use_avx2_ && !has_sk_groups_ && !(latent_dim%32) && !(inter_dim%32);
+    use_q8_ = !cur_lora_active_ && stable_ && q8_ && use_avx2_ && !has_sk_groups_ && !(latent_dim%32) && !(inter_dim%32);
     if(use_q8_){
         q8_input_.resize(size_t(n_tokens)*latent_dim/32);
         if(q8_inter_.size()<need_inter/32)q8_inter_.resize(need_inter/32);
@@ -821,13 +841,49 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
         if(partial_.size()<n)partial_.resize(n);
     }else if(stable_) partial_.assign(size_t(total_toks)*latent_dim,0.f);
     run_phase(0);
+    if (cur_lora_active_ && cur_lora_.apply_up) {
+        for (int g = 0; g < n_groups; ++g) {
+            const auto& grp = groups[g];
+            const int ioff = grp_inter_off_[g];
+            for (int m = 0; m < grp.count; ++m) {
+                const float* x = latent_in_all + static_cast<size_t>(grp.token_idx[m]) * latent_dim;
+                float* y = inter_buf_.data() + static_cast<size_t>(ioff + m) * inter_dim;
+                if (grp.expert_id >= 0) {
+                    cur_lora_.apply_up(cur_lora_.ctx, grp.expert_id, x, latent_dim, y, inter_dim);
+                }
+                for (int r = 0; r < inter_dim; ++r) {
+                    y[r] = clamped_relu2_scalar(y[r], clamp_scale);
+                }
+            }
+        }
+    }
     run_phase(1);
+    auto apply_down_lora = [&]() {
+        if (!cur_lora_active_ || !cur_lora_.apply_down) return;
+        std::vector<float> delta(static_cast<size_t>(latent_dim));
+        for (int g = 0; g < n_groups; ++g) {
+            const auto& grp = groups[g];
+            if (grp.expert_id < 0) continue;
+            const int ioff = grp_inter_off_[g];
+            for (int m = 0; m < grp.count; ++m) {
+                std::fill(delta.begin(), delta.end(), 0.0f);
+                const float* x = inter_buf_.data() + static_cast<size_t>(ioff + m) * inter_dim;
+                cur_lora_.apply_down(cur_lora_.ctx, grp.expert_id, x, inter_dim, delta.data(), latent_dim);
+                float* dst = out_accum + static_cast<size_t>(grp.token_idx[m]) * latent_dim;
+                const float wt = grp.weight[m];
+                for (int h = 0; h < latent_dim; ++h) {
+                    dst[h] += delta[static_cast<size_t>(h)] * wt;
+                }
+            }
+        }
+    };
     if(stable_){
         for(int g=0;g<n_groups;g++) for(int j=0;j<groups[g].count;j++){
             auto dst=out_accum+size_t(groups[g].token_idx[j])*latent_dim;
             auto src=partial_.data()+size_t(grp_inter_off_[g]+j)*latent_dim;
             for(int h=0;h<latent_dim;h++) dst[h]+=src[h];
         }
+        apply_down_lora();
         return;
     }
 
@@ -836,6 +892,7 @@ void CpuMxfp4Pool::run_groups(const CpuExpertGroup* groups, int n_groups,
         const float* src = tls_out_.data() + static_cast<size_t>(t) * out_elems;
         for (size_t i = 0; i < out_elems; ++i) out_accum[i] += src[i];
     }
+    apply_down_lora();
 }
 
 void CpuMxfp4Pool::run_tasks(const CpuExpertTask* tasks, int n_tasks,

@@ -151,7 +151,10 @@ void contracts() {
     c = {};
     c.lora_adapters = {{"glimmer.lora.gguf", 0.75f, true}};
     check(glimmer.plan(ctx).config.lora_adapters.size() == 1, "Glimmer TP1 LoRA accepted");
-    invalid([&]{ nano.plan(ctx); });
+    check(nano.plan(ctx).config.lora_adapters.size() == 1, "Nano TP1 LoRA accepted");
+    c.tp_degree = 4;
+    check(nano.plan(ctx).ranks.size() == 4 && nano.plan(ctx).config.lora_adapters.size() == 1,
+          "Nano TP4 LoRA accepted");
     c.tp_degree = 2;
     invalid([&]{ glimmer.plan(ctx); });
     c.lora_adapters = {{"glimmer.lora.gguf", 0.0f, true}};
@@ -159,6 +162,7 @@ void contracts() {
     c.tp_degree = 1;
     c.lora_adapters = {{"", 1.0f, false}};
     invalid([&]{ glimmer.plan(ctx); });
+    invalid([&]{ nano.plan(ctx); });
     c = {};
     c.drafter_path = "draft.gguf";
     check(glimmer.plan(ctx).config.specdec_kind == core::SpecDecKind::DFlash2, "DFlash auto");
@@ -266,11 +270,58 @@ void live(bool glimmer, const std::string& model, const std::string& companion, 
 #if defined(SM_GN_CORE) && defined(SM_GN_PLUGINS)
 #include "tundra/core/lora.hpp"
 #include "../../src/nemochonk/sm86/nc_cli_devices.hpp"
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
+#include <random>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace {
 std::vector<std::string> g_captured_native_argv;
+
+struct ScopedTempDir {
+    std::filesystem::path dir;
+    explicit ScopedTempDir(const char* prefix) {
+        namespace fs = std::filesystem;
+        const fs::path base = fs::temp_directory_path();
+#ifndef _WIN32
+        std::string tmpl = (base / (std::string(prefix) + "_XXXXXX")).string();
+        std::vector<char> buf(tmpl.begin(), tmpl.end());
+        buf.push_back('\0');
+        char* made = ::mkdtemp(buf.data());
+        if (!made) throw std::runtime_error("mkdtemp failed for isolated test directory");
+        dir = fs::path(made);
+#else
+        static std::atomic<uint64_t> counter{0};
+        std::random_device rd;
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            const uint64_t seq = ++counter;
+            const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+            fs::path cand = base / (std::string(prefix) + "_" + std::to_string(_getpid()) + "_" +
+                                    std::to_string(stamp) + "_" + std::to_string(seq) + "_" +
+                                    std::to_string(rd()));
+            std::error_code ec;
+            if (fs::create_directory(cand, ec)) {
+                dir = std::move(cand);
+                return;
+            }
+        }
+        throw std::runtime_error("failed to create isolated test directory");
+#endif
+    }
+    ~ScopedTempDir() {
+        if (!dir.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(dir, ec);
+        }
+    }
+    ScopedTempDir(const ScopedTempDir&) = delete;
+    ScopedTempDir& operator=(const ScopedTempDir&) = delete;
+};
 
 void set_test_env(const char* key, const char* val) {
 #ifdef _WIN32
@@ -283,8 +334,8 @@ void set_test_env(const char* key, const char* val) {
 
 struct ScopedLoraEnv {
     static constexpr const char* kKeys[] = {
-        "TUNDRA_LORA", "TUNDRA_LORA_SCALE_FLAG",
-        "STRATA_LORA", "STRATA_LORA_SCALE_FLAG",
+        "TUNDRA_LORA", "TUNDRA_LORA_SCALE", "TUNDRA_LORA_SCALE_FLAG",
+        "STRATA_LORA", "STRATA_LORA_SCALE", "STRATA_LORA_SCALE_FLAG",
         "TUNDRA_TP",   "STRATA_TP",
         "TUNDRA_EP",   "STRATA_EP",
         "TUNDRA_PARALLEL", "STRATA_PARALLEL",
@@ -358,11 +409,11 @@ int run_glimmer_entry(std::initializer_list<std::string> cli_words) {
     return glimmer_native_entry_test_main(static_cast<int>(buf.size()), ptrs.data());
 }
 
+int run_nano_sm86_entry(std::initializer_list<std::string> cli_words);
+
 void test_native_entry_lora_bridge() {
-    namespace fs = std::filesystem;
-    const fs::path dir = fs::temp_directory_path() / "tundra_glimmer_lora_entry_test";
-    fs::remove_all(dir);
-    fs::create_directories(dir);
+    ScopedTempDir tmp("tundra_glimmer_lora_entry_test");
+    const auto& dir = tmp.dir;
     const std::string f1 = (dir / "g1.lora.gguf").string();
     const std::string f2 = (dir / "g2.lora.gguf").string();
     const std::string f3 = (dir / "g3.lora.gguf").string();
@@ -442,8 +493,28 @@ void test_native_entry_lora_bridge() {
         check(cli_zero.size() == 1 && cli_zero[0].path == f2 &&
                   cli_zero[0].scale == 0.0f && cli_zero[0].scale_explicit,
               "CLI --lora :0 must override env and stale mask");
+
+        // Phase 2C: Nano SM86 native_entry forwards --lora across 1x and TP2/TP3/TP4, plus TUNDRA_LORA_SCALE.
+        for (const char* tp : {"1", "2", "3", "4"}) {
+            guard.clear_all();
+            check(run_nano_sm86_entry({"tundra-nemochonk-sm86", "--tp", tp, "--lora", f1 + ":0.5", "--lora", f2 + ":0"}) == 0,
+                  "nano sm86 tp lora rc");
+            const auto nl = parse_second_stage_loras(g_captured_native_argv);
+            check(nl.size() == 2 && nl[0].path == f1 && nl[0].scale == 0.5f &&
+                      nl[1].path == f2 && nl[1].scale == 0.0f && nl[1].scale_explicit,
+                  "nano sm86 tp lora forwarding mismatch");
+        }
+        guard.clear_all();
+        const std::string env_pair = f1 + ";" + f2 + ":0.25";
+        set_test_env("TUNDRA_LORA", env_pair.c_str());
+        set_test_env("TUNDRA_LORA_SCALE", "0.75;0.5");
+        set_test_env("TUNDRA_LORA_SCALE_FLAG", "0;1");
+        check(run_nano_sm86_entry({"tundra-nemochonk-sm86"}) == 0, "nano sm86 env LORA_SCALE rc");
+        const auto env_nl = parse_second_stage_loras(g_captured_native_argv);
+        check(env_nl.size() == 2 && env_nl[0].path == f1 && env_nl[0].scale == 0.75f &&
+                  env_nl[1].path == f2 && env_nl[1].scale == 0.25f,
+              "nano sm86 TUNDRA_LORA_SCALE must scale only unscaled entries");
     }
-    fs::remove_all(dir);
 }
 
 int run_nano_sm86_entry(std::initializer_list<std::string> cli_words) {

@@ -2,6 +2,7 @@
 // Supports Mistral 5 NemoChonk-Nano-95B AND NemoChonk-Flash-422B (BF16 + FP8-E4M3 block-32 dense,
 // MXFP4 + Strata S4_K/S3_K/S2_K routed experts, GDP, DSA MQA, Wide Residual, MTP).
 #include "nc_engine.hpp"
+#include "nc_lora_tx.hpp"
 #include "nc_split_policy.hpp"
 #include "nc_live_cache.hpp"
 #include "nc_dense_lowbit_sm86.cuh"
@@ -28,6 +29,11 @@
 #include "nc_vision.hpp"
 #include "../nc_mmproj.hpp"
 #include "../nc_sampling.hpp"
+
+#include <tundra/core/lora.hpp>
+#if defined(TUNDRA_WITH_LORA)
+#include <tundra/gpu_plugins/lora_gpu.hpp>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -103,6 +109,41 @@ __global__ void prepare_tasks(const uint8_t* pool, size_t stride, size_t s1, siz
     if(i<count){
         const uint8_t* p=pool+stride*ids[i];
         a[i]=p; b[i]=p+s1; c[i]=p+w2; d[i]=p+s2; tok[i]=i/K;
+    }
+}
+__global__ void prepare_tasks_lora(const uint8_t* pool, const uint8_t* borrowed, size_t stride,
+                                   size_t s1, size_t w2, size_t s2,
+                                   const uint8_t* const* expert_ptrs, const int* active_map,
+                                   const int32_t* ids, int K, int count,
+                                   const uint8_t** a, const uint8_t** b,
+                                   const uint8_t** c, const uint8_t** d,
+                                   int32_t* tok, int32_t* exp_out) {
+    int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i >= count) return;
+    tok[i] = i / K;
+    const int e = ids[i];
+    const uint8_t* p = nullptr;
+    if (expert_ptrs != nullptr) {
+        p = (e >= 0) ? expert_ptrs[e] : nullptr;
+    } else if (active_map != nullptr) {
+        const int sl = (e >= 0) ? active_map[e] : -1;
+        if (sl >= 0) {
+            p = (sl >= 512 && borrowed != nullptr)
+                ? (borrowed + size_t(sl - 512) * stride)
+                : (pool + size_t(sl) * stride);
+        }
+    } else if (e >= 0) {
+        p = pool + size_t(e) * stride;
+    }
+    if (p != nullptr) {
+        a[i] = p;
+        b[i] = p + s1;
+        c[i] = p + w2;
+        d[i] = p + s2;
+        exp_out[i] = e;
+    } else {
+        a[i] = b[i] = c[i] = d[i] = nullptr;
+        exp_out[i] = -1;
     }
 }
 __global__ void ordered_sum(const float* partial, float* out, const int* tok,
@@ -518,6 +559,7 @@ struct GpuCtx {
     const uint8_t** d_w2_ptrs = nullptr;
     const uint8_t** d_s2_ptrs = nullptr;
     int32_t*        d_task_tok = nullptr;
+    int32_t*        d_task_exp = nullptr;
     float*          d_task_wt = nullptr;
     GpuExpertGroup* d_groups = nullptr;
 
@@ -531,6 +573,7 @@ struct GpuCtx {
     const uint8_t** h_w2_ptrs = nullptr;
     const uint8_t** h_s2_ptrs = nullptr;
     int32_t* h_task_tok = nullptr;
+    int32_t* h_task_exp = nullptr;
     float*   h_task_wt = nullptr;
     GpuExpertGroup* h_groups = nullptr;
 
@@ -589,7 +632,7 @@ struct GpuCtx {
         free_host(h_latent_in); free_host(h_latent_cpu);
         free_host(h_w1_ptrs); free_host(h_s1_ptrs);
         free_host(h_w2_ptrs); free_host(h_s2_ptrs);
-        free_host(h_task_tok); free_host(h_task_wt);
+        free_host(h_task_tok); free_host(h_task_exp); free_host(h_task_wt);
         free_host(h_groups);
         free_host(h_head_counts); free_host(h_head_ids);
         free_host(h_head_logits); free_host(h_head_max_lb);
@@ -611,12 +654,14 @@ struct PeerCtx {
 
     __nv_bfloat16* d_latent_in = nullptr;
     __nv_bfloat16* d_moe_inter = nullptr;
+    float* d_partial = nullptr;
     float* d_latent_accum = nullptr;
     const uint8_t** d_w1_ptrs = nullptr;
     const uint8_t** d_s1_ptrs = nullptr;
     const uint8_t** d_w2_ptrs = nullptr;
     const uint8_t** d_s2_ptrs = nullptr;
     int32_t* d_task_tok = nullptr;
+    int32_t* d_task_exp = nullptr;
     float* d_task_wt = nullptr;
     GpuExpertGroup* d_groups = nullptr;
     int* d_blocks_finished = nullptr;
@@ -628,6 +673,7 @@ struct PeerCtx {
     const uint8_t** h_w2_ptrs = nullptr;
     const uint8_t** h_s2_ptrs = nullptr;
     int32_t* h_task_tok = nullptr;
+    int32_t* h_task_exp = nullptr;
     float* h_task_wt = nullptr;
     GpuExpertGroup* h_groups = nullptr;
 
@@ -668,7 +714,7 @@ struct PeerCtx {
         free_host(h_latent_in_bf16);
         free_host(h_w1_ptrs); free_host(h_s1_ptrs);
         free_host(h_w2_ptrs); free_host(h_s2_ptrs);
-        free_host(h_task_tok); free_host(h_task_wt);
+        free_host(h_task_tok); free_host(h_task_exp); free_host(h_task_wt);
         free_host(h_groups);
         free_host(h_latent_out);
         free_host(h_done_flag);
@@ -698,12 +744,233 @@ struct NcEngine::Impl {
         int pos = 0;
         int mtp_pos = 0;
         uint64_t cvec_key = 0;
+        uint64_t lora_key = 0;
         std::vector<int> tokens;
         std::vector<GdpLayerSnap> gdp;
         std::vector<uint16_t> saved_last_h;
     };
     PrefixCheckpoint prefix;
     uint64_t active_cvec_key = 0;
+    uint64_t active_lora_key = 0;
+#if defined(TUNDRA_WITH_LORA)
+    tundra::gpu_plugins::LoraBankGPU lora;
+#endif
+    struct CpuLoraMoePair {
+        int adapter_index = 0;
+        float base_scale = 0.0f;
+        tundra::core::LoraPairData pair;
+    };
+    struct CpuLoraBlock {
+        std::vector<CpuLoraMoePair> up;
+        std::vector<CpuLoraMoePair> down;
+        const std::vector<float>* active_scales = nullptr;
+    };
+    struct CpuLoraBank {
+        std::vector<float> active_scales;
+        std::vector<CpuLoraBlock> blocks;
+        void clear() {
+            active_scales.clear();
+            blocks.clear();
+        }
+        void init(const std::vector<tundra::core::LoraAdapterData>& adapters, int n_blocks, bool keep_zero) {
+            clear();
+            if (adapters.empty() || n_blocks <= 0) return;
+            active_scales.reserve(adapters.size());
+            blocks.resize(static_cast<size_t>(n_blocks));
+            for (size_t ai = 0; ai < adapters.size(); ++ai) {
+                active_scales.push_back(adapters[ai].user_scale);
+                if (!keep_zero && adapters[ai].user_scale == 0.0f) continue;
+                for (const auto& p : adapters[ai].pairs) {
+                    if (p.layer < 0 || p.layer >= n_blocks) continue;
+                    if (p.target != tundra::core::LoraTarget::MoeUpExps &&
+                        p.target != tundra::core::LoraTarget::MoeDownExps) continue;
+                    const float bs = adapters[ai].pair_base_scale(p);
+                    if (bs == 0.0f || (!keep_zero && bs * adapters[ai].user_scale == 0.0f)) continue;
+                    auto& blk = blocks[static_cast<size_t>(p.layer)];
+                    CpuLoraMoePair entry{static_cast<int>(ai), bs, p};
+                    if (p.target == tundra::core::LoraTarget::MoeUpExps) blk.up.push_back(std::move(entry));
+                    else blk.down.push_back(std::move(entry));
+                }
+            }
+            for (auto& blk : blocks) blk.active_scales = &active_scales;
+        }
+        bool validate_scales(const std::vector<float>& scales, std::string& err) const {
+            if (!blocks.empty() && scales.size() != active_scales.size()) {
+                err = "Nano CPU LoRA: scale count mismatch";
+                return false;
+            }
+            for (const auto& blk : blocks) {
+                for (const auto& item : blk.up) {
+                    const float us = (item.adapter_index >= 0 &&
+                                      static_cast<size_t>(item.adapter_index) < scales.size())
+                                     ? scales[static_cast<size_t>(item.adapter_index)] : 0.0f;
+                    if (!std::isfinite(item.base_scale * us)) {
+                        err = "Nano CPU LoRA: non-finite effective scale";
+                        return false;
+                    }
+                }
+                for (const auto& item : blk.down) {
+                    const float us = (item.adapter_index >= 0 &&
+                                      static_cast<size_t>(item.adapter_index) < scales.size())
+                                     ? scales[static_cast<size_t>(item.adapter_index)] : 0.0f;
+                    if (!std::isfinite(item.base_scale * us)) {
+                        err = "Nano CPU LoRA: non-finite effective scale";
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        void set_scales(const std::vector<float>& scales) {
+            if (scales.size() == active_scales.size()) active_scales = scales;
+        }
+        static void apply_list(const std::vector<CpuLoraMoePair>& list, const std::vector<float>* scales,
+                               int expert_id, const float* x, int n_in, float* y, int n_out) {
+            if (!scales) return;
+            for (const auto& item : list) {
+                const float us = (item.adapter_index >= 0 &&
+                                  static_cast<size_t>(item.adapter_index) < scales->size())
+                                 ? (*scales)[static_cast<size_t>(item.adapter_index)] : 0.0f;
+                const float sc = item.base_scale * us;
+                if (sc == 0.0f) continue;
+                if (item.pair.n_in != n_in || item.pair.n_out != n_out) continue;
+                tundra::core::lora_apply_pair_cpu_f32(item.pair, sc, expert_id, x, y);
+            }
+        }
+        static void apply_up_cb(const void* ctx, int expert_id, const float* x, int n_in, float* y, int n_out) {
+            const auto* blk = static_cast<const CpuLoraBlock*>(ctx);
+            apply_list(blk->up, blk->active_scales, expert_id, x, n_in, y, n_out);
+        }
+        static void apply_down_cb(const void* ctx, int expert_id, const float* x, int n_in, float* y, int n_out) {
+            const auto* blk = static_cast<const CpuLoraBlock*>(ctx);
+            apply_list(blk->down, blk->active_scales, expert_id, x, n_in, y, n_out);
+        }
+        bool view_for_block(int block_idx, CpuLoraMoeView& out) const {
+            out = CpuLoraMoeView{};
+            if (block_idx < 0 || static_cast<size_t>(block_idx) >= blocks.size()) return false;
+            const auto& blk = blocks[static_cast<size_t>(block_idx)];
+            auto any_nz = [&](const std::vector<CpuLoraMoePair>& list) {
+                for (const auto& item : list) {
+                    if (item.adapter_index >= 0 &&
+                        static_cast<size_t>(item.adapter_index) < active_scales.size() &&
+                        item.base_scale * active_scales[static_cast<size_t>(item.adapter_index)] != 0.0f)
+                        return true;
+                }
+                return false;
+            };
+            const bool has_up = any_nz(blk.up);
+            const bool has_dn = any_nz(blk.down);
+            if (!has_up && !has_dn) return false;
+            out.ctx = &blk;
+            out.apply_up = has_up ? &apply_up_cb : nullptr;
+            out.apply_down = has_dn ? &apply_down_cb : nullptr;
+            return true;
+        }
+    } cpu_lora;
+
+    bool has_lora(int block_idx, tundra::core::LoraTarget target) const noexcept {
+#if defined(TUNDRA_WITH_LORA)
+        return lora.has(block_idx, target);
+#else
+        (void)block_idx; (void)target;
+        return false;
+#endif
+    }
+    bool has_moe_lora(int block_idx) const noexcept {
+#if defined(TUNDRA_WITH_LORA)
+        return block_idx >= 0 && lora.has_moe_exps(block_idx);
+#else
+        (void)block_idx;
+        return false;
+#endif
+    }
+    bool has_head_lora() const noexcept {
+#if defined(TUNDRA_WITH_LORA)
+        return lora.has_head();
+#else
+        return false;
+#endif
+    }
+    bool any_moe_lora_staged() const noexcept {
+#if defined(TUNDRA_WITH_LORA)
+        return lora.any_moe_exps_staged();
+#else
+        return false;
+#endif
+    }
+    void apply_lora_bf16(int block_idx, tundra::core::LoraTarget target,
+                         const __nv_bfloat16* x, int64_t x_ld,
+                         float* y, int64_t y_ld, int n_tok, cudaStream_t stream) const {
+#if defined(TUNDRA_WITH_LORA)
+        if (!lora.has(block_idx, target)) return;
+        const cudaError_t ce = lora.apply_bf16(block_idx, target, x, x_ld, y, y_ld, n_tok, stream);
+        if (ce != cudaSuccess) throw std::runtime_error(std::string("LoRA apply_bf16 failed: ") + cudaGetErrorString(ce));
+#else
+        (void)block_idx; (void)target; (void)x; (void)x_ld; (void)y; (void)y_ld; (void)n_tok; (void)stream;
+#endif
+    }
+    void apply_lora_bf16_to_bf16(int block_idx, tundra::core::LoraTarget target,
+                                 const __nv_bfloat16* x, int64_t x_ld,
+                                 __nv_bfloat16* y, int64_t y_ld, int n_tok, cudaStream_t stream) const {
+#if defined(TUNDRA_WITH_LORA)
+        if (!lora.has(block_idx, target)) return;
+        const cudaError_t ce = lora.apply_bf16_to_bf16(block_idx, target, x, x_ld, y, y_ld, n_tok, stream);
+        if (ce != cudaSuccess) throw std::runtime_error(std::string("LoRA apply_bf16_to_bf16 failed: ") + cudaGetErrorString(ce));
+#else
+        (void)block_idx; (void)target; (void)x; (void)x_ld; (void)y; (void)y_ld; (void)n_tok; (void)stream;
+#endif
+    }
+    void run_moe_lora_gpu_rows(GpuCtx& g, const MoeLayerWeights& m, const sm86::mx::Pool& pool,
+                               const NcConfig& cfg, int block_idx,
+                               const __nv_bfloat16* latent_in, const int32_t* topk_ids,
+                               const float* topk_wts, const int* active_map,
+                               float* out_accum, int T) const {
+#if defined(TUNDRA_WITH_LORA)
+        const int K = cfg.num_experts_per_tok;
+        const int L = cfg.expert_latent_dim;
+        const int I = cfg.expert_hidden_dim;
+        const int cap_rows = (std::min)(g.max_inter_pairs, (std::max)(K, lora.moe_row_capacity()));
+        const int step = (std::max)(1, cap_rows / K);
+        for (int t0 = 0; t0 < T; t0 += step) {
+            const int tn = (std::min)(step, T - t0);
+            const int n_tasks = tn * K;
+            prepare_tasks_lora<<<(n_tasks + 127) / 128, 128, 0, g.stream>>>(
+                pool.data, pool.borrowed, pool.stride, pool.s1, pool.w2, pool.s2,
+                m.d_expert_ptrs, active_map, topk_ids + static_cast<size_t>(t0) * K,
+                K, n_tasks,
+                g.d_w1_ptrs, g.d_s1_ptrs, g.d_w2_ptrs, g.d_s2_ptrs, g.d_task_tok, g.d_task_exp);
+            nc_mxfp4_w1_linear_batched(
+                latent_in + static_cast<size_t>(t0) * L,
+                g.d_w1_ptrs, g.d_s1_ptrs, g.d_task_tok, g.d_moe_inter,
+                n_tasks, L, I, g.stream);
+            if (lora.has(block_idx, tundra::core::LoraTarget::MoeUpExps)) {
+                tundra::gpu_plugins::RoutedRows rr{g.d_task_exp, n_tasks, K, g.d_task_tok};
+                const cudaError_t ce = lora.apply_moe_bf16_to_bf16(
+                    block_idx, tundra::core::LoraTarget::MoeUpExps, rr,
+                    latent_in + static_cast<size_t>(t0) * L, L, g.d_moe_inter, I, g.stream);
+                if (ce != cudaSuccess) throw std::runtime_error(std::string("LoRA MoeUpExps failed: ") + cudaGetErrorString(ce));
+            }
+            nc_clamped_relu2_inplace(g.d_moe_inter, static_cast<int64_t>(n_tasks) * I, cfg.clamp_scale, g.stream);
+            nc_mxfp4_w2_linear_batched(
+                g.d_moe_inter, g.d_w2_ptrs, g.d_s2_ptrs, g.d_partial,
+                n_tasks, L, I, g.stream);
+            if (lora.has(block_idx, tundra::core::LoraTarget::MoeDownExps)) {
+                tundra::gpu_plugins::RoutedRows rr{g.d_task_exp, n_tasks, K, g.d_task_tok};
+                const cudaError_t ce = lora.apply_moe_bf16_to_f32(
+                    block_idx, tundra::core::LoraTarget::MoeDownExps, rr,
+                    g.d_moe_inter, I, g.d_partial, L, g.stream);
+                if (ce != cudaSuccess) throw std::runtime_error(std::string("LoRA MoeDownExps failed: ") + cudaGetErrorString(ce));
+            }
+            nc_moe_weighted_reduce_f32(
+                g.d_partial, g.d_task_tok, topk_wts + static_cast<size_t>(t0) * K,
+                g.d_w1_ptrs, out_accum + static_cast<size_t>(t0) * L,
+                n_tasks, tn, L, K, g.stream, false);
+        }
+#else
+        (void)g; (void)m; (void)pool; (void)cfg; (void)block_idx; (void)latent_in;
+        (void)topk_ids; (void)topk_wts; (void)active_map; (void)out_accum; (void)T;
+#endif
+    }
     tundra::core::AdditiveCvecData additive_cvec;
     std::vector<float> cvec_host_scales;
     bool cvec_scale_is_uniform = true;
@@ -1614,6 +1881,7 @@ struct NcEngine::Impl {
         }
         const bool tp_partial = (rank >= 0 && m.vram_slots < E);
         const bool do_w2_col = (sparse_w2 && (split_fast || rank >= 0)) && !hooks.map_plane &&
+                               !any_moe_lora_staged() &&
                                (int)mxfp4_ids.size() == E && (L % 128 == 0) && (I % 32 == 0);
         m.w2_col_blocked = do_w2_col;
         auto pack_w2_inplace = [&](uint8_t* exp_base, std::vector<uint8_t>& tmp_w2) {
@@ -1935,18 +2203,19 @@ struct NcEngine::Impl {
     }
 
     void run_dsa_mixer(GpuCtx& g, const DsaWeights& d, DsaCache& c, const NcConfig& cfg,
-                       const __nv_bfloat16* x_in, __nv_bfloat16* x_out, int pos_start, int T,bool kv_only=false) {
+                       const __nv_bfloat16* x_in, __nv_bfloat16* x_out, int pos_start, int T,
+                       bool kv_only = false, int block_idx = -1) {
         auto live=capturing_step ? g.live_pos : nullptr;
         const int q_dim     = cfg.n_heads * cfg.head_dim;
         const int kv_dim    = cfg.n_kv_heads * cfg.head_dim;
         const int idx_k_dim = cfg.dsa_head_dim;
         const int idx_w_dim = cfg.dsa_n_heads;
 
-        const __nv_bfloat16* p_q  = g.d_dsa_q;
-        const __nv_bfloat16* p_k  = g.d_dsa_k;
-        const __nv_bfloat16* p_v  = g.d_dsa_v;
-        const __nv_bfloat16* p_ik = g.d_idx_k;
-        const __nv_bfloat16* p_iw = g.d_idx_w;
+        __nv_bfloat16* p_q  = g.d_dsa_q;
+        __nv_bfloat16* p_k  = g.d_dsa_k;
+        __nv_bfloat16* p_v  = g.d_dsa_v;
+        __nv_bfloat16* p_ik = g.d_idx_k;
+        __nv_bfloat16* p_iw = g.d_idx_w;
 
         if (d.has_fused_in) {
             nc_linear(g.cublas, x_in, g.prepared(d.w_fused_in,GpuCtx::Slot::Attn,T), g.d_dsa_fused, T, g.d_fp8_deq, g.stream);
@@ -1967,6 +2236,12 @@ struct NcEngine::Impl {
             nc_linear(g.cublas, x_in, d.wv, g.d_dsa_v, T, g.d_fp8_deq, g.stream);
             nc_linear(g.cublas, x_in, d.idx_wk, g.d_idx_k, T, g.d_fp8_deq, g.stream);
         }
+        if (block_idx >= 0) {
+            apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::AttnQ, x_in, cfg.dim, p_q, q_dim, T, g.stream);
+            apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::AttnK, x_in, cfg.dim, p_k, kv_dim, T, g.stream);
+            apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::AttnV, x_in, cfg.dim, p_v, kv_dim, T, g.stream);
+            apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::IndexerAttnK, x_in, cfg.dim, p_ik, idx_k_dim, T, g.stream);
+        }
 
         if (c.type == NcKvType::BF16) {
             nc_kv_cache_append(p_k, p_v, c.k_cache, c.v_cache, pos_start, T, cfg.head_dim, g.stream, live);
@@ -1986,8 +2261,16 @@ struct NcEngine::Impl {
         if (pos_start + T > cfg.dsa_topk) {
             nc_layernorm_bf16(x_in, d.idx_q_norm_w, d.idx_q_norm_b, g.d_idx_qin, T, cfg.dim, cfg.dsa_norm_eps, g.stream);
             nc_linear(g.cublas, g.d_idx_qin, d.idx_wq_b, g.d_idx_q, T, g.d_fp8_deq, g.stream);
+            if (block_idx >= 0) {
+                apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::IndexerAttnQB,
+                                        g.d_idx_qin, cfg.dim, g.d_idx_q, cfg.dsa_n_heads * cfg.dsa_head_dim, T, g.stream);
+            }
             if (!d.has_fused_in) {
                 nc_linear(g.cublas, x_in, d.idx_w_proj, g.d_idx_w, T, g.d_fp8_deq, g.stream);
+            }
+            if (block_idx >= 0) {
+                apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::IndexerProj,
+                                        x_in, cfg.dim, p_iw, idx_w_dim, T, g.stream);
             }
             nc_dsa_indexer_topk(g.d_idx_q, p_iw, c.idx_k_cache,
                                 g.d_idx_scores, g.d_idx_topk,
@@ -2015,12 +2298,23 @@ struct NcEngine::Impl {
         } else nc_mqa_attention(p_q, c.k_cache, c.v_cache, sparse_ptr, cfg.dsa_topk,
                          g.d_dsa_o, g.d_attn_split_o, g.d_attn_split_ml,
                          pos_start, T, cfg.n_heads, cfg.head_dim, g.stream, live);
-        if(partial)nc_linear_f32(g.cublas,g.d_dsa_o,d.wo,partial,T,g.d_fp8_deq,g.stream);
-        else nc_linear(g.cublas, g.d_dsa_o, d.wo, x_out, T, g.d_fp8_deq, g.stream);
+        if (partial) {
+            nc_linear_f32(g.cublas, g.d_dsa_o, d.wo, partial, T, g.d_fp8_deq, g.stream);
+            if (block_idx >= 0) {
+                apply_lora_bf16(block_idx, tundra::core::LoraTarget::AttnOutput,
+                                g.d_dsa_o, q_dim, partial, cfg.dim, T, g.stream);
+            }
+        } else {
+            nc_linear(g.cublas, g.d_dsa_o, d.wo, x_out, T, g.d_fp8_deq, g.stream);
+            if (block_idx >= 0) {
+                apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::AttnOutput,
+                                        g.d_dsa_o, q_dim, x_out, cfg.dim, T, g.stream);
+            }
+        }
     }
 
     void run_gdp_mixer(GpuCtx& g, const GdpWeights& w, GdpState& st, const NcConfig& cfg,
-                       const __nv_bfloat16* x_in, __nv_bfloat16* x_out, int T) {
+                       const __nv_bfloat16* x_in, __nv_bfloat16* x_out, int T, int block_idx = -1) {
         const int dq = cfg.gdp_q_dim();
         const int dk = cfg.gdp_k_dim();
         const int dv = cfg.gdp_v_dim();
@@ -2028,12 +2322,12 @@ struct NcEngine::Impl {
         const int dd = cfg.gdp_n_v_heads;
         const int db = cfg.gdp_n_v_heads * cfg.gdp_num_householder;
 
-        const __nv_bfloat16* p_q = g.d_gdp_q;
-        const __nv_bfloat16* p_k = g.d_gdp_k;
-        const __nv_bfloat16* p_v = g.d_gdp_v;
-        const __nv_bfloat16* p_g = g.d_gdp_gate;
-        const __nv_bfloat16* p_d = g.d_gdp_decay;
-        const __nv_bfloat16* p_b = g.d_gdp_beta;
+        __nv_bfloat16* p_q = g.d_gdp_q;
+        __nv_bfloat16* p_k = g.d_gdp_k;
+        __nv_bfloat16* p_v = g.d_gdp_v;
+        __nv_bfloat16* p_g = g.d_gdp_gate;
+        __nv_bfloat16* p_d = g.d_gdp_decay;
+        __nv_bfloat16* p_b = g.d_gdp_beta;
 
         if (w.has_fast_gdp) {
             nc_linear(g.cublas, x_in, w.w_fused_in, g.d_gdp_fused, T, g.d_fp8_deq, g.stream);
@@ -2075,6 +2369,14 @@ struct NcEngine::Impl {
             nc_linear(g.cublas, x_in, w.w_decay, g.d_gdp_decay, T, g.d_fp8_deq, g.stream);
             nc_linear(g.cublas, x_in, w.w_beta, g.d_gdp_beta, T, g.d_fp8_deq, g.stream);
         }
+        if (block_idx >= 0) {
+            apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::AttnQ, x_in, cfg.dim, p_q, dq, T, g.stream);
+            apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::AttnK, x_in, cfg.dim, p_k, dk, T, g.stream);
+            apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::AttnV, x_in, cfg.dim, p_v, dv, T, g.stream);
+            apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::GdnGate, x_in, cfg.dim, p_g, dg, T, g.stream);
+            apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::GdnSsmAlpha, x_in, cfg.dim, p_d, dd, T, g.stream);
+            apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::GdnSsmBeta, x_in, cfg.dim, p_b, db, T, g.stream);
+        }
 
         const bool rec = record_gdp_hist && (T <= 6) && (st.ssm_hist != nullptr);
         if(rank>=0 || split_fast) {
@@ -2107,8 +2409,19 @@ struct NcEngine::Impl {
                     }
                 }
             } else sm86::nc_gdp_decode_sm86(args,g.stream);
-            if(split_fast) nc_linear(g.cublas,g.d_gdp_onorm,w.wo,x_out,T,g.d_fp8_deq,g.stream);
-            else nc_linear_f32(g.cublas,g.d_gdp_onorm,g.prepared(w.wo,GpuCtx::Slot::Gdp,T),partial,T,g.d_fp8_deq,g.stream);
+            if (split_fast) {
+                nc_linear(g.cublas, g.d_gdp_onorm, w.wo, x_out, T, g.d_fp8_deq, g.stream);
+                if (block_idx >= 0) {
+                    apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::AttnOutput,
+                                            g.d_gdp_onorm, dg, x_out, cfg.dim, T, g.stream);
+                }
+            } else {
+                nc_linear_f32(g.cublas, g.d_gdp_onorm, g.prepared(w.wo, GpuCtx::Slot::Gdp, T), partial, T, g.d_fp8_deq, g.stream);
+                if (block_idx >= 0) {
+                    apply_lora_bf16(block_idx, tundra::core::LoraTarget::AttnOutput,
+                                    g.d_gdp_onorm, dg, partial, cfg.dim, T, g.stream);
+                }
+            }
             return;
         }
         nc_gdp_conv1d_silu(p_q, g.d_gdp_q_c, st.q_conv, w.q_conv1d, T, dq, g.stream, rec ? st.q_conv_hist : nullptr);
@@ -2125,8 +2438,19 @@ struct NcEngine::Impl {
         if(!gate.counters)nc_gdp_o_norm_gated(g.d_gdp_o, p_g, w.o_norm, g.d_gdp_onorm,
                             T, cfg.gdp_n_v_heads, cfg.gdp_v_head_dim, cfg.norm_eps, g.stream);
 
-        if(partial)nc_linear_f32(g.cublas,g.d_gdp_onorm,w.wo,partial,T,g.d_fp8_deq,g.stream);
-        else nc_linear(g.cublas, g.d_gdp_onorm, w.wo, x_out, T, g.d_fp8_deq, g.stream);
+        if (partial) {
+            nc_linear_f32(g.cublas, g.d_gdp_onorm, w.wo, partial, T, g.d_fp8_deq, g.stream);
+            if (block_idx >= 0) {
+                apply_lora_bf16(block_idx, tundra::core::LoraTarget::AttnOutput,
+                                g.d_gdp_onorm, dg, partial, cfg.dim, T, g.stream);
+            }
+        } else {
+            nc_linear(g.cublas, g.d_gdp_onorm, w.wo, x_out, T, g.d_fp8_deq, g.stream);
+            if (block_idx >= 0) {
+                apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::AttnOutput,
+                                        g.d_gdp_onorm, dg, x_out, cfg.dim, T, g.stream);
+            }
+        }
     }
 
     // The next router D2H sync on this GPU fences reuse of the pinned map.
@@ -2138,6 +2462,7 @@ struct NcEngine::Impl {
 
     struct MoeDispatchPlan {
         int target = -1;
+        int block_idx = -1;
         int n_gpu_tasks = 0;
         int n_gpu_groups = 0;
         int n_peer_tasks = 0;
@@ -2340,7 +2665,9 @@ struct NcEngine::Impl {
     void begin_moe_routed(GpuCtx& g, MoeLayerWeights& m, const NcConfig& cfg,
                           const __nv_bfloat16* shortcut_in, int T,
                           bool overlap_cpu, int promote_thresh, NcStats& stats,
-                          MoeDispatchPlan& plan, const NcLayerHooks::View* view = nullptr) {
+                          MoeDispatchPlan& plan, const NcLayerHooks::View* view = nullptr,
+                          int block_idx = -1) {
+        plan.block_idx = block_idx;
         const int L = cfg.expert_latent_dim;
         const int E = cfg.num_experts;
         const int K = cfg.num_experts_per_tok;
@@ -2356,9 +2683,21 @@ struct NcEngine::Impl {
         }
 
         nc_linear_f32(g.cublas, shortcut_in, m.gate, g.d_router_logits, T, g.d_fp8_deq, g.stream);
+        if (block_idx >= 0) {
+            apply_lora_bf16(block_idx, tundra::core::LoraTarget::MoeRouter,
+                            shortcut_in, cfg.dim, g.d_router_logits, E, T, g.stream);
+        }
         nc_moe_router_topk(g.d_router_logits, m.router_biases, g.d_topk_ids, g.d_topk_wts,
                            T, E, K, cfg.routed_scale, cfg.router_bias_in_score_space, g.stream);
         nc_linear(g.cublas, shortcut_in, m.down_proj, g.d_latent_in, T, g.d_fp8_deq, g.stream);
+        if (block_idx >= 0) {
+            apply_lora_bf16_to_bf16(block_idx, tundra::core::LoraTarget::FfnRoutedDown,
+                                    shortcut_in, cfg.dim, g.d_latent_in, L, T, g.stream);
+        }
+        const bool moe_lora_active = has_moe_lora(block_idx);
+        CpuLoraMoeView cpu_lora_view{};
+        const CpuLoraMoeView* cpu_lora_ptr =
+            (moe_lora_active && cpu_lora.view_for_block(block_idx, cpu_lora_view)) ? &cpu_lora_view : nullptr;
         if(split_fast){
             // Cold and hot rows reduce independently, both in fixed order.
             // An all-resident layer always keeps identity slot order.
@@ -2410,7 +2749,7 @@ struct NcEngine::Impl {
                     for(int i=0;i<T*K;i++)trace<<" "<<g.h_topk_ids[i];
                     trace<<'\n';
                 }
-                if(stage_min && T>=stage_min){
+                if (!moe_lora_active && stage_min && T >= stage_min) {
                     // Slab kernels take their map by value. Coalesce any
                     // just-completed async admission and staged swaps into
                     // one pinned upload, never two writes per router fence.
@@ -2443,6 +2782,7 @@ struct NcEngine::Impl {
                         for(size_t i=0;i<b.size();i+=8){
                             CpuExpertGroup cg;
                             cg.w2_col_blocked=m.w2_col_blocked;
+                            cg.expert_id = e;
                             cg.w1_packed=m.host_w1_p(e); cg.w1_scale=m.host_w1_s(e);
                             cg.w2_packed=m.host_w2_p(e); cg.w2_scale=m.host_w2_s(e);
                             cg.count=std::min<size_t>(8,b.size()-i);
@@ -2460,7 +2800,7 @@ struct NcEngine::Impl {
                     if(overlap_cpu){
                         cpu_pool->start_groups_async(plan.cpu_groups.data(),plan.cpu_groups.size(),
                             packed?g.route_host->latent:g.h_latent_in,g.h_latent_cpu,T,L,
-                            cfg.expert_hidden_dim,cfg.clamp_scale);
+                            cfg.expert_hidden_dim,cfg.clamp_scale,cpu_lora_ptr);
                         plan.cpu_async_started=true;
                     }else if(packed){
                         std::copy_n(g.route_host->latent,T*L,g.h_latent_in);
@@ -2487,7 +2827,11 @@ struct NcEngine::Impl {
                     pool.borrowed=pool.data+512*pool.stride;
             }
             if(profile_split && T<=4)cudaEventRecord(g.hot_start,g.stream);
-            if(m.w2_col_blocked && T<=6){
+            if (moe_lora_active) {
+                run_moe_lora_gpu_rows(g, m, pool, cfg, block_idx, g.d_latent_in, g.d_topk_ids,
+                                      g.d_topk_wts, m.device_map ? active_map : nullptr,
+                                      g.d_latent_accum, T);
+            } else if(m.w2_col_blocked && T<=6){
                 sm86::sparse_w2::routed_decode_sparse_w2_sm86<false>(
                     g.d_latent_in, pool, nullptr, m.device_map ? active_map : nullptr,
                     g.d_topk_ids, g.d_topk_wts, g.mx_work, g.d_latent_accum,
@@ -2529,6 +2873,18 @@ struct NcEngine::Impl {
             if(profile_split && T<=4)cudaEventRecord(g.hot_end,g.stream);
             return;
         }
+        if (moe_lora_active && m.vram_slots == E && !m.device_map) {
+            sm86::mx::Pool pool{m.d_expert_pool, eb.total(), eb.w1_packed,
+                                eb.w1_packed + eb.w1_scale, eb.w1_packed + eb.w1_scale + eb.w2_packed};
+            run_moe_lora_gpu_rows(g, m, pool, cfg, block_idx, g.d_latent_in, g.d_topk_ids,
+                                  g.d_topk_wts, nullptr, g.d_latent_accum, T);
+            stats.total_expert_lookups += T * K;
+            stats.vram_expert_hits += T * K;
+            plan.n_gpu_tasks = 0;
+            plan.n_peer_tasks = 0;
+            plan.cpu_groups.clear();
+            return;
+        }
         if (stable && m.vram_slots==E && T<=4) {
             // Official all-MXFP4 placement has slot == expert id. No host work list.
             prepare_tasks<<<(T*K+127)/128,128,0,g.stream>>>(m.d_expert_pool,eb.total(),
@@ -2555,7 +2911,7 @@ struct NcEngine::Impl {
         plan.n_peer_tasks = 0;
         plan.n_peer_groups = 0;
         plan.peer_wait_seq = 0;
-        plan.use_grouped_gpu = (T > (stable ? 4 : 1));
+        plan.use_grouped_gpu = !moe_lora_active && (T > (stable ? 4 : 1));
 
         if (!plan.use_grouped_gpu) {
             int gcnt = 0;
@@ -2575,6 +2931,7 @@ struct NcEngine::Impl {
                     g.h_w2_ptrs[gcnt] = m.gpu_w2_p(slot, eb);
                     g.h_s2_ptrs[gcnt] = m.gpu_w2_s(slot, eb);
                     g.h_task_tok[gcnt] = k/K;
+                    if (g.h_task_exp) g.h_task_exp[gcnt] = e;
                     g.h_task_wt[gcnt]  = wt;
                     ++gcnt;
                 } else if (pslot >= 0) {
@@ -2583,13 +2940,15 @@ struct NcEngine::Impl {
                     peer.h_s1_ptrs[pcnt] = m.peer_w1_s(pslot, eb);
                     peer.h_w2_ptrs[pcnt] = m.peer_w2_p(pslot, eb);
                     peer.h_s2_ptrs[pcnt] = m.peer_w2_s(pslot, eb);
-                    peer.h_task_tok[pcnt] = 0;
+                    peer.h_task_tok[pcnt] = k/K;
+                    if (peer.h_task_exp) peer.h_task_exp[pcnt] = e;
                     peer.h_task_wt[pcnt]  = wt;
                     ++pcnt;
                 } else {
                     stats.cpu_expert_misses++;
                     CpuExpertGroup cg;
                     cg.fmt       = m.slices[(size_t)e].fmt;
+                    cg.expert_id = e;
                     cg.w1_packed = m.host_w1_p(e);
                     cg.w1_scale  = m.host_w1_s(e);
                     cg.w2_packed = m.host_w2_p(e);
@@ -2613,6 +2972,9 @@ struct NcEngine::Impl {
                 cudaMemcpyAsync(g.d_w2_ptrs, g.h_w2_ptrs, (size_t)gcnt * sizeof(void*), cudaMemcpyHostToDevice, g.stream);
                 cudaMemcpyAsync(g.d_s2_ptrs, g.h_s2_ptrs, (size_t)gcnt * sizeof(void*), cudaMemcpyHostToDevice, g.stream);
                 cudaMemcpyAsync(g.d_task_tok, g.h_task_tok, (size_t)gcnt * sizeof(int32_t), cudaMemcpyHostToDevice, g.stream);
+                if (g.d_task_exp && g.h_task_exp) {
+                    cudaMemcpyAsync(g.d_task_exp, g.h_task_exp, (size_t)gcnt * sizeof(int32_t), cudaMemcpyHostToDevice, g.stream);
+                }
                 cudaMemcpyAsync(g.d_task_wt, g.h_task_wt, (size_t)gcnt * sizeof(float), cudaMemcpyHostToDevice, g.stream);
             }
         } else {
@@ -2699,6 +3061,7 @@ struct NcEngine::Impl {
                         int c = (int)std::min<size_t>(8, cb.size() - i);
                         CpuExpertGroup cg;
                         cg.fmt       = m.slices[(size_t)e].fmt;
+                        cg.expert_id = e;
                         cg.w1_packed = m.host_w1_p(e);
                         cg.w1_scale  = m.host_w1_s(e);
                         cg.w2_packed = m.host_w2_p(e);
@@ -2740,11 +3103,45 @@ struct NcEngine::Impl {
                 cudaMemcpyAsync(peer.d_w2_ptrs, peer.h_w2_ptrs, (size_t)pcnt * sizeof(void*), cudaMemcpyHostToDevice, peer.stream);
                 cudaMemcpyAsync(peer.d_s2_ptrs, peer.h_s2_ptrs, (size_t)pcnt * sizeof(void*), cudaMemcpyHostToDevice, peer.stream);
                 cudaMemcpyAsync(peer.d_task_tok, peer.h_task_tok, (size_t)pcnt * sizeof(int32_t), cudaMemcpyHostToDevice, peer.stream);
+                if (peer.d_task_exp && peer.h_task_exp) {
+                    cudaMemcpyAsync(peer.d_task_exp, peer.h_task_exp, (size_t)pcnt * sizeof(int32_t), cudaMemcpyHostToDevice, peer.stream);
+                }
                 cudaMemcpyAsync(peer.d_task_wt, peer.h_task_wt, (size_t)pcnt * sizeof(float), cudaMemcpyHostToDevice, peer.stream);
-                nc_mxfp4_experts_gpu_batched(
-                    peer.d_latent_in, peer.d_w1_ptrs, peer.d_s1_ptrs, peer.d_w2_ptrs, peer.d_s2_ptrs,
-                    peer.d_task_tok, peer.d_task_wt, peer.d_moe_inter, peer.d_latent_accum,
-                    pcnt, L, cfg.expert_hidden_dim, cfg.clamp_scale, peer.stream);
+#if defined(TUNDRA_WITH_LORA)
+                if (moe_lora_active) {
+                    const int step = (std::max)(1, lora.moe_row_capacity());
+                    for (int off = 0; off < pcnt; off += step) {
+                        const int nt = (std::min)(step, pcnt - off);
+                        nc_mxfp4_w1_linear_batched(
+                            peer.d_latent_in, peer.d_w1_ptrs + off, peer.d_s1_ptrs + off,
+                            peer.d_task_tok + off, peer.d_moe_inter, nt, L, cfg.expert_hidden_dim, peer.stream);
+                        if (lora.has(block_idx, tundra::core::LoraTarget::MoeUpExps)) {
+                            tundra::gpu_plugins::RoutedRows rr{peer.d_task_exp + off, nt, K, peer.d_task_tok + off};
+                            lora.apply_moe_bf16_to_bf16(block_idx, tundra::core::LoraTarget::MoeUpExps, rr,
+                                                        peer.d_latent_in, L, peer.d_moe_inter, cfg.expert_hidden_dim, peer.stream);
+                        }
+                        nc_clamped_relu2_inplace(peer.d_moe_inter, static_cast<int64_t>(nt) * cfg.expert_hidden_dim,
+                                                 cfg.clamp_scale, peer.stream);
+                        nc_mxfp4_w2_linear_batched(
+                            peer.d_moe_inter, peer.d_w2_ptrs + off, peer.d_s2_ptrs + off,
+                            peer.d_partial, nt, L, cfg.expert_hidden_dim, peer.stream);
+                        if (lora.has(block_idx, tundra::core::LoraTarget::MoeDownExps)) {
+                            tundra::gpu_plugins::RoutedRows rr{peer.d_task_exp + off, nt, K, peer.d_task_tok + off};
+                            lora.apply_moe_bf16_to_f32(block_idx, tundra::core::LoraTarget::MoeDownExps, rr,
+                                                       peer.d_moe_inter, cfg.expert_hidden_dim, peer.d_partial, L, peer.stream);
+                        }
+                        nc_moe_weighted_reduce_f32(
+                            peer.d_partial, peer.d_task_tok + off, peer.d_task_wt + off,
+                            nullptr, peer.d_latent_accum, nt, T, L, 0, peer.stream, true);
+                    }
+                } else
+#endif
+                {
+                    nc_mxfp4_experts_gpu_batched(
+                        peer.d_latent_in, peer.d_w1_ptrs, peer.d_s1_ptrs, peer.d_w2_ptrs, peer.d_s2_ptrs,
+                        peer.d_task_tok, peer.d_task_wt, peer.d_moe_inter, peer.d_latent_accum,
+                        pcnt, L, cfg.expert_hidden_dim, cfg.clamp_scale, peer.stream);
+                }
             } else {
                 cudaMemcpyAsync(peer.d_groups, peer.h_groups, (size_t)plan.n_peer_groups * sizeof(GpuExpertGroup), cudaMemcpyHostToDevice, peer.stream);
                 cudaMemcpyAsync(peer.d_task_tok, peer.h_task_tok, (size_t)plan.n_peer_tasks * sizeof(int32_t), cudaMemcpyHostToDevice, peer.stream);
@@ -2768,25 +3165,12 @@ struct NcEngine::Impl {
         }
 
         plan.cpu_async_started = false;
-        if (plan.n_peer_tasks > 0 && peer.active()) {
-            const int n_lat = T * L;
-            if (peer_direct_signal) {
-                nc_wait_flag_ge(peer.d_done_flag_main, plan.peer_wait_seq, g.stream);
-                nc_add_f32(g.d_latent_accum, peer.d_latent_out_main, (int64_t)n_lat, g.stream);
-            } else {
-                cudaEventSynchronize(peer.done_ev);
-                cudaMemcpyAsync(g.d_latent_cpu_in, peer.h_latent_out, (size_t)n_lat * sizeof(float),
-                                cudaMemcpyHostToDevice, g.stream);
-                nc_add_f32(g.d_latent_accum, g.d_latent_cpu_in, (int64_t)n_lat, g.stream);
-            }
-        }
-
         if (!plan.cpu_groups.empty()) {
             std::memset(g.h_latent_cpu, 0, (size_t)T * L * sizeof(float));
             if (overlap_cpu) {
                 cpu_pool->start_groups_async(plan.cpu_groups.data(), (int)plan.cpu_groups.size(),
                                              g.h_latent_in, g.h_latent_cpu, T, L,
-                                             cfg.expert_hidden_dim, cfg.clamp_scale);
+                                             cfg.expert_hidden_dim, cfg.clamp_scale, cpu_lora_ptr);
                 plan.cpu_async_started = true;
             }
         }
@@ -2795,30 +3179,74 @@ struct NcEngine::Impl {
     void finish_moe_routed(GpuCtx& g, MoeLayerWeights& m, const NcConfig& cfg,
                            const __nv_bfloat16* ffn_in, __nv_bfloat16* shared_out,
                            __nv_bfloat16* routed_out, int T, bool overlap_cpu,
-                           NcStats& stats, MoeDispatchPlan& plan) {
+                           NcStats& stats, MoeDispatchPlan& plan, int block_idx = -1) {
+        const int eff_blk = (block_idx >= 0) ? block_idx : plan.block_idx;
         const int L = cfg.expert_latent_dim;
         const int I = cfg.expert_hidden_dim;
+        const int K = cfg.num_experts_per_tok;
 
         nc_linear(g.cublas, ffn_in, m.shared_w1, g.d_shared_inter, T, g.d_fp8_deq, g.stream);
-        nc_clamped_relu2_inplace(g.d_shared_inter, (int64_t)T * I, cfg.clamp_scale, g.stream);
+        if (eff_blk >= 0) {
+            apply_lora_bf16_to_bf16(eff_blk, tundra::core::LoraTarget::SharedUp,
+                                    ffn_in, cfg.dim, g.d_shared_inter, m.shared_w1.N, T, g.stream);
+        }
+        nc_clamped_relu2_inplace(g.d_shared_inter, (int64_t)T * m.shared_w1.N, cfg.clamp_scale, g.stream);
         nc_linear(g.cublas, g.d_shared_inter, m.shared_w2, shared_out, T, g.d_fp8_deq, g.stream);
+        if (eff_blk >= 0) {
+            apply_lora_bf16_to_bf16(eff_blk, tundra::core::LoraTarget::SharedDown,
+                                    g.d_shared_inter, m.shared_w2.K, shared_out, cfg.dim, T, g.stream);
+        }
 
         if (plan.n_gpu_tasks > 0) {
             const bool direct=stable && T<=4 && m.vram_slots==cfg.num_experts;
-            if (!plan.use_grouped_gpu) {
-                nc_mxfp4_experts_gpu_batched(
-                    g.d_latent_in, g.d_w1_ptrs, g.d_s1_ptrs, g.d_w2_ptrs, g.d_s2_ptrs,
-                    g.d_task_tok, direct ? g.d_topk_wts : g.d_task_wt, g.d_moe_inter, g.d_latent_accum,
-                    plan.n_gpu_tasks, L, I, cfg.clamp_scale, g.stream, g.d_partial);
-            } else {
-                nc_mxfp4_experts_gpu_grouped(
-                    g.d_latent_in, g.d_groups, plan.n_gpu_groups,
-                    g.d_task_tok, direct ? g.d_topk_wts : g.d_task_wt, g.d_moe_inter, g.d_latent_accum,
-                    L, I, cfg.clamp_scale, g.stream, g.d_partial);
+#if defined(TUNDRA_WITH_LORA)
+            if (has_moe_lora(eff_blk)) {
+                const int cap_rows = (std::min)(g.max_inter_pairs, (std::max)(1, lora.moe_row_capacity()));
+                for (int off = 0; off < plan.n_gpu_tasks; off += cap_rows) {
+                    const int nt = (std::min)(cap_rows, plan.n_gpu_tasks - off);
+                    nc_mxfp4_w1_linear_batched(
+                        g.d_latent_in, g.d_w1_ptrs + off, g.d_s1_ptrs + off,
+                        g.d_task_tok + off, g.d_moe_inter, nt, L, I, g.stream);
+                    if (lora.has(eff_blk, tundra::core::LoraTarget::MoeUpExps)) {
+                        tundra::gpu_plugins::RoutedRows rr{g.d_task_exp + off, nt, K, g.d_task_tok + off};
+                        const cudaError_t ce = lora.apply_moe_bf16_to_bf16(
+                            eff_blk, tundra::core::LoraTarget::MoeUpExps, rr,
+                            g.d_latent_in, L, g.d_moe_inter, I, g.stream);
+                        if (ce != cudaSuccess) throw std::runtime_error(std::string("LoRA MoeUpExps failed: ") + cudaGetErrorString(ce));
+                    }
+                    nc_clamped_relu2_inplace(g.d_moe_inter, static_cast<int64_t>(nt) * I, cfg.clamp_scale, g.stream);
+                    nc_mxfp4_w2_linear_batched(
+                        g.d_moe_inter, g.d_w2_ptrs + off, g.d_s2_ptrs + off,
+                        g.d_partial, nt, L, I, g.stream);
+                    if (lora.has(eff_blk, tundra::core::LoraTarget::MoeDownExps)) {
+                        tundra::gpu_plugins::RoutedRows rr{g.d_task_exp + off, nt, K, g.d_task_tok + off};
+                        const cudaError_t ce = lora.apply_moe_bf16_to_f32(
+                            eff_blk, tundra::core::LoraTarget::MoeDownExps, rr,
+                            g.d_moe_inter, I, g.d_partial, L, g.stream);
+                        if (ce != cudaSuccess) throw std::runtime_error(std::string("LoRA MoeDownExps failed: ") + cudaGetErrorString(ce));
+                    }
+                    nc_moe_weighted_reduce_f32(
+                        g.d_partial, g.d_task_tok + off, (direct ? g.d_topk_wts : g.d_task_wt) + off,
+                        nullptr, g.d_latent_accum, nt, T, L, 0, g.stream, true);
+                }
+            } else
+#endif
+            {
+                if (!plan.use_grouped_gpu) {
+                    nc_mxfp4_experts_gpu_batched(
+                        g.d_latent_in, g.d_w1_ptrs, g.d_s1_ptrs, g.d_w2_ptrs, g.d_s2_ptrs,
+                        g.d_task_tok, direct ? g.d_topk_wts : g.d_task_wt, g.d_moe_inter, g.d_latent_accum,
+                        plan.n_gpu_tasks, L, I, cfg.clamp_scale, g.stream, g.d_partial);
+                } else {
+                    nc_mxfp4_experts_gpu_grouped(
+                        g.d_latent_in, g.d_groups, plan.n_gpu_groups,
+                        g.d_task_tok, direct ? g.d_topk_wts : g.d_task_wt, g.d_moe_inter, g.d_latent_accum,
+                        L, I, cfg.clamp_scale, g.stream, g.d_partial);
+                }
+                if (stable)
+                    ordered_sum<<<dim3((L+127)/128,T),128,0,g.stream>>>(g.d_partial,g.d_latent_accum,
+                        g.d_task_tok,plan.n_gpu_tasks,L,direct?cfg.num_experts_per_tok:0);
             }
-            if (stable)
-                ordered_sum<<<dim3((L+127)/128,T),128,0,g.stream>>>(g.d_partial,g.d_latent_accum,
-                    g.d_task_tok,plan.n_gpu_tasks,L,direct?cfg.num_experts_per_tok:0);
         }
         if (plan.n_peer_tasks > 0 && peer.active()) {
             const int n_lat = T * L;
@@ -2845,8 +3273,12 @@ struct NcEngine::Impl {
                 cpu_pool->wait_groups_async();
                 plan.cpu_async_started = false;
             } else {
+                CpuLoraMoeView cpu_lora_view{};
+                const CpuLoraMoeView* cpu_lora_ptr =
+                    (has_moe_lora(eff_blk) && cpu_lora.view_for_block(eff_blk, cpu_lora_view))
+                        ? &cpu_lora_view : nullptr;
                 cpu_pool->run_groups(plan.cpu_groups.data(), (int)plan.cpu_groups.size(),
-                                     g.h_latent_in, g.h_latent_cpu, T, L, I, cfg.clamp_scale);
+                                     g.h_latent_in, g.h_latent_cpu, T, L, I, cfg.clamp_scale, cpu_lora_ptr);
             }
             if(profile_split){
                 double dt=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
@@ -2860,6 +3292,10 @@ struct NcEngine::Impl {
 
         nc_rmsnorm_f32_to_bf16(g.d_latent_accum, m.latent_norm, g.d_latent_normed, T, L, cfg.norm_eps, g.stream);
         nc_linear(g.cublas, g.d_latent_normed, m.up_proj, routed_out, T, g.d_fp8_deq, g.stream);
+        if (eff_blk >= 0) {
+            apply_lora_bf16_to_bf16(eff_blk, tundra::core::LoraTarget::FfnRoutedUp,
+                                    g.d_latent_normed, L, routed_out, cfg.dim, T, g.stream);
+        }
 
         // Async non-blocking LRU promotion over pinned ring + g.copy_stream (zero g.stream compute stall!)
         if (!plan.promote_candidates.empty() && m.vram_slots > 0 && !m.promo_in_flight && m.promo_ev != nullptr) {
@@ -2965,7 +3401,7 @@ struct NcEngine::Impl {
 
     // Certified 4-bit LM head helpers for 1x / split mode (exact BF16 argmax & exact min_p sampling dists).
     bool head_draft_greedy_1x(GpuCtx& gl, const __nv_bfloat16* x, int* out_id_host, std::string& err) {
-        if (gl.head_cert.q4 && gl.head_cert.bf16_in_host) {
+        if (gl.head_cert.q4 && gl.head_cert.bf16_in_host && !has_head_lora()) {
             sm86::head_cert::draft_head_argmax_q4(x, gl.head_cert, gl.head_scratch, gl.stream);
             NC_CUDA_CHECK(cudaMemcpyAsync(out_id_host, gl.head_scratch.out_argmax,
                                           sizeof(int32_t), cudaMemcpyDeviceToHost, gl.stream));
@@ -2976,7 +3412,7 @@ struct NcEngine::Impl {
     }
 
     bool head_greedy_1x(GpuCtx& gl, const __nv_bfloat16* x, int M, int* out_ids_host, std::string& err) {
-        if (gl.head_cert.q4 && M >= 1 && M <= sm86::head_cert::kHeadMaxRows) {
+        if (gl.head_cert.q4 && !has_head_lora() && M >= 1 && M <= sm86::head_cert::kHeadMaxRows) {
             sm86::head_cert::screen_head_q4(x, gl.head_cert, gl.head_scratch, M, gl.stream);
             sm86::head_cert::verify_head_argmax(x, gl.head_cert, gl.head_scratch, M, gl.stream);
             NC_CUDA_CHECK(cudaMemcpyAsync(out_ids_host, gl.head_scratch.out_argmax,
@@ -2986,6 +3422,7 @@ struct NcEngine::Impl {
             return true;
         }
         nc_linear_f32(gl.cublas, x, gl.output_w, gl.d_logits, M, gl.d_fp8_deq, gl.stream);
+        apply_lora_bf16(-1, tundra::core::LoraTarget::LmHead, x, gl.output_w.K, gl.d_logits, gl.v_rank, M, gl.stream);
         for (int i = 0; i < M; ++i) {
             nc_argmax_f32(gl.d_logits + static_cast<size_t>(i) * gl.v_rank, gl.v_rank,
                           gl.d_argmax_id + i, gl.d_argmax_val + i, gl.stream);
@@ -3001,7 +3438,7 @@ struct NcEngine::Impl {
                               const NcSamplingParams& sp, std::vector<NcSamplingDist>& dists,
                               std::string& err) {
         dists.resize(static_cast<size_t>(M));
-        const bool can_cert = gl.head_cert.q4 && M >= 1 && M <= sm86::head_cert::kHeadMaxRows &&
+        const bool can_cert = gl.head_cert.q4 && !has_head_lora() && M >= 1 && M <= sm86::head_cert::kHeadMaxRows &&
                               sp.temp > 0.0f && sp.min_p > 0.0f && sp.min_p < 1.0f;
         if (can_cert) {
             const float margin = sp.temp * std::log(sp.min_p) - 1e-3f;
@@ -3059,6 +3496,7 @@ struct NcEngine::Impl {
         }
 
         nc_linear_f32(gl.cublas, x, gl.output_w, gl.d_logits, M, gl.d_fp8_deq, gl.stream);
+        apply_lora_bf16(-1, tundra::core::LoraTarget::LmHead, x, H, gl.d_logits, gl.v_rank, M, gl.stream);
         std::vector<float> all_logits(static_cast<size_t>(M) * static_cast<size_t>(gl.v_rank));
         NC_CUDA_CHECK(cudaMemcpyAsync(all_logits.data(), gl.d_logits,
                                       all_logits.size() * sizeof(float),
@@ -3166,6 +3604,66 @@ struct NcEngine::Cvec {
     }
 };
 
+struct NcEngine::LoraData {
+    std::vector<tundra::core::LoraAdapterData> adapters;
+
+    bool read(const NcEngineOpts& opts, const NcConfig& cfg, std::string& err) {
+        adapters.clear();
+        if (opts.lora_specs.empty()) return true;
+#if !defined(TUNDRA_WITH_LORA)
+        (void)cfg;
+        err = "LoRA requested, but this binary was built without TUNDRA_WITH_LORA";
+        return false;
+#else
+        std::vector<tundra::core::NemochonkLoraBlockDesc> bdesc;
+        bdesc.reserve(cfg.blocks.size());
+        for (const auto& blk : cfg.blocks) {
+            tundra::core::NemochonkLoraBlockDesc d;
+            d.is_dsa = (blk.mixer == MixerKind::DSA_MQA);
+            d.ffn_kind = (blk.ffn == FfnKind::DENSE) ? int8_t{1}
+                       : (blk.ffn == FfnKind::MOE ? int8_t{2} : int8_t{0});
+            bdesc.push_back(d);
+        }
+        const auto schema = tundra::core::make_nemochonk_lora_schema(
+            bdesc,
+            cfg.dim,
+            cfg.hidden_dim,
+            cfg.vocab_size,
+            cfg.n_heads,
+            cfg.n_kv_heads,
+            cfg.head_dim,
+            cfg.dsa_n_heads,
+            cfg.dsa_head_dim,
+            cfg.gdp_q_dim(),
+            cfg.gdp_k_dim(),
+            cfg.gdp_v_dim(),
+            cfg.gdp_o_dim(),
+            cfg.gdp_n_v_heads,
+            cfg.gdp_num_householder,
+            cfg.num_experts,
+            cfg.expert_latent_dim,
+            cfg.expert_hidden_dim);
+
+        adapters.reserve(opts.lora_specs.size());
+        for (const auto& [path, scale] : opts.lora_specs) {
+            tundra::core::LoraAdapterData ad;
+            if (!tundra::core::load_lora_gguf_file(path, scale, schema, ad, err)) {
+                err = "lora: " + err;
+                return false;
+            }
+            if (!opts.quiet) {
+                std::fprintf(stderr,
+                             "[nc] lora: loaded '%s' (arch=%s, pairs=%zu, max_rank=%d, alpha=%.3f, scale=%.3f)\n",
+                             ad.name.c_str(), ad.architecture.c_str(), ad.pairs.size(),
+                             ad.max_rank, static_cast<double>(ad.alpha), static_cast<double>(ad.user_scale));
+            }
+            adapters.push_back(std::move(ad));
+        }
+        return true;
+#endif
+    }
+};
+
 #include "nc_tp4.cuh"
 
 NcEngine::NcEngine() : impl_(std::make_unique<Impl>()) {}
@@ -3178,6 +3676,11 @@ void NcEngine::unload() {
         impl_->image_rows=nullptr;
         impl_->prefix={};
         impl_->active_cvec_key=0;
+        impl_->active_lora_key=0;
+#if defined(TUNDRA_WITH_LORA)
+        impl_->lora.clear();
+        impl_->cpu_lora.clear();
+#endif
         impl_->additive_cvec={};
         impl_->cvec_host_scales.clear();
         impl_->cvec_scale_is_uniform=true;
@@ -3227,7 +3730,7 @@ void NcEngine::unload() {
     cur_pos_ = 0;
 }
 
-bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,const Cvec* shared_cvec,int tp_size) {
+bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,const Cvec* shared_cvec,int tp_size,const LoraData* shared_lora) {
     unload();
     opts_ = opts;
     opts_.resolve_freeze();
@@ -3344,9 +3847,13 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         cfg_.vocab_size!=262144 || cfg_.hidden_dim!=12288 || cfg_.dsa_topk!=2048)){
         err="split-fast requires official Nano shapes";return false;
     }
+    const NcConfig full_cfg = cfg_;
     Cvec local_cvec;
-    if (!shared_cvec && !local_cvec.read(opts, cfg_, err)) return false;
+    if (!shared_cvec && !local_cvec.read(opts, full_cfg, err)) return false;
     const auto& cvec = shared_cvec ? *shared_cvec : local_cvec;
+    LoraData local_lora;
+    if (!shared_lora && !local_lora.read(opts, full_cfg, err)) return false;
+    const auto& lora_data = shared_lora ? *shared_lora : local_lora;
     impl_->additive_cvec = cvec.additive;
     impl_->cvec_scale_is_uniform = true;
     impl_->cvec_last_uniform = 0.0f;
@@ -3434,6 +3941,148 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
             }
         }
     }
+
+#if defined(TUNDRA_WITH_LORA)
+    if (!lora_data.adapters.empty()) {
+        std::vector<tundra::core::LoraAdapterData> rank_adapters;
+        if (rank >= 0) {
+            const auto dsa_r = SafetensorsDir::tp_slice_range(full_cfg.n_heads, impl_->tp_size, rank, 1);
+            const auto moe_r = SafetensorsDir::tp_slice_range(full_cfg.expert_hidden_dim, impl_->tp_size, rank, 64);
+            const auto voc_r = SafetensorsDir::tp_slice_range(full_cfg.vocab_size, impl_->tp_size, rank, 64);
+            const auto slice_fn = [&](const tundra::core::LoraPairData& pair,
+                                      tundra::core::LoraTpSlice& sl,
+                                      std::string& serr) -> bool {
+                using tundra::core::LoraTarget;
+                using tundra::core::LoraTpSlice;
+                if (pair.target == LoraTarget::LmHead) {
+                    sl = {LoraTpSlice::Mode::SliceOut,
+                          static_cast<int32_t>(voc_r.first),
+                          static_cast<int32_t>(voc_r.second)};
+                    return true;
+                }
+                if (pair.layer < 0 || pair.layer >= full_cfg.num_blocks()) {
+                    serr = "LoRA TP layer out of bounds: " + std::to_string(pair.layer);
+                    return false;
+                }
+                const auto& bspec = full_cfg.blocks[(size_t)pair.layer];
+                const int tp = impl_->tp_size;
+                if (bspec.mixer == MixerKind::GDP) {
+                    switch (pair.target) {
+                        case LoraTarget::AttnQ:
+                        case LoraTarget::AttnK:
+                        case LoraTarget::AttnV:
+                        case LoraTarget::GdnGate:
+                        case LoraTarget::GdnSsmAlpha:
+                        case LoraTarget::GdnSsmBeta: {
+                            if (pair.n_out % tp != 0) {
+                                serr = "GDP LoRA output dim not divisible by tp_size for " + pair.base_name;
+                                return false;
+                            }
+                            const int len = pair.n_out / tp;
+                            sl = {LoraTpSlice::Mode::SliceOut, rank * len, len};
+                            return true;
+                        }
+                        case LoraTarget::AttnOutput: {
+                            if (pair.n_in % tp != 0) {
+                                serr = "GDP LoRA output input dim not divisible by tp_size for " + pair.base_name;
+                                return false;
+                            }
+                            const int len = pair.n_in / tp;
+                            sl = {LoraTpSlice::Mode::SliceIn, rank * len, len};
+                            return true;
+                        }
+                        default: break;
+                    }
+                } else {
+                    switch (pair.target) {
+                        case LoraTarget::AttnQ:
+                            sl = {LoraTpSlice::Mode::SliceOut,
+                                  static_cast<int32_t>(dsa_r.first * full_cfg.head_dim),
+                                  static_cast<int32_t>(dsa_r.second * full_cfg.head_dim)};
+                            return true;
+                        case LoraTarget::AttnK:
+                        case LoraTarget::AttnV:
+                        case LoraTarget::IndexerAttnQB:
+                        case LoraTarget::IndexerAttnK:
+                        case LoraTarget::IndexerProj:
+                            sl = {LoraTpSlice::Mode::Keep, 0, 0};
+                            return true;
+                        case LoraTarget::AttnOutput:
+                            sl = {LoraTpSlice::Mode::SliceIn,
+                                  static_cast<int32_t>(dsa_r.first * full_cfg.head_dim),
+                                  static_cast<int32_t>(dsa_r.second * full_cfg.head_dim)};
+                            return true;
+                        default: break;
+                    }
+                }
+                if (bspec.ffn == FfnKind::DENSE) {
+                    if (pair.target == LoraTarget::FfnUp) {
+                        if (pair.n_out % tp != 0) {
+                            serr = "Dense FFN Up LoRA dim not divisible by tp_size";
+                            return false;
+                        }
+                        const int len = pair.n_out / tp;
+                        sl = {LoraTpSlice::Mode::SliceOut, rank * len, len};
+                        return true;
+                    }
+                    if (pair.target == LoraTarget::FfnDown) {
+                        if (pair.n_in % tp != 0) {
+                            serr = "Dense FFN Down LoRA dim not divisible by tp_size";
+                            return false;
+                        }
+                        const int len = pair.n_in / tp;
+                        sl = {LoraTpSlice::Mode::SliceIn, rank * len, len};
+                        return true;
+                    }
+                } else if (bspec.ffn == FfnKind::MOE) {
+                    switch (pair.target) {
+                        case LoraTarget::MoeRouter:
+                        case LoraTarget::FfnRoutedDown:
+                        case LoraTarget::FfnRoutedUp:
+                            sl = {LoraTpSlice::Mode::Keep, 0, 0};
+                            return true;
+                        case LoraTarget::SharedUp:
+                            if (impl_->replicated) sl = {LoraTpSlice::Mode::Keep, 0, 0};
+                            else sl = {LoraTpSlice::Mode::SliceOut, static_cast<int32_t>(moe_r.first), static_cast<int32_t>(moe_r.second)};
+                            return true;
+                        case LoraTarget::SharedDown:
+                            if (impl_->replicated) sl = {LoraTpSlice::Mode::Keep, 0, 0};
+                            else sl = {LoraTpSlice::Mode::SliceIn, static_cast<int32_t>(moe_r.first), static_cast<int32_t>(moe_r.second)};
+                            return true;
+                        case LoraTarget::MoeUpExps:
+                            sl = {LoraTpSlice::Mode::SliceOut, static_cast<int32_t>(moe_r.first), static_cast<int32_t>(moe_r.second)};
+                            return true;
+                        case LoraTarget::MoeDownExps:
+                            sl = {LoraTpSlice::Mode::SliceIn, static_cast<int32_t>(moe_r.first), static_cast<int32_t>(moe_r.second)};
+                            return true;
+                        default: break;
+                    }
+                }
+                sl = {LoraTpSlice::Mode::Keep, 0, 0};
+                return true;
+            };
+            if (!tundra::core::slice_lora_adapters_for_tp(lora_data.adapters, slice_fn, rank_adapters, err)) {
+                return false;
+            }
+        } else {
+            rank_adapters = lora_data.adapters;
+        }
+        NC_CUDA_CHECK(cudaSetDevice(impl_->gpus[0].dev_id));
+        if (!impl_->lora.init(rank_adapters, full_cfg.num_blocks(), err,
+                              /*prompt_top_k=*/0,
+                              /*keep_zero_scale_adapters=*/opts.lora_serve_mode)) {
+            return false;
+        }
+        for (int gi = 1; gi < n_gpus; ++gi) {
+            NC_CUDA_CHECK(cudaSetDevice(impl_->gpus[(size_t)gi].dev_id));
+            if (!impl_->lora.replicate_to_current_device(err)) return false;
+        }
+        if (rank < 0) {
+            impl_->cpu_lora.init(rank_adapters, full_cfg.num_blocks(), opts.lora_serve_mode);
+        }
+        impl_->active_lora_key = impl_->lora.digest();
+    }
+#endif
 
     impl_->p2p_pair.assign((size_t)n_gpus, false);
     int p2p_links = 0;
@@ -3593,7 +4242,8 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         if (!(g.d_latent_in     = g.dev_alloc<__nv_bfloat16>((size_t)Tmax * L, err))) return false;
         size_t latent_words=size_t(Tmax)*L;
         if (!(g.d_latent_in_f32 = g.dev_alloc<float>(latent_words, err))) return false;
-        if (impl_->stable && !(g.d_partial=g.dev_alloc<float>(size_t(Tmax)*K*L,err))) return false;
+        if ((impl_->stable || impl_->any_moe_lora_staged()) &&
+            !(g.d_partial = g.dev_alloc<float>(size_t(Tmax) * K * L, err))) return false;
         if (!(g.d_latent_accum  = g.dev_alloc<float>((size_t)Tmax * L, err))) return false;
         if (!(g.d_latent_cpu_in = g.dev_alloc<float>((size_t)Tmax * L, err))) return false;
         if (!(g.d_latent_normed = g.dev_alloc<__nv_bfloat16>((size_t)Tmax * L, err))) return false;
@@ -3648,6 +4298,7 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         if (!(g.d_w2_ptrs  = g.dev_alloc<const uint8_t*>((size_t)Tmax * K, err))) return false;
         if (!(g.d_s2_ptrs  = g.dev_alloc<const uint8_t*>((size_t)Tmax * K, err))) return false;
         if (!(g.d_task_tok = g.dev_alloc<int32_t>((size_t)Tmax * K, err))) return false;
+        if (impl_->any_moe_lora_staged() && !(g.d_task_exp = g.dev_alloc<int32_t>((size_t)Tmax * K, err))) return false;
         if (!(g.d_task_wt  = g.dev_alloc<float>((size_t)Tmax * K, err))) return false;
         if (!(g.d_groups   = g.dev_alloc<GpuExpertGroup>((size_t)Tmax * K, err))) return false;
 
@@ -3662,6 +4313,9 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         NC_CUDA_CHECK(cudaMallocHost(&g.h_w2_ptrs, (size_t)Tmax * K * sizeof(void*)));
         NC_CUDA_CHECK(cudaMallocHost(&g.h_s2_ptrs, (size_t)Tmax * K * sizeof(void*)));
         NC_CUDA_CHECK(cudaMallocHost(&g.h_task_tok, (size_t)Tmax * K * sizeof(int32_t)));
+        if (impl_->any_moe_lora_staged()) {
+            NC_CUDA_CHECK(cudaMallocHost(&g.h_task_exp, (size_t)Tmax * K * sizeof(int32_t)));
+        }
         NC_CUDA_CHECK(cudaMallocHost(&g.h_task_wt, (size_t)Tmax * K * sizeof(float)));
         NC_CUDA_CHECK(cudaMallocHost(&g.h_groups, (size_t)Tmax * K * sizeof(GpuExpertGroup)));
         g.scratch=g.allocated;
@@ -4057,6 +4711,13 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         if (!(p.d_w2_ptrs         = p.dev_alloc<const uint8_t*>(max_tasks, err))) return false;
         if (!(p.d_s2_ptrs         = p.dev_alloc<const uint8_t*>(max_tasks, err))) return false;
         if (!(p.d_task_tok        = p.dev_alloc<int32_t>(max_tasks, err))) return false;
+        if (impl_->any_moe_lora_staged()) {
+            if (!(p.d_partial  = p.dev_alloc<float>(max_tasks * L, err))) return false;
+            if (!(p.d_task_exp = p.dev_alloc<int32_t>(max_tasks, err))) return false;
+#if defined(TUNDRA_WITH_LORA)
+            if (!impl_->lora.replicate_to_current_device(err)) return false;
+#endif
+        }
         if (!(p.d_task_wt         = p.dev_alloc<float>(max_tasks, err))) return false;
         if (!(p.d_groups          = p.dev_alloc<GpuExpertGroup>(max_tasks, err))) return false;
         if (!(p.d_blocks_finished = p.dev_alloc<int>(1, err))) return false;
@@ -4068,6 +4729,9 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         NC_CUDA_CHECK(cudaMallocHost(&p.h_w2_ptrs, max_tasks * sizeof(void*)));
         NC_CUDA_CHECK(cudaMallocHost(&p.h_s2_ptrs, max_tasks * sizeof(void*)));
         NC_CUDA_CHECK(cudaMallocHost(&p.h_task_tok, max_tasks * sizeof(int32_t)));
+        if (impl_->any_moe_lora_staged()) {
+            NC_CUDA_CHECK(cudaMallocHost(&p.h_task_exp, max_tasks * sizeof(int32_t)));
+        }
         NC_CUDA_CHECK(cudaMallocHost(&p.h_task_wt, max_tasks * sizeof(float)));
         NC_CUDA_CHECK(cudaMallocHost(&p.h_groups, max_tasks * sizeof(GpuExpertGroup)));
 
@@ -4549,7 +5213,7 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
                         opts_.hooks.lookahead(opts_.hooks.user,spec.moe_idx,g.d_shortcut,chunk,g.stream);
                     auto submit = [&](const NcLayerHooks::View* pool) {
                         impl_->begin_moe_routed(g, bw.moe, cfg_, g.d_shortcut, chunk,
-                            opts_.shortcut_overlap, opts_.promote_thresh, stats_, moe_plan, pool);
+                            opts_.shortcut_overlap, opts_.promote_thresh, stats_, moe_plan, pool, b);
                     };
                     if (opts_.hooks.with_pool)
                         opts_.hooks.with_pool(opts_.hooks.user, spec.moe_idx, g.stream,
@@ -4577,10 +5241,10 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
                                      chunk, H, R, cfg_.norm_eps, g.stream);
                 if (spec.mixer == MixerKind::GDP) {
                     impl_->run_gdp_mixer(g, bw.gdp, impl_->gdp_states[(size_t)spec.gdp_idx],
-                                         cfg_, g.d_normed, g.d_mixer_out, chunk);
+                                         cfg_, g.d_normed, g.d_mixer_out, chunk, b);
                 } else {
                     impl_->run_dsa_mixer(g, bw.dsa, impl_->dsa_caches[(size_t)spec.dsa_idx],
-                                         cfg_, g.d_normed, g.d_mixer_out, cur_pos_, chunk);
+                                         cfg_, g.d_normed, g.d_mixer_out, cur_pos_, chunk, false, b);
                 }
 
                 nc_wide_write(g.d_streams, g.d_mixer_out, nullptr,
@@ -4602,8 +5266,12 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
                                          bw.ffn_norm, g.d_ffn_in,
                                          chunk, H, R, cfg_.norm_eps, g.stream);
                     nc_linear(g.cublas, g.d_ffn_in, bw.dense.w1, g.d_dense_inter, chunk, g.d_fp8_deq, g.stream);
+                    impl_->apply_lora_bf16_to_bf16(b, tundra::core::LoraTarget::FfnUp,
+                                                   g.d_ffn_in, H, g.d_dense_inter, cfg_.hidden_dim, chunk, g.stream);
                     nc_clamped_relu2_inplace(g.d_dense_inter, (int64_t)chunk * cfg_.hidden_dim, cfg_.clamp_scale, g.stream);
                     nc_linear(g.cublas, g.d_dense_inter, bw.dense.w2, g.d_ffn_out, chunk, g.d_fp8_deq, g.stream);
+                    impl_->apply_lora_bf16_to_bf16(b, tundra::core::LoraTarget::FfnDown,
+                                                   g.d_dense_inter, cfg_.hidden_dim, g.d_ffn_out, H, chunk, g.stream);
                     nc_wide_write(g.d_streams, g.d_ffn_out, nullptr,
                                   bw.ffn_conn.d_write_logit, bw.ffn_conn.d_ret_logit,
                                   cfg_.wide_max_forget, chunk, H, R, g.stream);
@@ -4614,7 +5282,7 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
                                          chunk, H, R, cfg_.norm_eps, g.stream);
                     impl_->finish_moe_routed(g, bw.moe, cfg_, g.d_ffn_in,
                                              g.d_shared_out, g.d_routed_out,
-                                             chunk, opts_.shortcut_overlap, stats_, moe_plan);
+                                             chunk, opts_.shortcut_overlap, stats_, moe_plan, b);
                     nc_wide_write(g.d_streams, g.d_routed_out, g.d_shared_out,
                                   bw.ffn_conn.d_write_logit, bw.ffn_conn.d_ret_logit,
                                   cfg_.wide_max_forget, chunk, H, R, g.stream);
@@ -4670,7 +5338,7 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
         cudaMemcpyAsync(gl.d_saved_last_h, last_h, (size_t)H * 2, cudaMemcpyDeviceToDevice, gl.stream);
 
         if(graph){
-            if (gl.head_cert.q4 && chunk <= sm86::head_cert::kHeadMaxRows) {
+            if (gl.head_cert.q4 && !impl_->has_head_lora() && chunk <= sm86::head_cert::kHeadMaxRows) {
                 sm86::head_cert::screen_head_q4(gl.d_final_h, gl.head_cert, gl.head_scratch, chunk, gl.stream);
                 sm86::head_cert::verify_head_argmax(gl.d_final_h, gl.head_cert, gl.head_scratch, chunk, gl.stream);
                 NC_CUDA_CHECK(cudaMemcpyAsync(gl.d_argmax_id, gl.head_scratch.out_argmax,
@@ -4678,6 +5346,8 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
                                               cudaMemcpyDeviceToDevice, gl.stream));
             } else {
                 nc_linear_f32(gl.cublas,gl.d_final_h,gl.output_w,gl.d_logits,chunk,gl.d_fp8_deq,gl.stream);
+                impl_->apply_lora_bf16(-1, tundra::core::LoraTarget::LmHead,
+                                       gl.d_final_h, H, gl.d_logits, cfg_.vocab_size, chunk, gl.stream);
                 for(int i=0;i<chunk;i++)
                     nc_argmax_f32(gl.d_logits+size_t(i)*cfg_.vocab_size,cfg_.vocab_size,gl.d_argmax_id+i,gl.d_argmax_val+i,gl.stream);
             }
@@ -4716,11 +5386,13 @@ bool NcEngine::forward_tokens(const int* token_ids, int T,
                 impl_->taps_dumped = true;
             }
 
-            if (!graph && !need_full_logits && out_greedy_id != nullptr && gl.head_cert.q4) {
+            if (!graph && !need_full_logits && out_greedy_id != nullptr && gl.head_cert.q4 && !impl_->has_head_lora()) {
                 if (!impl_->head_greedy_1x(gl, final_row, 1, out_greedy_id, err)) return false;
             } else {
                 if (!graph && (need_full_logits || out_greedy_id != nullptr)) {
                     nc_linear_f32(gl.cublas, final_row, gl.output_w, gl.d_logits, 1, gl.d_fp8_deq, gl.stream);
+                    impl_->apply_lora_bf16(-1, tundra::core::LoraTarget::LmHead,
+                                           final_row, H, gl.d_logits, cfg_.vocab_size, 1, gl.stream);
                 }
 
                 if (need_full_logits && out_last_logits) {
@@ -4758,6 +5430,7 @@ bool NcEngine::save_prefix_checkpoint() {
     cp.pos = cur_pos_;
     cp.mtp_pos = impl_->mtp.loaded ? impl_->mtp.pos : 0;
     cp.cvec_key = impl_->active_cvec_key;
+    cp.lora_key = impl_->active_lora_key;
     cp.tokens = std::move(impl_->prompt);
     if (tp_) {
         // Each rank owns one shard of GDP and its own final hidden row.
@@ -4818,6 +5491,7 @@ int NcEngine::reuse_prefix(const int* ids,int n,std::string& err) {
     const auto* best=&impl_->prefix;
     if (!ids || !best->pos || best->pos>=n ||
         best->cvec_key != impl_->active_cvec_key ||
+        best->lora_key != impl_->active_lora_key ||
         !std::equal(best->tokens.begin(),best->tokens.end(),ids)) {
         reset_state();
         impl_->capture_prompt=true;
@@ -4973,7 +5647,8 @@ bool NcEngine::forward_and_sample_rng(const int* ids,int n,const NcSamplingParam
     }
     if (sp.temp<=0) return forward_tokens(ids,n,false,nullptr,out,err);
     if (tp_) {
-        if (n == 1 && tp_->ranks[0].impl_->gpus[0].head_cert.q4 && sp.min_p > 0.0f && sp.min_p < 1.0f) {
+        if (n == 1 && tp_->ranks[0].impl_->gpus[0].head_cert.q4 && !tp_->any_head_lora() &&
+            sp.min_p > 0.0f && sp.min_p < 1.0f) {
             std::vector<int> toks;
             if (!tp_->forward_sample(*this, ids[0], 0, sp, rng, toks, err)) return false;
             *out = toks.front();
@@ -4985,7 +5660,7 @@ bool NcEngine::forward_and_sample_rng(const int* ids,int n,const NcSamplingParam
         return true;
     }
     auto& gl = impl_->gpus.back();
-    if (gl.head_cert.q4 && sp.min_p > 0.0f && sp.min_p < 1.0f) {
+    if (gl.head_cert.q4 && !impl_->has_head_lora() && sp.min_p > 0.0f && sp.min_p < 1.0f) {
         if (!forward_tokens(ids, n, false, nullptr, nullptr, err)) return false;
         NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
         std::vector<NcSamplingDist> dists;
@@ -5157,10 +5832,12 @@ bool NcEngine::step_split(int last_token,int depth,std::vector<int>& out_tokens,
                             opts_.shortcut_overlap, opts_.promote_thresh, stats_);
         cur_h = gl.d_final_h;
         int pred = 0;
-        if (gl.head_cert.q4 && opts_.mtp_floor <= 0.0f) {
+        if (gl.head_cert.q4 && !impl_->has_head_lora() && opts_.mtp_floor <= 0.0f) {
             if (!impl_->head_draft_greedy_1x(gl, gl.d_final_h, &pred, err)) return false;
         } else {
             nc_linear_f32(gl.cublas, gl.d_final_h, gl.output_w, gl.d_logits, 1, gl.d_fp8_deq, gl.stream);
+            impl_->apply_lora_bf16(-1, tundra::core::LoraTarget::LmHead,
+                                   gl.d_final_h, H, gl.d_logits, cfg_.vocab_size, 1, gl.stream);
             nc_argmax_f32(gl.d_logits, cfg_.vocab_size, gl.d_argmax_id, gl.d_argmax_val, gl.stream);
             int pair[2]={};
             if(opts_.mtp_floor>0){
@@ -5207,11 +5884,13 @@ bool NcEngine::step_split(int last_token,int depth,std::vector<int>& out_tokens,
     // 3. Exact greedy verification over all Vlen<=4 verify positions in ONE single batched lm_head read!
     NC_CUDA_CHECK(cudaSetDevice(gl.dev_id));
     std::vector<int> target_ids((size_t)Vlen);
-    if (!impl_->verify_ready && !first_logits && gl.head_cert.q4) {
+    if (!impl_->verify_ready && !first_logits && gl.head_cert.q4 && !impl_->has_head_lora()) {
         if (!impl_->head_greedy_1x(gl, gl.d_final_h, Vlen, target_ids.data(), err)) return false;
     } else {
         if(!impl_->verify_ready){
             nc_linear_f32(gl.cublas, gl.d_final_h, gl.output_w, gl.d_logits, Vlen, gl.d_fp8_deq, gl.stream);
+            impl_->apply_lora_bf16(-1, tundra::core::LoraTarget::LmHead,
+                                   gl.d_final_h, H, gl.d_logits, cfg_.vocab_size, Vlen, gl.stream);
             for (int i = 0; i < Vlen; ++i) {
                 nc_argmax_f32(gl.d_logits + (size_t)i * cfg_.vocab_size, cfg_.vocab_size,
                               gl.d_argmax_id + i, gl.d_argmax_val + i, gl.stream);
@@ -5462,6 +6141,154 @@ bool NcEngine::step_split_sample(int last_token, int depth, const NcSamplingPara
         }
     }
     return true;
+}
+
+bool NcEngine::set_lora_scales(const std::vector<float>& scales, std::string& err) {
+#if !defined(TUNDRA_WITH_LORA)
+    if (!scales.empty()) {
+        err = "LoRA not compiled into this binary";
+        return false;
+    }
+    return true;
+#else
+    if (!impl_) return true;
+    struct RealCudaOps {
+        bool set_device(int dev_id, std::string& ce) const {
+            cudaError_t rc = cudaSetDevice(dev_id);
+            if (rc != cudaSuccess) {
+                ce = cudaGetErrorString(rc);
+                return false;
+            }
+            return true;
+        }
+        bool sync_stream(cudaStream_t s, std::string& ce) const {
+            cudaError_t rc = cudaStreamSynchronize(s);
+            if (rc != cudaSuccess) {
+                ce = cudaGetErrorString(rc);
+                return false;
+            }
+            return true;
+        }
+        bool destroy_graph_exec(cudaGraphExec_t ex, std::string& ce) const {
+            cudaError_t rc = cudaGraphExecDestroy(ex);
+            if (rc != cudaSuccess) {
+                ce = cudaGetErrorString(rc);
+                return false;
+            }
+            return true;
+        }
+    } cuda_ops;
+
+    if (tp_) {
+        struct TpRankAdapter {
+            Impl* ri = nullptr;
+            tp::Workspace* work = nullptr;
+
+            bool present() const noexcept { return ri != nullptr; }
+            bool validate_scales(const std::vector<float>& sc, std::string& e) const {
+                return ri->lora.validate_adapter_scales(sc, e) && ri->cpu_lora.validate_scales(sc, e);
+            }
+            bool scales_or_key_differ(const std::vector<float>& sc) const {
+                if (!nc_lora_scales_equal(ri->lora.active_scales(), sc)) return true;
+                if (!ri->cpu_lora.blocks.empty() && !nc_lora_scales_equal(ri->cpu_lora.active_scales, sc)) return true;
+                return ri->active_lora_key != ri->lora.digest();
+            }
+            std::vector<NcLoraSyncTarget<cudaStream_t>> sync_targets() const {
+                std::vector<NcLoraSyncTarget<cudaStream_t>> out;
+                out.reserve(ri->gpus.size() + (ri->peer.active() ? 1u : 0u));
+                for (const auto& g : ri->gpus) out.push_back({g.dev_id, g.stream, false});
+                if (ri->peer.active()) out.push_back({ri->peer.dev_id, ri->peer.stream, true});
+                return out;
+            }
+            int graph_dev() const noexcept { return work ? work->dev : -1; }
+            cudaGraphExec_t (&graph_execs() noexcept)[45] { return work->exec; }
+            bool commit_scales(const std::vector<float>& sc, std::string& e) {
+                if (!ri->lora.set_adapter_scales(sc, e)) return false;
+                ri->cpu_lora.set_scales(sc);
+                ri->active_lora_key = ri->lora.digest();
+                return true;
+            }
+        };
+
+        std::vector<TpRankAdapter> ranks;
+        ranks.reserve(static_cast<std::size_t>(tp_->tp_size));
+        for (int r = 0; r < tp_->tp_size; ++r) {
+            ranks.push_back(TpRankAdapter{tp_->ranks[r].impl_.get(), &tp_->work[r]});
+        }
+        struct TpGroupAdapter {
+            Impl* root_impl = nullptr;
+            Tp* tp = nullptr;
+            uint64_t root_active_key() const noexcept { return root_impl->active_lora_key; }
+            uint64_t compute_group_digest() const noexcept { return tp->group_lora_digest(); }
+            void publish_group_key(uint64_t key) noexcept { root_impl->active_lora_key = key; }
+        } group_ops{impl_.get(), tp_.get()};
+
+        return nc_apply_tp_lora_scales_tx(ranks, group_ops, cuda_ops, scales, err);
+    }
+
+    struct SingleAdapter {
+        Impl* imp = nullptr;
+        bool validate_scales(const std::vector<float>& sc, std::string& e) const {
+            return imp->lora.validate_adapter_scales(sc, e) && imp->cpu_lora.validate_scales(sc, e);
+        }
+        bool scales_or_key_differ(const std::vector<float>& sc) const {
+            if (!nc_lora_scales_equal(imp->lora.active_scales(), sc)) return true;
+            if (!imp->cpu_lora.blocks.empty() && !nc_lora_scales_equal(imp->cpu_lora.active_scales, sc)) return true;
+            return imp->active_lora_key != imp->lora.digest();
+        }
+        std::vector<NcLoraSyncTarget<cudaStream_t>> sync_targets() const {
+            std::vector<NcLoraSyncTarget<cudaStream_t>> out;
+            out.reserve(imp->gpus.size() + (imp->peer.active() ? 1u : 0u));
+            for (const auto& g : imp->gpus) out.push_back({g.dev_id, g.stream, false});
+            if (imp->peer.active()) out.push_back({imp->peer.dev_id, imp->peer.stream, true});
+            return out;
+        }
+        int steps_dev() const noexcept { return imp->gpus.empty() ? -1 : imp->gpus.front().dev_id; }
+        int step_count() const noexcept { return 6; }
+        cudaGraphExec_t* steps_ptr() noexcept { return imp->steps; }
+        uint64_t* replays_ptr() noexcept { return imp->replays; }
+        auto& gpu_states() noexcept { return imp->gpus; }
+        bool commit_scales(const std::vector<float>& sc, std::string& e) {
+            if (!imp->lora.set_adapter_scales(sc, e)) return false;
+            imp->cpu_lora.set_scales(sc);
+            imp->active_lora_key = imp->lora.digest();
+            return true;
+        }
+    } single{impl_.get()};
+
+    return nc_apply_single_lora_scales_tx(single, cuda_ops, scales, err);
+#endif
+}
+
+std::size_t NcEngine::lora_loaded_count() const {
+#if defined(TUNDRA_WITH_LORA)
+    if (tp_) return tp_->ranks[0].lora_loaded_count();
+    return impl_ ? impl_->lora.loaded_adapter_count() : 0u;
+#else
+    return 0u;
+#endif
+}
+
+std::vector<float> NcEngine::lora_default_scales() const {
+#if defined(TUNDRA_WITH_LORA)
+    if (tp_) return tp_->ranks[0].lora_default_scales();
+    return impl_ ? impl_->lora.default_scales() : std::vector<float>{};
+#else
+    return {};
+#endif
+}
+
+std::string NcEngine::info_lora_adapters() const {
+#if defined(TUNDRA_WITH_LORA)
+    if (tp_) return tp_->ranks[0].info_lora_adapters();
+    return impl_ ? impl_->lora.info_lora_adapters() : std::string{};
+#else
+    return {};
+#endif
+}
+
+uint64_t NcEngine::lora_digest() const {
+    return impl_ ? impl_->active_lora_key : 0ULL;
 }
 
 }  // namespace strata::nemochonk

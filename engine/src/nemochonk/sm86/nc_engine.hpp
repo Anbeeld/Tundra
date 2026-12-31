@@ -137,6 +137,8 @@ struct NcEngineOpts {
     bool cvec_gate_explicit = false;
     int cvec_deadline = 0;
     bool cvec_deadline_explicit = false;
+    std::vector<std::pair<std::string, float>> lora_specs; // repeatable --lora path[:scale]
+    bool lora_serve_mode = false;                          // stage scale==0 adapters for dynamic HTTP lora_scales
     bool quiet = false;
 
     double effective_reserve_gib() const {
@@ -285,6 +287,13 @@ public:
     void set_additive_cvec_uniform_scale(float alpha);
     void set_cvec_cache_key(uint64_t key);
 
+    // Runtime GGUF LoRA controls (zero-impact bit-exact when unset or all scales == 0).
+    bool set_lora_scales(const std::vector<float>& scales, std::string& err);
+    std::size_t lora_loaded_count() const;
+    std::vector<float> lora_default_scales() const;
+    std::string info_lora_adapters() const;
+    uint64_t lora_digest() const;
+
     // Teacher-forced quality check. Run the actual draft+verify graph,
     // expose its first target distribution, and commit exactly one row.
     bool score_mtp(int token,int depth,std::vector<float>& logits,int& best,std::string& err);
@@ -308,7 +317,9 @@ private:
     struct Tp;
     std::unique_ptr<Tp> tp_;
     struct Cvec;
-    bool load_local(const NcEngineOpts&,int,std::string&,const Cvec* shared_cvec=nullptr,int tp_size=1);
+    struct LoraData;
+    bool load_local(const NcEngineOpts&,int,std::string&,const Cvec* shared_cvec=nullptr,int tp_size=1,
+                    const LoraData* shared_lora=nullptr);
     struct Impl;
     std::unique_ptr<Impl> impl_;
     NcConfig cfg_;

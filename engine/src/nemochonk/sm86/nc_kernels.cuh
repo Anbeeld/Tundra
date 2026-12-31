@@ -226,6 +226,32 @@ void nc_mxfp4_experts_gpu_batched(
     int n_tasks, int latent_dim, int inter_dim, float clamp_scale,
     cudaStream_t stream, float* partial = nullptr);
 
+void nc_mxfp4_w1_linear_batched(
+    const __nv_bfloat16* latent_in,
+    const uint8_t* const* d_w1_ptrs,
+    const uint8_t* const* d_s1_ptrs,
+    const int32_t* d_tok_idx,
+    __nv_bfloat16* inter_out,
+    int n_tasks, int latent_dim, int inter_dim,
+    cudaStream_t stream);
+
+void nc_mxfp4_w2_linear_batched(
+    const __nv_bfloat16* inter_in,
+    const uint8_t* const* d_w2_ptrs,
+    const uint8_t* const* d_s2_ptrs,
+    float* partial_out,
+    int n_tasks, int latent_dim, int inter_dim,
+    cudaStream_t stream);
+
+void nc_moe_weighted_reduce_f32(
+    const float* partial_in,
+    const int32_t* d_tok_idx,
+    const float* d_weights,
+    const uint8_t* const* d_valid_ptrs,
+    float* out_accum,
+    int n_tasks, int n_tokens, int latent_dim, int K_contiguous,
+    cudaStream_t stream, bool accumulate = false);
+
 struct GpuExpertGroup {
     const uint8_t* w1_packed;
     const uint8_t* w1_scale;

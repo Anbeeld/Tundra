@@ -165,14 +165,15 @@ struct SafetensorsDir {
                 }
             }
             if (has(".experts.") || has(".ffn.ffn.") || (!replicated && has(".shared_experts."))) {
+                const bool align_moe = has(".experts.") || (!replicated && has(".shared_experts."));
                 if (has(".w1.")) {
                     axis = 0;
-                    if (has(".experts.")) align = 64;
+                    if (align_moe) align = 64;
                 }
                 if (has(".w2.")) {
                     axis = 1;
-                    if (has(".experts.")) {
-                        // w2 packed [768, 2048] -> align 32 bytes (64 cols); w2 scale [768, 128] -> align 2 bytes (64 cols)
+                    if (align_moe) {
+                        // w2 packed [*, 2048] -> align 32 bytes (64 cols); w2 scale [*, 128] -> align 2 bytes (64 cols)
                         if (loc.shape.size() > 1 && loc.shape[1] == 2048) align = 32;
                         else if (loc.shape.size() > 1 && loc.shape[1] == 128) align = 2;
                         else align = 64;
