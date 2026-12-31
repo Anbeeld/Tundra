@@ -571,38 +571,17 @@ def export(args, fit):
 
 def prepare_pack(shard, out=None):
     """Build the native index and dense sidecar using zero-copy merged row views."""
-    from dataclasses import replace
-
     tools = Path(__file__).resolve().parents[1] / "terminal" / "tools"
     sys.path.insert(0, str(tools))
     import iq_pack as pack
-    from qwen4_split_gguf import merged_splits
 
     shard = shard.absolute()
     out = out or shard.parent / "pack-native"
-    # The pack reader gives unknown ids stable typeNNN names.
-    pack.G.BLOCK_GEOMETRY.update(type160=(128, 60), type161=(128, 74))
     model = pack.Model(shard)
     layout = pack.expert_layout(model, shard)
     if isinstance(layout, str):
         raise ValueError(layout)
-    splits = merged_splits(model.files[0].metadata)
-    for name, (g, t, mm, path) in list(model.where.items()):
-        if layer(name) == 40:
-            del model.where[name]
-        elif name in splits:
-            del model.where[name]
-            stride = t.expected_bytes() // t.shape[1]
-            if t.shape[1] != splits[name][-1][2]:
-                raise ValueError(name)
-            for part, lo, hi in splits[name]:
-                view = replace(
-                    t,
-                    name=part,
-                    shape=[t.shape[0], hi - lo],
-                    offset=t.offset + lo * stride,
-                )
-                model.where[part] = (g, view, mm, path)
+    pack.frost_views(model)
     with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
         root = Path(tmp) / "pack"
         root.mkdir()
