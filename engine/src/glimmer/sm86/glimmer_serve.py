@@ -205,6 +205,8 @@ class Runner:
         self.vision_lock = threading.Lock()
         self.parallel = int(getattr(args, "parallel", 1) or 1)
         self.multi_slot = self.parallel > 1
+        if self.multi_slot and getattr(args, "draft_gguf", None) is not None:
+            raise ValueError("--draft-gguf is not supported with --parallel > 1 (multi-slot paged mode)")
         self.stdin_lock = threading.Lock()
         self.pending_lock = threading.Lock()
         self.pending = {}
@@ -871,6 +873,8 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.parallel <= 64:
         parser.error("--parallel must be in 1..64")
+    if args.parallel > 1 and args.draft_gguf is not None:
+        parser.error("--draft-gguf is not supported with --parallel > 1 (multi-slot paged mode)")
     if args.tp is not None and args.gpus is not None and args.tp != args.gpus:
         parser.error("--tp disagrees with --gpus")
     args.no_prompt_cache = args.no_prompt_cache or not args.prompt_cache

@@ -3260,6 +3260,11 @@ int glimmer::runner_main(int argc,char** argv){
         if(devices==3&&gguf_path.empty())
             throw InvalidArgExit2("Muse-Glimmer --tp 3 requires --gguf weights");
         const bool use_multi_slot=serve&&!gguf_path.empty()&&(parallel_slots>1||env("GLIMMER_FORCE_PAGED",0)!=0);
+        if(use_multi_slot&&!draft_path.empty()){
+            throw InvalidArgExit2(
+                "Muse-Glimmer --draft-gguf is not supported with --parallel > 1 (multi-slot paged mode); "
+                "omit --draft-gguf or use --parallel 1");
+        }
         if(use_multi_slot||devices==3){
             const KvChoice conc_check=(kv_res.choice==KvChoice::Auto)?KvChoice::Q8:kv_res.choice;
             if(conc_check!=KvChoice::Q8&&conc_check!=KvChoice::Q4){
