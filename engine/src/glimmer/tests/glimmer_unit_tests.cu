@@ -4939,6 +4939,62 @@ static void test_segmented_kv_prefill(const cudaDeviceProp& prop) {
     std::printf("[PASS] test_segmented_kv_prefill (NVFP4, Q8_0; bit-exact)\n");
 }
 
+// Per-device 64 KiB dynamic SMEM setup in prefill_bm128_ready() must configure every SM80+ device independently.
+static void test_prefill_bm128_ready_multigpu(int dev_count) {
+    struct DevGuard {
+        ~DevGuard() { (void)cudaSetDevice(0); }
+    } guard;
+    constexpr int NH = 32, NKV = 2, D = 128, T = 128;
+    const float scale = 1.0f / std::sqrt(static_cast<float>(D));
+    std::mt19937 rng(25252u);
+    std::normal_distribution<float> nd(0.0f, 0.5f);
+    std::vector<float> hq(static_cast<size_t>(T) * NH * D);
+    for (float& x : hq) x = nd(rng);
+    std::vector<__half> hk(static_cast<size_t>(T) * NKV * D), hv(static_cast<size_t>(T) * NKV * D);
+    for (size_t i = 0; i < hk.size(); ++i) {
+        hk[i] = __float2half(nd(rng));
+        hv[i] = __float2half(nd(rng));
+    }
+
+    int tested = 0;
+    for (int dev = 0; dev < dev_count; ++dev) {
+        cudaDeviceProp p{};
+        GLIMMER_CUDA_CHECK(cudaGetDeviceProperties(&p, dev));
+        if (!fatc::available(p.major, p.minor)) continue;
+        GLIMMER_CUDA_CHECK(cudaSetDevice(dev));
+        CHECK_TRUE(fatc::prefill_bm128_ready(),
+                   "prefill_bm128_ready() returned false on device " + std::to_string(dev));
+
+        DeviceBuf<float> dq(hq.size()), ref(hq.size()), out(hq.size()), st(static_cast<size_t>(T) * NH * 2);
+        DeviceBuf<__half> dk(hk.size()), dv(hv.size());
+        DeviceBuf<int> dpos(1);
+        dq.upload(hq); dk.upload(hk); dv.upload(hv); dpos.upload(std::vector<int>{0});
+        ref.poison_nan(); out.poison_nan(); st.poison_nan();
+
+        CHECK_TRUE(fatc::launch_flash_prefill_gqa16_tc(fatc::kKvFp16, dq.ptr, dk.ptr, dv.ptr, ref.ptr, dpos.ptr,
+                                                       T, NH, NKV, D, 0, T, scale, p.major, nullptr),
+                   "BM=128 single-shot launch failed on device " + std::to_string(dev));
+        CHECK_TRUE(fatc::launch_flash_prefill_gqa16_seg(dq.ptr, dk.ptr, dv.ptr, out.ptr, st.ptr,
+                                                        st.ptr + static_cast<size_t>(T) * NH, dpos.ptr,
+                                                        T, NH, NKV, D, 0, T, true, scale, nullptr),
+                   "BM=128 segmented launch failed on device " + std::to_string(dev));
+        GLIMMER_CUDA_CHECK(cudaDeviceSynchronize());
+
+        const auto want = ref.download();
+        const auto got = out.download();
+        check_all_finite(want, ("bm128 single-shot dev" + std::to_string(dev)).c_str());
+        CHECK_TRUE(std::memcmp(got.data(), want.data(), got.size() * sizeof(float)) == 0,
+                   "BM=128 single-shot and segmented outputs differ on device " + std::to_string(dev));
+        ++tested;
+    }
+    if (tested == 0) {
+        std::printf("[SKIP] test_prefill_bm128_ready_multigpu requires sm_80+\n");
+        return;
+    }
+    std::printf("[PASS] test_prefill_bm128_ready_multigpu (%d SM80+ device%s verified with 64 KiB SMEM)\n",
+                tested, tested == 1 ? "" : "s");
+}
+
 // Zero-copy GPU token_embd gather must reproduce the host dequantizer for every superblock qtype.
 static void test_gather_embed_superblock() {
     constexpr int V = 64, H = 1024;
@@ -5125,6 +5181,7 @@ int main(int argc, char** argv) {
         run_if("test_image_placeholder_policy", [&]() { test_image_placeholder_policy(); });
         run_if("test_vision_cuda_parity", [&]() { test_vision_cuda_parity(); });
         run_if("test_segmented_kv_prefill", [&]() { test_segmented_kv_prefill(prop); });
+        run_if("test_prefill_bm128_ready_multigpu", [&]() { test_prefill_bm128_ready_multigpu(dev_count); });
         run_if("test_gather_embed_superblock", [&]() { test_gather_embed_superblock(); });
         run_if("test_dp4a_t16_and_pp_parity", [&]() { test_dp4a_t16_and_pp_parity(prop); });
         run_if("test_kv_flash_fp32_prefill_causal_isolation", [&]() { test_kv_flash_fp32_prefill_causal_isolation(prop); });
