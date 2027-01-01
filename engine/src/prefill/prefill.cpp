@@ -7964,6 +7964,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #if defined(STRATA_HAVE_Q4S)
                                    q4s_l ||
 #endif
+                                   !tundra::frost::routed_lora_supported(mmq_gt, mmq_dt) ||
                                    !strata::kernels::native_expert_supported(mmq_gt, mmq_dt, N, kFF))) {
                         err = "prefill: unsupported routed LoRA weight layout";
                         return false;

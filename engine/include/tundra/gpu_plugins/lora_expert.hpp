@@ -13,6 +13,7 @@ cudaError_t routed_activation(const float* gate, const float* up, float* act, vo
 
 #ifdef TUNDRA_WITH_LORA
 #include "strata/kernels/iq_kernels.hpp"
+#include "strata/quant/frost.hpp"
 
 #include <cstdlib>
 #include <mutex>
@@ -37,6 +38,7 @@ inline bool grouped_experts(const strata::kernels::NativeExpertLayout& layout, i
     }();
     const int ff = static_cast<int>(layout.n_ff), width = static_cast<int>(layout.n_embd);
     if (full_only || layout.had_block || layout.gu_nib || ff % 32 || grid_groups <= 0 ||
+        !tundra::frost::routed_lora_supported(layout.gu_type, layout.d_type) ||
         !strata::kernels::native_expert_supported(layout.gu_type, layout.d_type, width, ff)) return false;
     auto phase = [&](int number) {
         static std::mutex launch;

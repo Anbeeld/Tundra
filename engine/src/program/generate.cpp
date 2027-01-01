@@ -108,6 +108,7 @@
 #include "strata/core/weights.hpp"
 #include "strata/core/pf_alias.hpp"
 #include "strata/prefill/moe_fp4_tc.hpp"
+#include "strata/quant/frost.hpp"
 #include "strata/quant/nvfp4_recipe.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/cpu/expert.hpp"
@@ -7572,6 +7573,19 @@ int main(int argc, char** argv) {
         }
         const auto& bank = tundra::gpu_plugins::global_lora_bank();
         if (bank.any_moe_exps()) {
+            const auto& elay = strata::kernels::cpu::expert_layout();
+            for (int32_t l = 0; l < static_cast<int32_t>(elay.fmt.size()); ++l) {
+                if (!bank.has_moe_exps(l)) continue;
+                const auto& f = elay.fmt[static_cast<size_t>(l)];
+                if (!tundra::frost::routed_lora_supported(f.gu_type, f.d_type)) {
+                    std::fprintf(stderr,
+                                 "strata generate: routed-expert LoRA (ffn_{gate,up,down}_exps) is not supported "
+                                 "on FROST packs (layer %d uses type %d/%d); use a standard GGUF/IQ pack or a "
+                                 "dense/shared-expert-only adapter\n",
+                                 l, f.gu_type, f.d_type);
+                    return 2;
+                }
+            }
             // Route RAM misses through the native GPU projections. Only the
             // host-backed weight bytes move over PCIe, never adapter results.
             if (o.peer_device >= 0) {

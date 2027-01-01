@@ -176,6 +176,14 @@ int main() {
   if (!pair(160, 161, 2048, 512) || pair(160, 23, 2048, 512) ||
       pair(161, 161, 2560, 640))
     return 4;
+  if (routed_lora_supported(FROST3, FROST3) ||
+      routed_lora_supported(FROST4, FROST4) ||
+      routed_lora_supported(FROST3, FROST4) ||
+      routed_lora_supported(FROST3, 23) ||
+      routed_lora_supported(23, FROST4) ||
+      !routed_lora_supported(23, 23) ||
+      !routed_lora_supported(12, 14))
+    return 6;
   if (!probe_profiles()) return 5;
   std::puts("FROST host checks passed: geometry, alignment, profile isolation and entry binding");
 }

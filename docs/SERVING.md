@@ -34,7 +34,7 @@ Load a matching GGUF adapter at startup. Start with one GPU. A scale of 0 disabl
 bin/tundra serve --config qwen4.json --lora adapters/domain.gguf:0.75
 ```
 
-Qwen4 and Flash-Next support dense and routed-expert adapters. Hy4.1-Flash and Muse-Glimmer support compatible dense projections. Mistral 5 Nano and DeepSeek V4.1 add adapter loading on their supported runners. Check target tensor names, shapes and base weights before loading. Use a single device with active adapters. Inkling does not accept this flag.
+Qwen4 and Flash-Next support dense and routed-expert adapters. On Qwen4 FROST packs, only dense and shared-expert adapters are currently supported; routed-expert adapters require standard GGUF/IQ expert layouts. Hy4.1-Flash and Muse-Glimmer support compatible dense projections. Mistral 5 Nano and DeepSeek V4.1 add adapter loading on their supported runners. Check target tensor names, shapes and base weights before loading. Use a single device with active adapters. Inkling does not accept this flag.
 
 If the running worker advertises `lora_dynamic_scales=1`, include `"lora_scales": [0.5]` in a chat request for a single loaded adapter. For several adapters, provide one scale per adapter in load order or use an object such as `"lora_scales": {"0": 0.5}`. Omitted object entries keep their startup values. Use finite numbers. Only workers with compatible adapter order and defaults can share these requests. A request changes strengths for that generation only.
 

@@ -13,6 +13,9 @@ constexpr int bytes(int t) { return t == 160 ? 60 : t == 161 ? 74 : 0; }
 constexpr bool pair(int g, int d, int64_t n, int64_t ff) {
   return known(g) && known(d) && n == 2048 && ff == 512;
 }
+constexpr bool routed_lora_supported(int gu_type, int d_type) noexcept {
+  return !known(gu_type) && !known(d_type);
+}
 
 // Version 1. One tile is 16 output rows by K128. Each K64 half starts
 // with 32 lane records, then 32 packed four-bit selectors. For three
