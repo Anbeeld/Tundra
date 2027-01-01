@@ -3487,8 +3487,14 @@ void nc_mqa_attention(const __nv_bfloat16* q,
                       NcKvType kv_type,
                       bool use_tc, const nc_kv::State* ext) {
     if (ext && ext->ring) {
+        const bool fuse = T == 1 && out_act_q8;
         nc_kv::attention(kv_type,*ext,q,k_cache,v_cache,sparse_idx,topk,pos_start,T,out,
-                         split_out_scratch,split_ml_scratch);
+                         split_out_scratch,split_ml_scratch,fuse);
+        if (fuse) {
+            const int width=n_heads*head_dim;
+            k_mqa_attn_merge<<<n_heads,256,0,stream>>>(split_out_scratch,split_ml_scratch,out,
+                nc_kv::split_count,out_act_q8,width,nc_act_img_dsz(width));
+        }
         return;
     }
     if (kv_type == NcKvType::KVarN) std::abort();

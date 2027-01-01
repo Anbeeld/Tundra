@@ -2119,7 +2119,7 @@ struct NcEngine::Impl {
 
         const int mqa_max_kv = sparse_ptr ? cfg.dsa_topk : (pos_start + T);
         const bool mqa_uses_merge = (cfg.head_dim != 256 || (cfg.n_heads & 15) != 0) || (T == 1 && mqa_max_kv >= 512);
-        uint8_t* wo_q8 = (!c.ext.ring && T == 1 && mqa_uses_merge && nc_qtype_is_kquant(d.wo.qtype)) ? g.d_act_q8 : nullptr;
+        uint8_t* wo_q8 = (T == 1 && (c.ext.ring || mqa_uses_merge) && nc_qtype_is_kquant(d.wo.qtype)) ? g.d_act_q8 : nullptr;
         nc_mqa_attention(p_q, c.k_cache, c.v_cache, sparse_ptr, cfg.dsa_topk,
                          g.d_dsa_o, g.d_attn_split_o, g.d_attn_split_ml,
                          pos_start, T, cfg.n_heads, cfg.head_dim, g.stream, wo_q8, c.kv_type,

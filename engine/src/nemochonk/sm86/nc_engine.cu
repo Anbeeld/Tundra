@@ -4251,8 +4251,12 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         g.idx_score_rows = std::min(Tmax, opts.max_ctx > 262144 ? 16 : 32);
         if (!(g.d_idx_scores    = g.dev_alloc<float>((size_t)g.idx_score_rows * (size_t)opts.max_ctx, err))) return false;
         if (!(g.d_idx_topk      = g.dev_alloc<int32_t>((size_t)Tmax * cfg_.dsa_topk, err))) return false;
-        if (!(g.d_attn_split_o  = g.dev_alloc<float>((size_t)(rank>=0?24:impl_->split_fast?6:Tmax) * cfg_.n_heads * 8 * cfg_.head_dim, err))) return false;
-        if (!(g.d_attn_split_ml = g.dev_alloc<float>((size_t)(rank>=0?24:impl_->split_fast?6:Tmax) * cfg_.n_heads * 8 * 2, err))) return false;
+        // The BF16 draft shares these buffers with extended attention.
+        size_t split_slots = size_t(rank>=0?24:impl_->split_fast?6:Tmax)*8;
+        if (opts.kv_ext.is_extended_kv())
+            split_slots = std::max<size_t>(split_slots,nc_kv::split_rows*nc_kv::split_count);
+        if (!(g.d_attn_split_o  = g.dev_alloc<float>(split_slots * cfg_.n_heads * cfg_.head_dim, err))) return false;
+        if (!(g.d_attn_split_ml = g.dev_alloc<float>(split_slots * cfg_.n_heads * 2, err))) return false;
 
         if (!(g.d_dense_inter   = g.dev_alloc<__nv_bfloat16>((size_t)Tmax * cfg_.hidden_dim, err))) return false;
         if (!(g.d_shared_inter  = g.dev_alloc<__nv_bfloat16>((size_t)Tmax * (impl_->replicated?4096:I), err))) return false;

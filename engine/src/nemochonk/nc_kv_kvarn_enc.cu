@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #define NC_KV_ENCODER_ONLY
 #include "nc_kv_codec.cuh"
-#include "../kernels/cuda/kv_ext_fwht.cuh"
+#include "strata/core/kv_kvarn.hpp"
 #include <cuda_bf16.h>
 
 namespace strata::nemochonk::nc_kv {
@@ -21,12 +21,18 @@ __global__ void encode_tiles(State a) {
     float* cs = rs+N;
     const int t = threadIdx.x;
     float* row = x+t*pitch;
-    for (int i=0;i<N;++i) {
-        const size_t offset = size_t((group*N+i)%a.ring)*256+slice*N+t;
-        x[i*pitch+t] = float(input[offset]);
+    // One warp transforms a row in registers. Keep the fit reductions
+    // serial per coordinate to preserve the reference rounding order.
+    const int lane=t&31;
+    for (int i=t/32;i<N;i+=blockDim.x/32) {
+        const size_t offset = size_t((group*N+i)%a.ring)*256+slice*N+lane;
+        float y[4];
+        #pragma unroll
+        for (int j=0;j<4;++j) y[j]=float(input[offset+32*j]);
+        transform(y);
+        #pragma unroll
+        for (int j=0;j<4;++j) x[i*pitch+lane+32*j]=y[j];
     }
-    __syncthreads();
-    fwht_cuda(row);
     rs[t] = 1;
     __syncthreads();
     for (int j=0;j<16;++j) {

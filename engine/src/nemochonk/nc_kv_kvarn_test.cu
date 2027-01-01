@@ -43,7 +43,7 @@ void run(int kb,int vb,int tail,F type=F::KVarN) {
     a.ring=cfg.ring_rows(N,T);
     Buffer<B> k(N*D),v(N*D),q(N*H*D),out(T*H*D),ek(a.ring*D),ev(a.ring*D);
     Buffer<int> idx(N*S);
-    Buffer<float> partial(8*H*D),stats(8*H*2);
+    Buffer<float> partial(8*32*H*D),stats(8*32*H*2);
     Buffer<uint8_t> kc(cfg.bytes(N,D,type,kb)),vc(cfg.bytes(N,D,type,vb));
     Buffer<uint8_t> pk(4*cfg.tile(kb)),pv(4*cfg.tile(vb));
     a.ek=ek.p; a.ev=ev.p; a.pk=pk.p; a.pv=pv.p;
@@ -123,6 +123,10 @@ void run(int kb,int vb,int tail,F type=F::KVarN) {
         for (int i : {0,126,127,128,129,255,256,257,383,384,511}) reference(pos+i,i);
     }
 
+    for (int rows : {2,5,8}) {
+        attend(N-rows,rows);
+        for (int i=0;i<rows;++i) reference(N-rows+i,i);
+    }
     a.rewind(0);
     append(0,126);
     gpu(nc_kv::retain(a,kc.p,vc.p,126));

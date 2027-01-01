@@ -32,7 +32,7 @@ void extended() {
     a.ring=n;
     Buffer<B> k(n*d),v(n*d),ek(n*d),ev(n*d),idx(n*128),q(16*d),out(16*d);
     Buffer<uint8_t> pk(cfg.tile(6)),pv(cfg.tile(4)),kc(cfg.tile(6)),vc(cfg.tile(4));
-    Buffer<float> partial(16*8*d),stats(16*8*2);
+    Buffer<float> partial(16*32*d),stats(16*32*2);
     Buffer<int> sel(2);
     Buffer<B> iq(4*128),weights(4);
     Buffer<float> scores(n);

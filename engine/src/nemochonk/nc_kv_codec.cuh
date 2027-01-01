@@ -14,6 +14,8 @@
 namespace strata::nemochonk::nc_kv {
 using B = __nv_bfloat16;
 
+inline constexpr int split_rows=8, split_count=32;
+
 // Preview tiles serve queries later in the same chunk. Only retain() writes
 // the persistent pool, and only up to the accepted end position.
 struct State {
@@ -29,6 +31,25 @@ struct State {
         committed_groups = cfg.groups(end);
     }
 };
+
+#ifndef STRATA_USE_HIP
+__device__ inline void transform(float* x) {
+    const int lane = threadIdx.x & 31;
+    #pragma unroll
+    for (int i=0;i<4;++i) {
+        #pragma unroll
+        for (int d=1;d<32;d*=2) {
+            const float peer = __shfl_xor_sync(~0u,x[i],d);
+            x[i] = lane&d ? peer-x[i] : x[i]+peer;
+        }
+    }
+    const float a=x[0]+x[1], b=x[0]-x[1], c=x[2]+x[3], d=x[2]-x[3];
+    constexpr float norm = 0.08838834764831844f;
+    x[0]=(a+c)*norm; x[1]=(b+d)*norm;
+    x[2]=(a-c)*norm; x[3]=(b-d)*norm;
+}
+
+#endif
 
 #ifndef NC_KV_ENCODER_ONLY
 // E4M3FN, round-to-nearest-even and saturate to finite. No FP8 ISA required.
@@ -275,120 +296,129 @@ __device__ inline void unpack(const uint8_t* tile, int row, int bits, float* dst
     for (int j=0;j<4;++j) {
         const int i = lane+32*j, bit = i*bits;
         const unsigned x = __shfl_sync(~0u,word,bit/32);
-        const unsigned y = __shfl_sync(~0u,word,(bit/32+1)&31);
-        const unsigned code = __funnelshift_r(x,y,bit&31)&((1u<<bits)-1);
+        const unsigned y = bits==4 || bits==8 ? 0 : __shfl_sync(~0u,word,(bit/32+1)&31);
+        const unsigned code = bits==6 ? __funnelshift_r(x,y,(6*lane)&31)&63u :
+                              bits==4 ? (x >> (4*(lane&7))) & 15u :
+                              bits==8 ? (x >> (8*(lane&3))) & 255u :
+                              __funnelshift_r(x,y,bit&31)&((1u<<bits)-1);
         dst[i] = float(h[i])*(lo+step*code);
     }
 }
 
-__device__ inline void transform(float* x) {
-    const int lane = threadIdx.x & 31;
-    #pragma unroll
-    for (int i=0;i<4;++i) {
-        #pragma unroll
-        for (int d=1;d<32;d*=2) {
-            const float peer = __shfl_xor_sync(~0u,x[i],d);
-            x[i] = lane&d ? peer-x[i] : x[i]+peer;
-        }
-    }
-    const float a=x[0]+x[1], b=x[0]-x[1], c=x[2]+x[3], d=x[2]-x[3];
-    constexpr float norm = 0.08838834764831844f;
-    x[0]=(a+c)*norm; x[1]=(b+d)*norm;
-    x[2]=(a-c)*norm; x[3]=(b-d)*norm;
-}
-
 template<NcKvType F>
-static __global__ void dual(State a, const B* q, const void* k, const void* v, const int* idx,
+static __global__ __launch_bounds__(512,2) void dual(State a, const B* q, const void* k, const void* v, const int* idx,
                             int top, int pos, B* out, float* partial, float2* ml) {
     constexpr bool rotated = F == NcKvType::KVarN;
     const int warp=threadIdx.x/32, lane=threadIdx.x%32, t=blockIdx.x, query=pos+t;
     const int cut=rotated ? max(0,query-a.cfg.tail)/128*128 : max(0,query+1-a.cfg.tail);
     const int n=idx ? top : query+1, head=t*16+warp;
-    const int splits=gridDim.y, split=blockIdx.y;
-    __shared__ float keys[8][256], values[8][256];
-    __shared__ int ids[8];
-    float x[8], r[8], exact[8]={}, mixed[8]={};
-    #pragma unroll
-    for (int j=0;j<8;++j) r[j]=x[j]=float(q[head*256+32*j+lane]);
-    if constexpr (rotated) { transform(r); transform(r+4); }
-    float peak=-FLT_MAX, mass=0;
-    for (int base=split*8;base<n;base+=splits*8) {
-        const int row=warp&7, i=base+row;
-        const int p=i<n ? (idx ? idx[t*top+i] : i) : -1;
-        if (warp<8 && !lane) ids[row]=p;
-        float* dst=warp<8 ? keys[row] : values[row];
-        const void* src=warp<8 ? k : v;
-        if (p>=0 && p<=query) {
-            if (p>=cut) {
-                const B* ring=warp<8 ? a.ek : a.ev;
-                #pragma unroll
-                for (int j=lane;j<256;j+=32) dst[j]=float(ring[size_t(p%a.ring)*256+j]);
-            } else if constexpr (rotated) {
-                const int bits=warp<8 ? a.cfg.k : a.cfg.v;
-                const int group=p/128;
-                const bool old=group<a.committed_groups;
-                const uint8_t* pool=old ? static_cast<const uint8_t*>(src) : (warp<8 ? a.pk : a.pv);
-                const int bytes=768+2048*bits;
-                const auto tile=pool+size_t(old ? group : group-a.committed_groups)*2*bytes;
-                unpack(tile,p%128,bits,dst);
-                unpack(tile+bytes,p%128,bits,dst+128);
-            } else {
-                #pragma unroll
-                for (int j=lane;j<256;j+=32) dst[j]=load<F>(src,size_t(p)*256+j);
+    const int splits=gridDim.y, split=blockIdx.y, chunk=(n+splits-1)/splits;
+    const int start=split*chunk, end=min(n,start+chunk);
+    __shared__ float keys[4][256], values[4][256];
+    __shared__ int ids[256], count;
+    float acc[8]={}, peak=-FLT_MAX, mass=0;
+    #pragma unroll 1
+    for (int pass=0;pass<(rotated ? 2 : 1);++pass) {
+        const bool mixed=rotated && pass==0;
+        if (mixed && !cut) continue;
+        float x[8];
+        #pragma unroll
+        for (int j=0;j<8;++j) x[j]=float(q[head*256+32*j+lane]);
+        if (mixed) { transform(x); transform(x+4); }
+        // Sparse top-k can interleave both bases, padding and duplicates.
+        // Compact in input order so every warp processes the same keys.
+        for (int first=start;first<end;first+=256) {
+            if (!warp) {
+                int size=0;
+                for (int i=first;i<min(first+256,end);i+=32) {
+                    const int p=i+lane<end ? (idx ? idx[t*top+i+lane] : i+lane) : -1;
+                    const bool take=p>=0 && p<=query && (!rotated || (p<cut)==mixed);
+                    const unsigned mask=__ballot_sync(~0u,take);
+                    if (take) ids[size+__popc(mask&((1u<<lane)-1))]=p;
+                    size+=__popc(mask);
+                }
+                if (!lane) count=size;
             }
-        }
-        __syncthreads();
-        #pragma unroll 1
-        for (int b=0;b<8;++b) {
-            if (ids[b]<0 || ids[b]>query) continue;
-            const bool rot=rotated && ids[b]<cut;
-            float dot=0;
-            #pragma unroll
-            for (int j=0;j<8;++j) dot+=(rot ? r[j] : x[j])*keys[b][32*j+lane];
-            #pragma unroll
-            for (int d=16;d;d/=2) dot+=__shfl_xor_sync(~0u,dot,d);
-            dot*=0.0625f;
-            const float next=fmaxf(peak,dot), keep=expf(peak-next), w=expf(dot-next);
-            mass=mass*keep+w;
-            peak=next;
-            #pragma unroll
-            for (int j=0;j<8;++j) {
-                const float val=w*values[b][32*j+lane];
-                exact[j]=exact[j]*keep+(rot ? 0.f : val);
-                if constexpr (rotated) mixed[j]=mixed[j]*keep+(rot ? val : 0.f);
+            __syncthreads();
+            const int len=count;
+            for (int base=0;base<len;base+=4) {
+                const int row=(warp/2)&3, offset=(warp&1)*128;
+                float* dst=(warp<8 ? keys[row] : values[row])+offset;
+                const void* src=warp<8 ? k : v;
+                if (base+row<len) {
+                    const int p=ids[base+row];
+                    if (rotated ? !mixed : p>=cut) {
+                        const B* ring=warp<8 ? a.ek : a.ev;
+                        #pragma unroll
+                        for (int j=lane;j<128;j+=32) dst[j]=float(ring[size_t(p%a.ring)*256+offset+j]);
+                    } else if constexpr (rotated) {
+                        const int bits=warp<8 ? a.cfg.k : a.cfg.v;
+                        const int group=p/128;
+                        const bool old=group<a.committed_groups;
+                        const uint8_t* pool=old ? static_cast<const uint8_t*>(src) : (warp<8 ? a.pk : a.pv);
+                        const int bytes=768+2048*bits;
+                        const auto tile=pool+size_t(old ? group : group-a.committed_groups)*2*bytes;
+                        unpack(tile+(warp&1)*bytes,p%128,bits,dst);
+                    } else {
+                        #pragma unroll
+                        for (int j=lane;j<128;j+=32) dst[j]=load<F>(src,size_t(p)*256+offset+j);
+                    }
+                }
+                __syncthreads();
+                #pragma unroll 1
+                for (int b=0;b<min(4,len-base);++b) {
+                    float dot=0;
+                    #pragma unroll
+                    for (int j=0;j<8;++j) dot+=x[j]*keys[b][32*j+lane];
+                    #pragma unroll
+                    for (int d=16;d;d/=2) dot+=__shfl_xor_sync(~0u,dot,d);
+                    dot*=0.0625f;
+                    const float next=fmaxf(peak,dot), keep=expf(peak-next), w=expf(dot-next);
+                    mass=mass*keep+w;
+                    peak=next;
+                    #pragma unroll
+                    for (int j=0;j<8;++j) acc[j]=acc[j]*keep+w*values[b][32*j+lane];
+                }
+                __syncthreads();
             }
+            __syncthreads();
         }
-        __syncthreads();
+        // Invert the unnormalized numerator once, then continue the same
+        // online softmax in the original basis for the exact tail.
+        if (mixed) { transform(acc); transform(acc+4); }
     }
-    if constexpr (rotated) { transform(mixed); transform(mixed+4); }
     const int slot=head*splits+split;
     if (splits>1 && !lane) ml[slot]=make_float2(peak,mass);
     #pragma unroll
     for (int j=0;j<8;++j) {
-        const float sum=exact[j]+mixed[j];
+        const float sum=acc[j];
         if (splits>1) partial[slot*256+32*j+lane]=sum;
         else out[head*256+32*j+lane]=B(mass ? sum/mass : 0.f);
     }
 }
 
 static __global__ void merge_dual(B* out, const float* partial, const float2* ml) {
+    // Match the reduction order of the portable fused Q8 merge.
+    const int start=blockIdx.x*split_count;
     float peak=-FLT_MAX, mass=0, sum=0;
-    for (int i=blockIdx.x*8;i<(blockIdx.x+1)*8;++i) {
+    for (int i=start;i<start+split_count;++i) peak=fmaxf(peak,ml[i].x);
+    #pragma unroll 1
+    for (int i=start;i<start+split_count;++i) {
         const float2 s=ml[i];
         if (!s.y) continue;
-        const float next=fmaxf(peak,s.x), keep=expf(peak-next), w=expf(s.x-next);
-        sum=sum*keep+w*partial[i*256+threadIdx.x];
-        mass=mass*keep+w*s.y;
-        peak=next;
+        const float w=expf(s.x-peak);
+        sum=fmaf(partial[i*256+threadIdx.x],w,sum);
+        mass=fmaf(s.y,w,mass);
     }
     out[blockIdx.x*256+threadIdx.x]=B(mass ? sum/mass : 0.f);
 }
 #endif
 
 inline void attention(NcKvType fmt, State a, const B* q, const void* k, const void* v,
-                      const int* idx, int top, int pos, int rows, B* out, float* partial, float* stats) {
+                      const int* idx, int top, int pos, int rows, B* out, float* partial, float* stats,
+                      bool external_merge=false) {
 #ifndef STRATA_USE_HIP
-    const int splits=rows==1 ? 8 : 1;
+    const int splits=rows<=split_rows ? split_count : 1;
     auto* ml=reinterpret_cast<float2*>(stats);
     auto launch=[&](auto f) {
         dual<decltype(f)::value><<<dim3(rows,splits),512,0,a.stream>>>(a,q,k,v,idx,top,pos,out,partial,ml);
@@ -400,7 +430,7 @@ inline void attention(NcKvType fmt, State a, const B* q, const void* k, const vo
         case NcKvType::Q4_0: launch(std::integral_constant<NcKvType,NcKvType::Q4_0>{}); break;
         default: std::abort();
     }
-    if (splits>1) merge_dual<<<16,256,0,a.stream>>>(out,partial,ml);
+    if (splits>1 && !external_merge) merge_dual<<<rows*16,256,0,a.stream>>>(out,partial,ml);
 #else
     std::abort();
 #endif
