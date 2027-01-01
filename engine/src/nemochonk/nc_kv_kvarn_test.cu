@@ -67,12 +67,13 @@ void run(int kb,int vb,int tail,F type=F::KVarN) {
                          pos,rows,H,D,nullptr,nullptr,type,false,&a);
         gpu(cudaDeviceSynchronize());
     };
-    auto reference=[&](int t,int row) {
+    auto reference=[&](int t,int row,bool dense=false) {
+        const int n=dense ? t+1 : S;
         const int cut=kb ? std::max(0,t-tail)/128*128 : std::max(0,t+1-tail);
         for (int h=0;h<H;++h) {
-            float logits[S]={},peak=-INFINITY,den=0,acc[D]={};
-            for (int j=0;j<S;++j) {
-                int p=idx.p[t*S+j];
+            float logits[N]={},peak=-INFINITY,den=0,acc[D]={};
+            for (int j=0;j<n;++j) {
+                int p=dense ? j : idx.p[t*S+j];
                 if (p<0) continue;
                 float dot=0;
                 for (int d=0;d<D;++d) dot+=float(q.p[(t*H+h)*D+d])*
@@ -80,8 +81,8 @@ void run(int kb,int vb,int tail,F type=F::KVarN) {
                 logits[j]=dot/16;
                 peak=std::max(peak,logits[j]);
             }
-            for (int j=0;j<S;++j) {
-                int p=idx.p[t*S+j];
+            for (int j=0;j<n;++j) {
+                int p=dense ? j : idx.p[t*S+j];
                 if (p<0) continue;
                 float w=std::exp(logits[j]-peak);
                 den+=w;
@@ -91,7 +92,7 @@ void run(int kb,int vb,int tail,F type=F::KVarN) {
                 float got=float(out.p[(row*H+h)*D+d]),want=acc[d]/den;
                 if (!(std::fabs(got-want)<=.00005f+.004f*std::fabs(want))) {
                     std::fprintf(stderr,"K%d V%d PT%d t%d h%d d%d got %g want %g\n",kb,vb,tail,t,h,d,got,want);
-                    require(false,"FP32 sparse reference");
+                    require(false,dense ? "FP32 dense reference" : "FP32 sparse reference");
                 }
             }
         }
@@ -114,6 +115,12 @@ void run(int kb,int vb,int tail,F type=F::KVarN) {
             require(kv_kvarn_decode_tile_cpu(gold.data(),dst+g*128*D,D,bits),"CPU decode");
         }
     };
+    auto dense_reference=[&](nc_kv::State& state,int pos,int rows,const void* keys,const void* values) {
+        nc_mqa_attention(q.p+pos*H*D,keys,values,nullptr,0,out.p,partial.p,stats.p,
+                         pos,rows,H,D,nullptr,nullptr,type,false,&state);
+        gpu(cudaDeviceSynchronize());
+        for (int i=0;i<rows;++i) reference(pos+i,i,true);
+    };
     for (int pos : {0,T}) {
         append(pos,T);
         attend(pos,T);
@@ -121,11 +128,63 @@ void run(int kb,int vb,int tail,F type=F::KVarN) {
         gpu(cudaDeviceSynchronize());
         decode(pos,0); decode(pos,1);
         for (int i : {0,126,127,128,129,255,256,257,383,384,511}) reference(pos+i,i);
+        if (!pos && tail==128 && (type==F::Q4_0 || type==F::KVarN)) {
+            // Split decode, split verification and unsplit prefill across both cutovers.
+            for (int start : {63,127,255,301,493})
+                for (int rows : {1,5,9}) dense_reference(a,start,rows,kc.p,vc.p);
+            std::printf("PASS dense %s K%d V%d PT128 vs FP32\n",nc_kv_type_name(type),kb,vb);
+        }
     }
 
     for (int rows : {2,5,8}) {
         attend(N-rows,rows);
         for (int i=0;i<rows;++i) reference(N-rows+i,i);
+    }
+
+    if (kb && tail==128) {
+        // Keep the clean two-chunk pass as the byte and FP32 oracle.
+        Buffer<uint8_t> sk(cfg.bytes(N,D,type,kb)),sv(cfg.bytes(N,D,type,vb));
+        std::vector<uint8_t> untouched(cfg.tile(std::max(kb,vb)),0xa5);
+        gpu(cudaMemset(sk.p,0xa5,cfg.bytes(N,D,type,kb)));
+        gpu(cudaMemset(sv.p,0xa5,cfg.bytes(N,D,type,vb)));
+        struct Cache { nc_kv::State ext; uint8_t *k_cache,*v_cache; };
+        Cache caches[]={{a,sk.p,sv.p}};
+        auto& spec=caches[0].ext;
+        gpu(cudaGetDevice(&spec.device));
+        spec.rewind(0);
+        spec.ring=cfg.ring_rows(N,128);
+        Buffer<B> draft_k(5*D),draft_v(5*D);
+        int end=0;
+        auto commit=[&](int next) {
+            gpu(nc_kv::commit(caches,next));
+            gpu(cudaDeviceSynchronize());
+            end=next;
+            const int groups=std::max(0,end/128-1);
+            require(spec.committed_tokens==end && spec.committed_groups==groups,"MTP commit counts");
+            require(!std::memcmp(sk.p,kc.p,groups*cfg.tile(kb)) &&
+                    !std::memcmp(sv.p,vc.p,groups*cfg.tile(vb)),"MTP committed K/V bytes");
+            require(!std::memcmp(sk.p+groups*cfg.tile(kb),untouched.data(),cfg.tile(kb)) &&
+                    !std::memcmp(sv.p+groups*cfg.tile(vb),untouched.data(),cfg.tile(vb)),"MTP leaked preview");
+        };
+        // A tile ending at b becomes committable at b+128. Exercise both boundaries.
+        for (int boundary : {128,256,384,512}) {
+            const int prefix=boundary-4;
+            nc_kv::prepare(spec,k.p+end*D,v.p+end*D,end,prefix-end);
+            commit(prefix);
+            for (int accepted : {0,boundary==384 ? 2 : 1,4}) {
+                // One mandatory row, then four drafts. Rejected rows must be overwritten.
+                const int keep=1+accepted;
+                for (int i=0;i<5*D;++i) {
+                    draft_k.p[i]=i<keep*D ? k.p[end*D+i] : B(55.f);
+                    draft_v.p[i]=i<keep*D ? v.p[end*D+i] : B(-55.f);
+                }
+                nc_kv::prepare(spec,draft_k.p,draft_v.p,end,5);
+                commit(end+keep);
+                nc_kv::prepare(spec,k.p+end*D,v.p+end*D,end,1);
+                dense_reference(spec,end,1,sk.p,sv.p);
+            }
+        }
+        std::printf("PASS MTP K%d V%d PT128 reject/partial/full, committed bytes and FP32\n",kb,vb);
     }
     a.rewind(0);
     append(0,126);
