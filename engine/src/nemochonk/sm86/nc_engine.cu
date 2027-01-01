@@ -2295,8 +2295,7 @@ struct NcEngine::Impl {
                 fn(p_q, c.k_cache, c.v_cache, sparse_ptr, cfg.dsa_topk, g.d_dsa_o, g.d_attn_split_o,
                    g.d_attn_split_ml, pos_start, T, cfg.n_heads, g.stream, live, rank >= 0 ? 32 : 8);
             };
-            if (c.type == NcKvType::FP16) attend(sm86::mqa::packed<NcKvType::FP16>);
-            else if (c.type == NcKvType::FP8) attend(sm86::mqa::packed<NcKvType::FP8>);
+            if (c.type == NcKvType::FP8) attend(sm86::mqa::packed<NcKvType::FP8>);
             else if (c.type == NcKvType::Q8_0) attend(sm86::mqa::packed<NcKvType::Q8_0>);
             else if (c.type == NcKvType::Q4_0) attend(sm86::mqa::packed<NcKvType::Q4_0>);
             else std::abort();
@@ -4840,7 +4839,8 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         // Smaller rows flow straight into the existing per-layer slot budget.
         const auto side = nc_sidecar_type(opts.kv_type, opts.kv_ext);
         // When kv_place == RAM (non-extended KV), only idx_k_cache lives in VRAM (K and V live in mapped host RAM).
-        const size_t layer_kv = (opts.kv_place == NcKvPlace::RAM && !opts.kv_ext.is_extended_kv())
+        const bool ram_kv = opts.kv_place == NcKvPlace::RAM && !opts.kv_ext.is_extended_kv();
+        const size_t layer_kv = ram_kv
             ? (size_t(opts.max_ctx) * nc_kv_row_bytes(cfg_.dsa_head_dim, side))
             : opts.kv_ext.layer(opts.max_ctx, Tmax, cfg_.head_dim, cfg_.dsa_head_dim, opts.kv_type, side);
         const size_t draft_layer = nc_dsa_bytes(opts.max_ctx, cfg_.head_dim, cfg_.dsa_head_dim, side, side);
@@ -4895,7 +4895,7 @@ bool NcEngine::load_local(const NcEngineOpts& opts,int rank,std::string& err,con
         if (!opts.quiet)
             std::fprintf(stderr, "[nc] GPU %d KV=%s(%s) kv_vram=%.3f MiB slots/MoE=%d draft_slots=%d\n",
                          g.dev_id, nc_kv_type_name(opts.kv_type),
-                         opts.kv_place == NcKvPlace::RAM ? "ram" : "vram",
+                         ram_kv ? "ram" : "vram",
                          (kv_bytes + draft_kv_bytes) / 1048576., slots_per_layer,
                          has_draft ? (separate ? opts.draft_slots : slots_per_layer) : 0);
         for (auto* mp : gpu_moes) {
@@ -6098,6 +6098,9 @@ bool NcEngine::step_split_sample(int last_token, int depth, const NcSamplingPara
         err = "Context overflow: pos=" + std::to_string(cur_pos_) + " >= max_ctx=" + std::to_string(opts_.max_ctx);
         return false;
     }
+    // Verification consumes a single chunk of GDP history and preview tiles.
+    if (opts_.kv_ext.is_extended_kv())
+        depth = std::min({depth, opts_.max_chunk - 1, opts_.max_ctx - cur_pos_ - 1});
     if (!impl_->mtp.loaded || depth <= 0 || cur_pos_ >= opts_.max_ctx - 1) {
         if (cvec_gate && cvec_gate->enabled()) {
             set_additive_cvec_uniform_scale(cvec_gate->current_scale(false));
@@ -6210,6 +6213,9 @@ bool NcEngine::step_split_sample(int last_token, int depth, const NcSamplingPara
                                 gl.d_mtp_x, impl_->split_fast && opts_.shortcut_overlap, 0, stats_);
         }
     }
+    // No speculative row reaches the tile pool until acceptance is known.
+    if (opts_.kv_ext.is_extended_kv())
+        NC_CUDA_CHECK(nc_kv::commit(impl_->dsa_caches,cur_pos_));
     return true;
 }
 

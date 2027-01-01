@@ -15,7 +15,7 @@
 
 namespace strata::nemochonk {
 
-enum class NcKvType : uint8_t { BF16 = 0, Q8_0 = 1, Q4_0 = 2, FP8 = 3, KVarN = 4, FP16 = 5 };
+enum class NcKvType : uint8_t { BF16 = 0, Q8_0 = 1, Q4_0 = 2, FP8 = 3, KVarN = 4 };
 
 // All DSA dimensions are multiples of 32. Each integer group has a half scale.
 inline constexpr size_t nc_kv_row_bytes(int dim, NcKvType type) {
@@ -34,7 +34,6 @@ inline constexpr size_t nc_dsa_bytes(size_t tokens, int dim, int idx_dim, NcKvTy
 
 inline const char* nc_kv_type_name(NcKvType type) {
     switch (type) {
-        case NcKvType::FP16: return "fp16";
         case NcKvType::Q8_0: return "q8_0";
         case NcKvType::Q4_0: return "q4_0";
         case NcKvType::FP8:  return "fp8_e4m3";
@@ -55,7 +54,6 @@ struct NcKvExtConfig {
 #endif
         switch (type) {
             case NcKvType::KVarN: return core::kv_ext_kvarn_pair_compiled(k,v);
-            case NcKvType::FP16:
             case NcKvType::BF16: return !tail && !k && !v;
             case NcKvType::FP8:
             case NcKvType::Q8_0:
@@ -87,14 +85,14 @@ struct NcKvExtConfig {
 };
 
 inline NcKvType nc_sidecar_type(NcKvType type, NcKvExtConfig ext = {}) {
-    return type == NcKvType::FP16 || type == NcKvType::KVarN || ext.has_precision_tail() ? NcKvType::BF16 : type;
+    return type == NcKvType::KVarN || ext.has_precision_tail() ? NcKvType::BF16 : type;
 }
 
 // The #1176 measurement with MTP is 11.52 GiB before expert slots: about
 // 8920 MiB fixed + 2880 MiB BF16 KV. Keep that path's original safety gate.
 // For an explicit packed cache, budget the actual rows and the user's reserve.
 inline bool nc_sm86_tight_context(size_t free_bytes, NcKvType kv, bool mtp, double reserve_gib, NcKvExtConfig ext = {}, int chunk = 256) {
-    if (kv == NcKvType::BF16 || kv == NcKvType::FP16) return free_bytes < (14ull << 30);
+    if (kv == NcKvType::BF16) return free_bytes < (14ull << 30);
     const auto side = nc_sidecar_type(kv,ext);
     const size_t cache = 8 * ext.layer(262144,chunk,256,128,kv,side) +
                          int(mtp) * nc_dsa_bytes(262144,256,128,side,side);
@@ -126,8 +124,7 @@ inline bool nc_parse_kv_ext(std::string_view name, std::string_view tail, NcKvTy
     NcKvType parsed_type{};
     if (pair.k_bits) parsed_type = NcKvType::KVarN;
     else if (fmt == "auto") parsed_type = portable_long ? NcKvType::Q8_0 : NcKvType::BF16;
-    else if (fmt == "bf16") parsed_type = NcKvType::BF16;
-    else if (fmt == "fp16") parsed_type = NcKvType::FP16;
+    else if (fmt == "bf16" || fmt == "fp16") parsed_type = NcKvType::BF16;
     else if (fmt == "fp8") parsed_type = NcKvType::FP8;
     else if (fmt == "int8") parsed_type = NcKvType::Q8_0;
     else if (fmt == "q4_0") parsed_type = NcKvType::Q4_0;

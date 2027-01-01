@@ -115,8 +115,9 @@ void print_usage() {
         "  --peer-direct 0|1      Direct PCIe mapped-flag signal for --peer-device (default: env STRATA_PEER_DIRECT_SIGNAL)\n"
         "  --split B              Block split index for 2-GPU pipeline (default: auto=21)\n"
         "  --ctx N                Max KV context (default: 262144; 32768 for a tight single-GPU BF16 trunk)\n"
+        "  Extended KV on sm86 requires split placement, CUDA graphs off and VRAM storage (overrides --kv-place ram).\n"
         "  --kv-tail N            Exact recent rows for packed trunk KV (default 0)\n"
-        "  --kv-type F, --kv F    auto (bf16), bf16, fp16/f16, fp8, q8/int8, q4/int4, kvarn2..8; BF16 index and MTP\n"
+        "  --kv-type F, --kv F    auto (bf16), bf16 (also fp16/f16), fp8, q8/int8, q4/int4, kvarn2..8; BF16 index and MTP\n"
         "  --k-type F, --k F      Per-side K format override (e.g. --k kvarn6 --v kvarn4)\n"
         "  --v-type F, --v F      Per-side V format override; --kv-type=F, --k-type=F, --v-type=F also accepted\n"
         "  --chunk N              Prefill chunk size (default: 256)\n"
@@ -487,7 +488,8 @@ int main(int argc, char** argv) {
             strata::nemochonk::nc_side_env(k_type, do_info, "TUNDRA_K_TYPE", "STRATA_K_TYPE"),
             strata::nemochonk::nc_side_env(v_type, do_info, "TUNDRA_V_TYPE", "STRATA_V_TYPE"))) {
         std::fprintf(stderr, "Unsupported --kv-type/--k-type/--v-type, --kv-tail or mode. KVarN pair set '%s'. "
-                     "Use a nonnegative tail with packed trunk KV on split placement without --graphs.\n",
+                     "Use a nonnegative tail with packed trunk KV. Extended KV on sm86 requires split placement, "
+                     "CUDA graphs off and VRAM storage (overrides --kv-place ram).\n",
                      strata::core::kv_ext_kvarn_pair_set_name());
         return 2;
     }

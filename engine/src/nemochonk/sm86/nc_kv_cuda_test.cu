@@ -104,8 +104,7 @@ template<NcKvType fmt> void codec() {
 }
 
 template<NcKvType fmt> void packed() {
-    if constexpr (fmt != NcKvType::FP16) codec<fmt>();
-    const auto index = nc_sidecar_type(fmt);
+    codec<fmt>();
     constexpr int d = 256, ix = 128, h = 4, n = 11, cap = n + 2, splits = 8;
     Buffer<B> k(n * d), v(n * d), q(n * d * h), ik(n * ix), iq(ix), w(1), out(n * d * h);
     Buffer<B> kc(cap * nc_kv_row_bytes(d, fmt) / 2), vc(cap * nc_kv_row_bytes(d, fmt) / 2);
@@ -122,20 +121,13 @@ template<NcKvType fmt> void packed() {
     cuda_check(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
     const auto append = [&](int count, const int* pos) {
         nc_kv::append(fmt, k.p, v.p, kc.p, vc.p, 0, count, d, s, pos);
-        if constexpr (fmt == NcKvType::FP16)
-            nc_idx_k_cache_append(ik.p, ic.p, 0, count, ix, s, pos);
-        else
-            nc_kv::append(fmt, ik.p, nullptr, ic.p, nullptr, 0, count, ix, s, pos);
+        nc_kv::append(fmt, ik.p, nullptr, ic.p, nullptr, 0, count, ix, s, pos);
     };
     // Zero Q makes the output a causal average. The workspace only fits
     // one split-decode token, so this also guards the long prefill path.
     append(n, nullptr);
     sm86::mqa::packed<fmt>(q.p, kc.p, vc.p, nullptr, 2, out.p, partial.p, stats.p, 0, n, h, s, nullptr, splits);
     cuda_check(cudaStreamSynchronize(s));
-    if constexpr (fmt == NcKvType::FP16) {
-        check(index == NcKvType::BF16, "FP16 index isolation");
-        check(reinterpret_cast<const uint16_t*>(vc.p)[0] == 0x3c00, "IEEE half one");
-    }
     for (int i = 0; i < n * d * h; ++i)
         check(std::fabs(float(out.p[i]) - (1.f + .5f * (i / (d * h)))) < .04f, "causal prefill");
 
@@ -143,7 +135,7 @@ template<NcKvType fmt> void packed() {
     cudaGraphExec_t exec;
     cuda_check(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
     append(1, live.p);
-    nc_dsa_indexer_topk(iq.p, w.p, ic.p, scores.p, top.p, 0, 1, 1, ix, 2, s, live.p, cap, false, index);
+    nc_dsa_indexer_topk(iq.p, w.p, ic.p, scores.p, top.p, 0, 1, 1, ix, 2, s, live.p, cap, false, fmt);
     sm86::mqa::packed<fmt>(q.p, kc.p, vc.p, top.p, 2, out.p, partial.p, stats.p, 0, 1, h, s, live.p, splits);
     cuda_check(cudaStreamEndCapture(s, &graph));
     cuda_check(cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
@@ -198,7 +190,6 @@ int main() {
     cuda_check(rc);
     native();
     extended();
-    packed<NcKvType::FP16>();
     packed<NcKvType::FP8>();
     packed<NcKvType::Q8_0>();
     packed<NcKvType::Q4_0>();

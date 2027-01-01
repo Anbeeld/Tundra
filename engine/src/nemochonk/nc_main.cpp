@@ -126,7 +126,7 @@ void print_usage() {
         "  --system TEXT          Optional system prompt for --chat\n"
         "  --reasoning EFFORT     low | high | max | none (default: low)\n"
         "  --prompt TEXT          Raw text prompt (BOS + BPE, no chat tags)\n"
-        "  --ids CSV              Comma-separated token IDs\n"
+        "  --ids FILE|CSV         Prompt token IDs from a file or inline CSV\n"
         "  --tf-follow FILE|CSV   Score continuation IDs after --ids (comma or whitespace separated)\n"
         "  --tf-logits-out PATH   Write one raw FP32 vocabulary row per target, starting at prompt end\n"
         "  --gen N                Max tokens to generate (default: 128)\n"
@@ -144,7 +144,7 @@ void print_usage() {
         "  --elastic 0|1          CUDA VMM KV borrowing (automatic above 32768 tokens on CUDA)\n"
         "  --kv-init N            Initial mapped KV tokens when --elastic 1 (default: 4096)\n"
         "  --kv-tail N            Exact recent rows for packed trunk KV (default 0)\n"
-        "  --kv-type F, --kv F    K/V: auto (q8_0 above 32768, else bf16), bf16, fp16/f16, fp8, q8/int8, q4/int4, kvarn2..8\n"
+        "  --kv-type F, --kv F    K/V: auto (q8_0 above 32768, else bf16), bf16 (also fp16/f16), fp8, q8/int8, q4/int4, kvarn2..8\n"
         "  --k-type F, --k F      Per-side K format override (e.g. --k kvarn6 --v kvarn4); BF16 index and draft\n"
         "  --v-type F, --v F      Per-side V format override; --kv-type=F, --k-type=F, --v-type=F also accepted\n"
         "  --promote N            Dynamic LRU expert promotion threshold in decode (default: 3, 0 = off)\n"
@@ -1095,11 +1095,12 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "ERROR: teacher forcing requires --ids, --tf-follow and --tf-logits-out alone in generation mode\n");
             return 2;
         }
-        std::ifstream file(*tf_follow);
-        std::istringstream csv(*tf_follow), prompt(ids_csv);
+        std::ifstream prompt_file(ids_csv), file(*tf_follow);
+        std::istringstream prompt_csv(ids_csv), csv(*tf_follow);
+        std::istream& prompt = prompt_file.is_open() ? static_cast<std::istream&>(prompt_file) : prompt_csv;
         std::istream& input = file.is_open() ? static_cast<std::istream&>(file) : csv;
         if (!read_tf_ids(prompt, tf_prompt) || !read_tf_ids(input, follow)) {
-            std::fprintf(stderr, "ERROR: invalid prompt or continuation IDs, or unreadable continuation file\n");
+            std::fprintf(stderr, "ERROR: invalid prompt or continuation IDs, or unreadable ID file\n");
             return 2;
         }
         opts.teacher_forcing = true;
@@ -1334,7 +1335,13 @@ int main(int argc, char** argv) {
             return 1;
         }
     } else if (!ids_csv.empty()) {
-        prompt_ids = parse_csv_ints(ids_csv);
+        std::ifstream file(ids_csv);
+        if (!file.is_open()) {
+            prompt_ids = parse_csv_ints(ids_csv);
+        } else if (!read_tf_ids(file, prompt_ids)) {
+            std::fprintf(stderr, "ERROR: invalid --ids file\n");
+            return 2;
+        }
     } else if (!chat_msg.empty()) {
         prompt_ids = tok.encode_chat_v15(chat_msg, system_msg, reasoning_effort);
     } else if (!prompt_txt.empty()) {
