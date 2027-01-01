@@ -290,18 +290,28 @@ __device__ inline void unpack(const uint8_t* tile, int row, int bits, float* dst
     const int lane = threadIdx.x & 31;
     const auto* h = reinterpret_cast<const half*>(tile);
     const auto* words = reinterpret_cast<const unsigned*>(tile+768)+row*4*bits;
+    if (bits==4) {
+        const auto* codes=tile+768+row*64;
+        const float lo=float(h[128+row]), step=float(h[256+row]);
+        #pragma unroll
+        for (int j=0;j<4;++j) {
+            const int i=lane+32*j;
+            const int code=(codes[i/2]>>(4*(lane&1)))&15;
+            dst[j]=float(h[i])*(lo+step*code);
+        }
+        return;
+    }
     const unsigned word = lane < 4*bits ? words[lane] : 0;
     const float lo = float(h[128+row]), step = float(h[256+row]);
     #pragma unroll
     for (int j=0;j<4;++j) {
         const int i = lane+32*j, bit = i*bits;
         const unsigned x = __shfl_sync(~0u,word,bit/32);
-        const unsigned y = bits==4 || bits==8 ? 0 : __shfl_sync(~0u,word,(bit/32+1)&31);
+        const unsigned y = bits==8 ? 0 : __shfl_sync(~0u,word,(bit/32+1)&31);
         const unsigned code = bits==6 ? __funnelshift_r(x,y,(6*lane)&31)&63u :
-                              bits==4 ? (x >> (4*(lane&7))) & 15u :
                               bits==8 ? (x >> (8*(lane&3))) & 255u :
                               __funnelshift_r(x,y,bit&31)&((1u<<bits)-1);
-        dst[i] = float(h[i])*(lo+step*code);
+        dst[j] = float(h[i])*(lo+step*code);
     }
 }
 
@@ -314,24 +324,28 @@ static __global__ __launch_bounds__(512,2) void dual(State a, const B* q, const 
     const int n=idx ? top : query+1, head=t*16+warp;
     const int splits=gridDim.y, split=blockIdx.y, chunk=(n+splits-1)/splits;
     const int start=split*chunk, end=min(n,start+chunk);
-    __shared__ float keys[4][256], values[4][256];
+    // Store each lane's four strided dimensions together for vector loads.
+    __shared__ float4 keys[4][2][32], values[4][2][32];
     __shared__ int ids[256], count;
     float acc[8]={}, peak=-FLT_MAX, mass=0;
     #pragma unroll 1
     for (int pass=0;pass<(rotated ? 2 : 1);++pass) {
         const bool mixed=rotated && pass==0;
         if (mixed && !cut) continue;
+        const int begin=rotated && !idx && !mixed ? max(start,cut) : start;
+        const int limit=mixed && !idx ? min(end,cut) : end;
+        if (begin>=limit) continue;
         float x[8];
         #pragma unroll
         for (int j=0;j<8;++j) x[j]=float(q[head*256+32*j+lane]);
         if (mixed) { transform(x); transform(x+4); }
         // Sparse top-k can interleave both bases, padding and duplicates.
         // Compact in input order so every warp processes the same keys.
-        for (int first=start;first<end;first+=256) {
-            if (!warp) {
+        for (int first=begin;first<limit;first+=256) {
+            if (idx && !warp) {
                 int size=0;
                 for (int i=first;i<min(first+256,end);i+=32) {
-                    const int p=i+lane<end ? (idx ? idx[t*top+i+lane] : i+lane) : -1;
+                    const int p=i+lane<end ? idx[t*top+i+lane] : -1;
                     const bool take=p>=0 && p<=query && (!rotated || (p<cut)==mixed);
                     const unsigned mask=__ballot_sync(~0u,take);
                     if (take) ids[size+__popc(mask&((1u<<lane)-1))]=p;
@@ -339,18 +353,20 @@ static __global__ __launch_bounds__(512,2) void dual(State a, const B* q, const 
                 }
                 if (!lane) count=size;
             }
-            __syncthreads();
-            const int len=count;
+            if (idx) __syncthreads();
+            const int len=idx ? count : min(256,limit-first);
+            // Empty batches lack the row barrier protecting count from reuse.
+            if (!len) __syncthreads();
             for (int base=0;base<len;base+=4) {
                 const int row=(warp/2)&3, offset=(warp&1)*128;
-                float* dst=(warp<8 ? keys[row] : values[row])+offset;
+                float dst[4];
                 const void* src=warp<8 ? k : v;
                 if (base+row<len) {
-                    const int p=ids[base+row];
+                    const int p=idx ? ids[base+row] : first+base+row;
                     if (rotated ? !mixed : p>=cut) {
                         const B* ring=warp<8 ? a.ek : a.ev;
                         #pragma unroll
-                        for (int j=lane;j<128;j+=32) dst[j]=float(ring[size_t(p%a.ring)*256+offset+j]);
+                        for (int j=0;j<4;++j) dst[j]=float(ring[size_t(p%a.ring)*256+offset+lane+32*j]);
                     } else if constexpr (rotated) {
                         const int bits=warp<8 ? a.cfg.k : a.cfg.v;
                         const int group=p/128;
@@ -361,15 +377,22 @@ static __global__ __launch_bounds__(512,2) void dual(State a, const B* q, const 
                         unpack(tile+(warp&1)*bytes,p%128,bits,dst);
                     } else {
                         #pragma unroll
-                        for (int j=lane;j<128;j+=32) dst[j]=load<F>(src,size_t(p)*256+offset+j);
+                        for (int j=0;j<4;++j) dst[j]=load<F>(src,size_t(p)*256+offset+lane+32*j);
                     }
+                    (warp<8 ? keys : values)[row][warp&1][lane]=make_float4(dst[0],dst[1],dst[2],dst[3]);
                 }
                 __syncthreads();
                 #pragma unroll 1
                 for (int b=0;b<min(4,len-base);++b) {
                     float dot=0;
                     #pragma unroll
-                    for (int j=0;j<8;++j) dot+=x[j]*keys[b][32*j+lane];
+                    for (int j=0;j<8;j+=4) {
+                        const float4 key=keys[b][j/4][lane];
+                        dot+=x[j]*key.x;
+                        dot+=x[j+1]*key.y;
+                        dot+=x[j+2]*key.z;
+                        dot+=x[j+3]*key.w;
+                    }
                     #pragma unroll
                     for (int d=16;d;d/=2) dot+=__shfl_xor_sync(~0u,dot,d);
                     dot*=0.0625f;
@@ -377,11 +400,16 @@ static __global__ __launch_bounds__(512,2) void dual(State a, const B* q, const 
                     mass=mass*keep+w;
                     peak=next;
                     #pragma unroll
-                    for (int j=0;j<8;++j) acc[j]=acc[j]*keep+w*values[b][32*j+lane];
+                    for (int j=0;j<8;j+=4) {
+                        const float4 val=values[b][j/4][lane];
+                        acc[j]=acc[j]*keep+w*val.x;
+                        acc[j+1]=acc[j+1]*keep+w*val.y;
+                        acc[j+2]=acc[j+2]*keep+w*val.z;
+                        acc[j+3]=acc[j+3]*keep+w*val.w;
+                    }
                 }
                 __syncthreads();
             }
-            __syncthreads();
         }
         // Invert the unnormalized numerator once, then continue the same
         // online softmax in the original basis for the exact tail.
@@ -402,12 +430,14 @@ static __global__ void merge_dual(B* out, const float* partial, const float2* ml
     const int start=blockIdx.x*split_count;
     float peak=-FLT_MAX, mass=0, sum=0;
     for (int i=start;i<start+split_count;++i) peak=fmaxf(peak,ml[i].x);
-    #pragma unroll 1
+    // Each warp reads adjacent dimensions. Issue several splits together.
+    #pragma unroll 8
     for (int i=start;i<start+split_count;++i) {
+        const float value=partial[i*256+threadIdx.x];
         const float2 s=ml[i];
         if (!s.y) continue;
         const float w=expf(s.x-peak);
-        sum=fmaf(partial[i*256+threadIdx.x],w,sum);
+        sum=fmaf(value,w,sum);
         mass=fmaf(s.y,w,mass);
     }
     out[blockIdx.x*256+threadIdx.x]=B(mass ? sum/mass : 0.f);
