@@ -164,32 +164,49 @@ FROST_INLINE int4 mma(uint4 a, uint2 x, int4 v) {
 
 // Each lane reads the group at 8*l for both A and B. Its two words
 // implement pi(4*l+i+16*v)=8*l+4*v+i without a cross-lane exchange.
-template <int Bits>
+template <int Bits, bool Verify>
 FROST_INLINE void unpack(const Tile<Bits> &w, int h, int lane, U scales,
                 const uint2 *lut, uint4 &a, uint4 &b) {
   const auto &p = w.b[h];
-  U q[4], hi = 0, t = p.t[lane];
+  U q[4], hi = 0, t = (Verify ? __ldg(&p.t[lane]) : p.t[lane]);
   if constexpr (Bits == 3) {
-    const uint2 u = p.xy[lane];
-    const U z = p.z[lane];
+    const uint2 u = (Verify ? __ldg(&p.xy[lane]) : p.xy[lane]);
+    const U z = (Verify ? __ldg(&p.z[lane]) : p.z[lane]);
     q[0] = u.x & 0x77777777u;
     q[1] = u.y & 0x77777777u;
     q[2] = z & 0x77777777u;
     q[3] = ((u.x >> 3) & 0x11111111u) | ((u.y >> 2) & 0x22222222u) |
            ((z >> 1) & 0x44444444u);
-    hi = w.hi[lane] >> (4 * h);
+    hi = (Verify ? __ldg(&w.hi[lane]) : w.hi[lane]) >> (4 * h);
   } else {
-    uint4 u = p.q[lane];
+    uint4 u = (Verify ? __ldg(&p.q[lane]) : p.q[lane]);
     q[0] = u.x;
     q[1] = u.y;
     q[2] = u.z;
     q[3] = u.w;
   }
-  U y[8];
+  U y[8], indices = 0;
+  if constexpr (Verify) {
+    // Pack all four selector bytes. PRMT's sign replication supplies
+    // alternating codebook bank bits from the two FP16 signs.
+    indices = perm({t, t >> 4}, 0x5140) & 0x0f0f0f0fu;
+    U banks = perm({scales, 0}, 0xb9b9);
+    if constexpr (Bits == 3) {
+      indices |= ((hi & 15) * 0x02040810u) & 0x10101010u;
+      indices |= banks & 0x20202020u;
+    } else {
+      indices |= banks & 0x10101010u;
+    }
+  }
 #pragma unroll
   for (int j = 0; j < 4; ++j) {
-    U i = ((t >> (j * 4)) & 15) | (((hi >> j) & 1) << 4);
-    i |= ((scales >> (15 + 16 * (j & 1))) & 1) << (Bits == 3 ? 5 : 4);
+    U i;
+    if constexpr (Verify) {
+      i = (indices >> (j * 8)) & 255;
+    } else {
+      i = ((t >> (j * 4)) & 15) | (((hi >> j) & 1) << 4);
+      i |= ((scales >> (15 + 16 * (j & 1))) & 1) << (Bits == 3 ? 5 : 4);
+    }
     uint2 entry = lut[i];
     y[2 * j] = expand<Bits>(entry, q[j]);
     y[2 * j + 1] = expand<Bits>(entry, q[j] >> 16);
@@ -220,13 +237,8 @@ struct Prompt {
   FROST_INLINE int output(int i) const { return i; }
 };
 
-template <bool Single> FROST_INLINE void add(float4 &acc, int4 v, float ds, U s) {
-  // B fragments were loaded by token lane / 4. Accumulators are returned
-  // for tokens 2 * (lane % 4) and its successor. Only the scales need a
-  // broadcast. Keep both packed code words in the lane that loaded them.
-  int col = (threadIdx.x % 4) * 8;
-  float even = Single ? ds : __shfl_sync(~0u, ds, col);
-  float odd = Single ? 0 : __shfl_sync(~0u, ds, col + 4);
+template <bool Single>
+FROST_INLINE void accumulate(float4 &acc, int4 v, float even, float odd, U s) {
   float left = fp(s & 32767), right = fp((s >> 16) & 32767);
   acc.x += v.x * (even * left);
   if constexpr (!Single)
@@ -235,15 +247,31 @@ template <bool Single> FROST_INLINE void add(float4 &acc, int4 v, float ds, U s)
   if constexpr (!Single)
     acc.w += v.w * (odd * right);
 }
+template <bool Single, bool Wide = false>
+FROST_INLINE void add(float4 &acc, int4 v, float ds, U s) {
+  // B fragments were loaded by token lane / 4. Accumulators are returned
+  // for tokens 2 * (lane % 4) and its successor. Only the scales need a
+  // broadcast. Keep both packed code words in the lane that loaded them.
+  int col = (threadIdx.x % 4) * 8;
+  // Keep the 32-token tile's broadcasts together. On sm_86, CUDA
+  // 12.8 otherwise schedules across fragments and spills registers.
+  if constexpr (Wide)
+    __syncwarp();
+  float even = Single ? ds : __shfl_sync(~0u, ds, col);
+  float odd = Single ? 0 : __shfl_sync(~0u, ds, col + 4);
+  accumulate<Single>(acc, v, even, odd, s);
+}
 template <int Bits, bool Down, bool Prefill, int Split, int J, bool Single,
           class Route>
 __global__ __launch_bounds__(128, 8) void product(Route route,
                                                   const Byte *input,
                                                   float *result, int offset,
                                                   int row_base) {
+  constexpr bool Verify = !Single && !Prefill && !Down;
+  static_assert(Split == 1 || Split == 2 || Split == 4);
   constexpr int k = Down ? 512 : 2048;
   constexpr int table = Bits == 3 ? 64 : 32;
-  static_assert(J == 1 || (J == 2 && Prefill && Split == 1));
+  static_assert(J == 1 || ((J == 2 || J == 4) && Prefill && Split == 1));
   static_assert(!Single || (!Prefill && J == 1));
   constexpr int rows = Single ? 1 : 8 * J;
   // Adjacent prompt tiles for one expert reuse the same cache lines.
@@ -274,15 +302,15 @@ __global__ __launch_bounds__(128, 8) void product(Route route,
         token = route.tok[token];
       x[j] = input + size_t(token) * (k / 64) * (!Down && Prefill ? 80 : 72);
     }
-    // Reuse each unpacked K64 fragment for both sets of eight tokens.
-    // Keep prompt K rolled to bound live state. Decode can issue two
-    // independent loads while preserving the accumulation order.
-#pragma unroll(Prefill || (!Down && Single) ? 1 : 2)
-    for (int h = warp % Split; h < k / 64; h += Split) {
-      const auto &tile = base[h / 2];
-      U scales = tile.s[lane / 4];
+    // Reuse each unpacked K64 fragment for J sets of eight tokens.
+    // Keep verify K rolled so only one fragment is live across the shuffles.
+#pragma unroll(Prefill || !Down ? 1 : 2)
+    for (int step = Verify ? 0 : warp % Split; step < k / 64; step += Split) {
+      const int h = Verify ? step + warp % Split : step;
+      const auto &tile = base[Verify ? step / 2 + (warp % Split) / 2 : h / 2];
+      U scales = (Verify ? __ldg(&tile.s[lane / 4]) : tile.s[lane / 4]);
       uint4 a, b;
-      unpack(tile, h & 1, lane, scales, lut, a, b);
+      unpack<Bits, Verify>(tile, h & 1, lane, scales, lut, a, b);
 #pragma unroll
       for (int j = 0; j < J; j++) {
         const int l = lane % 4;
@@ -301,15 +329,27 @@ __global__ __launch_bounds__(128, 8) void product(Route route,
             // bytes. Read complete lane words and their scales together.
             const auto *q = reinterpret_cast<const uint2 *>(block);
             const auto d = *reinterpret_cast<const float2 *>(block + 64);
-            add<Single>(acc[j], mma(a, q[l], {}), d.x, scales);
-            add<Single>(acc[j], mma(b, q[l + 4], {}), d.y, scales);
+            add<Single, J == 4>(acc[j], mma(a, q[l], {}), d.x, scales);
+            add<Single, J == 4>(acc[j], mma(b, q[l + 4], {}), d.y, scales);
           } else {
             const auto *u = reinterpret_cast<const U *>(block) + 1 + 2 * l;
             const auto *v = u + 9;
-            float da = fp(*reinterpret_cast<const U *>(block));
-            float db = fp(*reinterpret_cast<const U *>(block + 36));
-            add<Single>(acc[j], mma(a, {u[0], u[1]}, {}), da, scales);
-            add<Single>(acc[j], mma(b, {v[0], v[1]}, {}), db, scales);
+            U da = *reinterpret_cast<const U *>(block);
+            U db = *reinterpret_cast<const U *>(block + 36);
+            if constexpr (Single) {
+              add<true>(acc[j], mma(a, {u[0], u[1]}, {}), fp(da), scales);
+              add<true>(acc[j], mma(b, {v[0], v[1]}, {}), fp(db), scales);
+            } else {
+              // Both K32 scales occupy the low half of their own word.
+              // Exchange them together, then apply each to its own MMA.
+              U pair = perm({da, db}, 0x5410);
+              U even = __shfl_sync(~0u, pair, 8 * l);
+              U odd = __shfl_sync(~0u, pair, 8 * l + 4);
+              accumulate<false>(acc[j], mma(a, {u[0], u[1]}, {}), fp(even),
+                                fp(odd), scales);
+              accumulate<false>(acc[j], mma(b, {v[0], v[1]}, {}), fp(even >> 16),
+                                fp(odd >> 16), scales);
+            }
           }
         }
       }

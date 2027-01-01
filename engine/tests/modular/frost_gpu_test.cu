@@ -25,8 +25,10 @@ static double gate(int t, int n, std::mt19937 &rng, int tile,
     for (int j = 0; j < 64; ++j) {
       const int a = (i * 64 + j) * 36;
       const int b = (i * 32 + j / 2) * 80;
-      const float d = float(1 << (i % 4));
-      decode_x[a + 1] = 0x3c + 4 * (i % 4);
+      // Distinguish both K32 scales when a lane broadcasts a packed pair.
+      const int exponent = (i + j) % 4;
+      const float d = float(1 << exponent);
+      decode_x[a + 1] = 0x3c + 4 * exponent;
       std::memcpy(prompt_x.data() + b + 64 + 4 * (j % 2), &d, sizeof(d));
       for (int k = 0; k < 32; ++k) {
         Byte value = Byte(int(rng() % 64) - 32);
@@ -47,7 +49,7 @@ static double gate(int t, int n, std::mt19937 &rng, int tile,
   std::vector<float> y(n * 2048);
   auto out = device(y);
   double error = 0;
-  for (int kind = 0; kind < 5; ++kind) {
+  for (int kind = 0; kind < 6; ++kind) {
     check(cudaMemset(out, 0xff, y.size() * sizeof(float)));
     if (kind == 0)
       dispatch<false, false, 1>(t, groups, 2, 1, x, out, 0, nullptr);
@@ -59,7 +61,9 @@ static double gate(int t, int n, std::mt19937 &rng, int tile,
       dispatch<false, true, 1, 2>(t, prompt, 2, 2, q, out, 0, nullptr);
     if (kind == 4)
       dispatch<false, false, 4, 1, true>(t, groups, 2, 1, x, out, 0, nullptr);
-    const int stride = kind == 2 || kind == 3 ? 2048 : 1024;
+    if (kind == 5)
+      dispatch<false, true, 1, 4>(t, prompt, 2, 2, q, out, 0, nullptr);
+    const int stride = kind == 2 || kind == 3 || kind == 5 ? 2048 : 1024;
     check(cudaMemcpy(y.data(), out, y.size() * sizeof(float),
                      cudaMemcpyDeviceToHost));
     for (int i = 0; i < n; ++i)
@@ -69,11 +73,10 @@ static double gate(int t, int n, std::mt19937 &rng, int tile,
           float scale;
           int value = decode(w.data() + (r / 16 * 16 + j / 128) * tile, t,
                              r % 16, j % 128, defaults, scale);
-          expected += double(value) *
+          expected += double(value) * (1 << ((order[i] + j / 32) % 4)) *
                       static_cast<signed char>(
                           decode_x[(order[i] * 64 + j / 32) * 36 + 4 + j % 32]);
         }
-        expected *= (1 << (order[i] % 4));
         if (!std::isfinite(y[stride * i + r]))
           throw std::runtime_error("non-finite gate");
         error = std::max(error, std::fabs(expected - y[stride * i + r]));
@@ -123,6 +126,17 @@ int main() {
     auto dw = device(w);
     auto ptr = device(std::vector<unsigned long long>{
         reinterpret_cast<unsigned long long>(dw), 0});
+    // A wide verification window can read overflow experts directly from
+    // mapped RAM. Exercise that pointer with the same gather as a cache hit.
+    void *host = nullptr, *alias = nullptr;
+    check(cudaHostAlloc(&host, w.size(), cudaHostAllocMapped));
+    std::memcpy(host, w.data(), w.size());
+    check(cudaHostGetDevicePointer(&alias, host, 0));
+    auto mapped = device(std::vector<unsigned long long>{
+        reinterpret_cast<unsigned long long>(alias), 0});
+    error = std::max(error, gate(t, 8, rng, tile, w, dw, mapped));
+    check(cudaFree(mapped));
+    check(cudaFreeHost(host));
     for (int n : {1, 2, 8, 9, 12, 15, 16, 17, 31, 32, 33, 49}) {
       error = std::max(error, gate(t, n, rng, tile, w, dw, ptr));
       std::vector<Q8Blk> x(n * 8);
@@ -144,7 +158,7 @@ int main() {
       prompt.ptr[0] = dw;
       prompt.start = start;
       prompt.count = 2;
-      for (int kind = 0; kind < 4; ++kind) {
+      for (int kind = 0; kind < 5; ++kind) {
         check(cudaMemset(dy, 0xff, y.size() * sizeof(float)));
         if (kind == 1)
           dispatch<true, true, 1>(t, prompt, 2, 3, dx, dy, 0, nullptr);
@@ -152,6 +166,8 @@ int main() {
           dispatch<true, true, 1, 2>(t, prompt, 2, 2, dx, dy, 0, nullptr);
         else if (kind == 3)
           dispatch<true, false, 1, 1, true>(t, g, 2, 1, dx, dy, 0, nullptr);
+        else if (kind == 4)
+          dispatch<true, true, 1, 4>(t, prompt, 2, 2, dx, dy, 0, nullptr);
         else
           dispatch<true, false, 1>(t, g, 2, 1, dx, dy, 0, nullptr);
         check(cudaMemcpy(y.data(), dy, y.size() * sizeof(float),
@@ -167,7 +183,8 @@ int main() {
                                               x[i * 8 + j / 64].q)[j % 64];
             }
             expected *= (1 << (i % 4));
-            float value = y[(kind == 1 || kind == 2 ? i : dst[i]) * 2048 + r];
+            const bool prefill = kind == 1 || kind == 2 || kind == 4;
+            float value = y[(prefill ? i : dst[i]) * 2048 + r];
             if (!std::isfinite(value))
               return 2;
             error = std::max(error, std::fabs(value - expected));

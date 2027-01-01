@@ -27,7 +27,14 @@ def _ensure_qwen4_profile(root):
         if others and not (qwen4_family.strp_profile_on(env) and qwen4_family.is_uncalibrated_profile_file(others[0])):
             return str(others[0])
     if profile.is_symlink():
-        return str(profile.resolve(strict=True))
+        # A shared model directory can link to the original layer-major file.
+        # Use the same ranking as a fresh CUDA install without replacing a link
+        # or writing to its target. Keep learned profiles and the opt-out.
+        target = profile.resolve(strict=True)
+        if (qwen4_family.strp_profile_on(env) and qwen4_family.is_uncalibrated_profile_file(target)
+                and qwen4_family.load_calibrated_profile() is not None):
+            return str(qwen4_family.CALIBRATED_PROFILE_FILE)
+        return str(target)
     qwen4_family.ensure_gguf_profile(profile, backend="cuda", env=env)
     return str(profile)
 

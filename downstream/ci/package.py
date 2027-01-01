@@ -199,7 +199,7 @@ def stage_guides(folder, revision):
         (folder / docs / name).write_text(text, encoding="utf-8")
 
     (folder / "docs").mkdir(exist_ok=True)
-    for guide in ("docs/UPDATING.md", "docs/FROST.md", "docs/SERVING.md", "docs/LING.md", "CHANGELOG.md"):
+    for guide in ("docs/UPDATING.md", "docs/HARDWARE.md", "docs/FROST.md", "docs/SERVING.md", "docs/LING.md", "CHANGELOG.md"):
         shutil.copy2(ROOT / guide, folder / guide)
 
     for theme in ("light", "dark"):

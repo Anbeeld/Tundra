@@ -6190,9 +6190,27 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 kd = 0;
             }
 #endif
+            // A wide window can exceed the staging ring even at a 100% GPU
+            // split. Keep overflow on the same FROST kernel as a one-row
+            // window. The first group list takes arbitrary device pointers,
+            // including mapped RAM. Count these entries as PCIe, not hits.
+            bool mapped = false;
+#if defined(STRATA_Q4_OPT) && defined(STRATA_RTX30_CUDA)
+            if (kd == -1 && !reference && !P.device_hits_only && !d.peer && !d.remote_count &&
+                pcie_ok && d.pcie_num == 256 && m == nmiss && fetches >= P.staging_cap &&
+                native && tundra::frost::known(lay.fmt[(size_t) d.layers].gu_type) &&
+                e >= 0 && e < d.n_expert && d.src->pcie_pinned(d.layers, e)) {
+                if (const auto* alias = d.src->device_alias(d.layers, e)) {
+                    ptr = reinterpret_cast<unsigned long long>(alias);
+                    mapped = true;
+                    kd = 1;
+                    ++d.pcie_experts;
+                }
+            }
+#endif
             for (int64_t i = i0; i < n; ++i)
                 if (first_of[i] == i0) kind[i] = kd;
-            if (kd != 0 || P.device_hits_only) continue;   // the VRAM groups first; skipped when planned on-device
+            if ((kd != 0 && !mapped) || P.device_hits_only) continue;
             P.ptr[groups] = ptr;
             P.start[groups] = entries;
             for (int64_t i = i0; i < n; ++i)

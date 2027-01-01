@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1] - 2027-01-01
+
+- Qwen4 FROST now reuses weights across 32 prompt rows and groups codebook lookups when checking draft tokens. On one 300 W RTX 3090, FROST3 read 8,192 tokens at 6,113.43 tokens/s without drafting. FROST3.5 generated at 239.84 tokens/s with DFlash-2 on a separate writing task.
+- Fixed slow generation and greedy output differences when only some experts fit in VRAM. DFlash-2 matched plain generation across six [capped cache tests](docs/FROST.md) on the RTX 3090. Physical 12 GB and 16 GB cards were not tested.
+- The server can find its bundled expert ranking when launched from another directory. It honors the profile switch and explicit CPU and PCIe settings. Shared profile links stay intact.
+- Added [GPU memory guidance and optional Linux driver changes](docs/HARDWARE.md) for RTX 3090 users.
+
 ## ❄️ Tundra 0.3.0
 
 A 35-billion-parameter model, a quarter-million tokens of context and an image reader on one RTX 3090. This release brings a new family of Qwen4 weights, faster prompt processing, more ways to share GPUs and a simpler path from a fresh install to a running server.

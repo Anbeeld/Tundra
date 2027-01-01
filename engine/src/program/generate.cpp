@@ -348,6 +348,7 @@ void dense_take_back();
 #include <optional>
 #include <new>
 #include <charconv>
+#include <cctype>
 #include <cmath>
 #include <limits>
 #include <cstdio>
@@ -13176,6 +13177,51 @@ int main(int argc, char** argv) {
             o.expert_cache = (int) fit;
         }
     }
+    // Decide after automatic sizing, before assigning variable-size slots. A layer-major
+    // prefix leaves whole layers empty. Neither restoration after a prompt nor the
+    // per-layer admission policy can promote an expert into a layer with no slots.
+    bool frost_partial = false;
+#if defined(STRATA_Q4_OPT) && defined(STRATA_RTX30_CUDA)
+    if (o.serve && native_pack && !q4s_layout() && !multi_gpu && !peer_on(o) && !remote_caches &&
+        !reference_slots && !o.expert_cache_per_layer && o.batch == 0 && srcp == &arena_src &&
+        g.n_layers == 40 && g.n_expert == 256 && o.expert_cache > 0 && o.expert_cache < g.n_layers * g.n_expert) {
+        const auto& fmt = strata::kernels::cpu::expert_layout().fmt;
+        frost_partial = fmt.size() == (size_t) g.n_layers && std::all_of(fmt.begin(), fmt.end(), [](const auto& f) {
+            return tundra::frost::pair(f.gu_type, f.d_type, f.n_embd, f.n_ff);
+        });
+    }
+    if (frost_partial) {
+        const char* setting = ::strata::program::RuntimeConfig::value("STRATA_QWEN4_STRP_PROFILE");
+        std::string strp = setting ? setting : "";
+        constexpr auto space = " \t\r\n\f\v";
+        strp.erase(0, strp.find_first_not_of(space));
+        strp.erase(strp.find_last_not_of(space) + 1);
+        for (char& c : strp) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const bool strp_on = strp != "0" && strp != "off" && strp != "false" && strp != "no";
+        if (strp_on && !profile.empty() && strata::core::kqp_profile_is_uniform(profile, g.n_layers, g.n_expert)) {
+            const auto path = strata::core::kqp_find_strp_profile(o.expert_profile, o.pack, argc ? argv[0] : "");
+            decltype(profile) ranks;
+            int64_t slots = 0;
+            std::string why;
+            if (!path.empty() && strata::core::read_expert_profile(path, g.n_layers, g.n_expert, ranks, slots, why) &&
+                ranks.size() == profile.size() && std::set(ranks.begin(), ranks.end()).size() == ranks.size() &&
+                !strata::core::kqp_profile_is_uniform(ranks, g.n_layers, g.n_expert)) {
+                profile.swap(ranks);
+                std::fprintf(stderr, "strata generate: partial FROST cache uses calibrated profile %s\n", path.c_str());
+            } else {
+                for (size_t i = 0; i < profile.size(); ++i)
+                    profile[i] = {(int32_t) (i % g.n_layers), (int32_t) (i / g.n_layers)};
+                std::fprintf(stderr, "strata generate: partial FROST cache interleaves unranked experts across layers\n");
+            }
+        }
+        // Admit frequent misses during the existing PCIe transfer. Keep an explicit
+        // CPU split, a custom admission policy or a user-selected transfer mode.
+        if (!pcie_given && cpu_exp_cfg.mode == strata::core::CpuExpertsMode::Auto &&
+            !o.adapt_async && !o.spec_split && o.pipeline_windows == 0 && o.adapt_every > 0 &&
+            o.adapt_swaps > 0 && (o.pcie_mode == "auto" || o.pcie_mode == "kernel"))
+            ::strata::program::RuntimeConfig::set_default("STRATA_ADAPT_FETCH", "2");
+    }
+#endif
     // plan v0.3 P6: a native pack's blobs differ per layer, so the same VRAM holds more experts than slots of
     // the largest blob would. The shared cache below sizes slots in profile order.
     // #369: that list does not match --expert-cache-per-layer. A range is layer * quota + n, so a size cut for
@@ -16628,7 +16674,8 @@ int main(int argc, char** argv) {
 #else
     constexpr bool serve_share_cuda_build = true;
 #endif
-    const bool serve_share_layout = strata::prefill::share_rules::default_share_layout(
+    // A timing-dependent CPU share changes the reduction order for FROST.
+    const bool serve_share_layout = !frost_partial && strata::prefill::share_rules::default_share_layout(
         (int) stages.size(), multi_gpu,
         strata::prefill::share_rules::split_share_env_of(::strata::program::RuntimeConfig::value("STRATA_SPLIT_CPU_SHARE")),
         serve_share_cuda_build);
@@ -20671,6 +20718,9 @@ int main(int argc, char** argv) {
         moe_in.user_device_hits   = user_device_hits_env && (::strata::program::RuntimeConfig::value("STRATA_VERIFY_DEVICE_HITS") != nullptr &&
                                     std::atoi(::strata::program::RuntimeConfig::value("STRATA_VERIFY_DEVICE_HITS")) != 0);
         moe_in.auto_device_hits   = auto_device_hits_env;
+        if (frost_partial && moe_in.pcie_capable && !moe_in.user_device_hits && !pcie_given &&
+            moe_in.cfg.mode == strata::core::CpuExpertsMode::Auto)
+            moe_in.cfg.mode = strata::core::CpuExpertsMode::Off;
         moe_in.pcie_frac_old      = pfd_old_serve;
         moe_in.k_rule_on          = k_rule_serve;
 #if defined(STRATA_USE_HIP)

@@ -24,9 +24,11 @@ Open **http://127.0.0.1:8080/**. The command fetches one main shard and the shar
 
 | Profile | Main shard | On one RTX 3090 with INT8 chat memory |
 | --- | ---: | --- |
-| FROST3.5 | 18.28 GiB | Best starting point. 189.6 tokens/s after 261,888 prompt tokens |
-| FROST3 | 17.18 GiB | Extra headroom. 22,377 MiB peak at 262,144 tokens |
-| FROST4 | 20.46 GiB | Fewest next-token disagreements. 207.7 tokens/s after 130,816 prompt tokens |
+| FROST3.5 | 18.28 GiB | 239.84 tokens/s with DFlash-2 on a 128-token writing task |
+| FROST3 | 17.18 GiB | 6,113.43 tokens/s reading 8,192 tokens without drafting |
+| FROST4 | 20.46 GiB | 196.56 tokens/s with DFlash-2 after 261,888 prompt tokens, streaming the INT8 cache from RAM |
+
+These v0.3.1 speeds come from a 300 W RTX 3090. For a smaller card, see [12 GB and 16 GB budgets](../HARDWARE.md) measured with capped expert caches on that RTX 3090. Physical 12 GB and 16 GB cards were not tested.
 
 Select another profile with `--frost frost3` or `--frost frost4`. For local files, `python configs/prepare.py qwen4` prepares the selected model without downloading or starting a server. The n-gram table stays in host RAM. See [window sizes and quality results](../FROST.md) and [LoRA and multi-GPU serving](../SERVING.md).
 

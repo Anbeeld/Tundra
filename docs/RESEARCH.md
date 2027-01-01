@@ -21,11 +21,15 @@ Everything on this page is in the source tree. Each entry says what it gives you
 
 A common bottleneck in a mixture of experts is moving many weights for very little arithmetic. [FROST](FROST.md) keeps the dense path at eight bits and gives each group of eight expert weights a choice of learned tables. Encoding the table bank in the sign of the block scale saves a separate selector. The GPU decodes into signed bytes through shared memory. Weights and activations use the same permutation inside 32 columns, so their dot product is unchanged. Two consecutive integer matrix operations share an accumulator before rescaling. During prefill, two groups of eight rows reuse the same decoded weights.
 
-On one RTX 3090, FROST3.5 processed 8,192 prompt tokens at 5,860 tokens/s and generated at 238.4 tokens/s with DFlash-2 on a separate short prompt. The native FROST kernels used at most 64 registers per thread without spilling. These numbers describe different operations. Faster prompt reading alone does not predict generation speed.
+With Tundra v0.3.1 on one 300 W RTX 3090, FROST3.5 processed 8,192 tokens at **6,140.93 tokens/s** without drafting. On a separate writing prompt it generated 128 tokens at **239.84 tokens/s** with DFlash-2. Both results are medians of three runs with 32K INT8 KV and all 10,240 experts resident. See [the full results](FROST.md) for wall times and peak memory.
+
+The prompt kernel switches to 32 rows when there are at least 24 routed rows per expert on average. Four groups of eight reuse each decoded weight fragment. During draft verification, the 3-bit and 4-bit gate and up kernels pack four selectors into one word. The SM86 kernels used at most 64 registers per thread and spilled no registers.
+
+With a partial expert cache, a layer-ordered profile can leave whole layers without a slot. The server uses calibrated ranks to spread slots across layers. When the transfer buffer fills, the GPU reads overflow weights directly from mapped, pinned host memory. With expert counts capped on the RTX 3090, plain and drafted greedy tokens matched in all six tests at 12 GB and 16 GB budgets. We did not test physical 12 GB or 16 GB cards. Throughput depends on GPU memory and PCIe bandwidth.
 
 ### Memory and quality
 
-At 262,144 tokens the ten attention layers use 5,120 MiB for FP16 chat memory, 2,640 MiB for INT8 or 2,040 MiB for eight-bit keys and four-bit values. FROST3.5 with INT8 peaked at 23,553 MiB and retained all 10,240 experts during decode. CPU image encoding kept the measured peak unchanged. The [capacity table](FROST.md) includes the individual full-window runs.
+At 262,144 tokens the ten attention layers use 5,120 MiB for FP16 chat memory, 2,640 MiB for INT8 or 2,040 MiB for eight-bit keys and four-bit values. In the earlier capacity tests, FROST3.5 with INT8 peaked at 23,553 MiB and retained all 10,240 experts during decode. CPU image encoding kept the measured peak unchanged. The [capacity table](FROST.md) includes the individual full-window runs.
 
 For quality, replay the same token sequence for each candidate. `bench/quality_metrics.py` compares per-token probability distributions, mean total variation, worst 10% and 1% averages, confident changes in the preferred token and logit drift. The FROST4 release weights reduced the mean distance from 0.03637 to 0.03309 on the 48-prompt test and from 0.03342 to 0.03101 on the held-out set compared with UD-IQ4_XS. See the [benchmark protocol](../bench/README.md) before comparing different servers.
 

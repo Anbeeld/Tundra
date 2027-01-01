@@ -2,9 +2,10 @@
 
 Start with [installation](../README.md#install), then choose a model guide for weights, launch commands and measured performance.
 
-## Start here for 0.3.0
+## Start here for 0.3.1
 
 - [FROST on an RTX 3090](FROST.md) covers setup, the three weight options, context memory and accuracy.
+- [GPU memory and optional Linux driver changes](HARDWARE.md) covers 12 GB, 16 GB and 24 GB budgets.
 - [Serving](SERVING.md) covers adapters, CPU placement, multiple GPUs, Docker and client compatibility.
 - [Release highlights](../CHANGELOG.md) and [updates and rollback](UPDATING.md).
 

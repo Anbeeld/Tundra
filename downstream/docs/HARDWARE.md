@@ -2,7 +2,7 @@
 
 [Overview](../../README.md) · [Building](BUILDING.md) · [Benchmarks](BENCHMARKS.md)
 
-The Tundra v0.3.0 Linux package targets `sm_86`. A100 uses `sm_80` and needs a
+The Tundra v0.3.1 Linux package targets `sm_86`. A100 uses `sm_80` and needs a
 source build. A compatible CUDA target means the code can be built for
 the card. The measured speeds here cover one RTX 3090.
 
@@ -33,6 +33,8 @@ The Linux Ampere Glimmer runner also accepts three GPUs with tiled weights and Q
 the runner and weight layout. One card's result does not predict scaling.
 
 ## Linux runtime
+
+See [GPU memory budgets and optional RTX 3090 Linux driver mods](../../docs/HARDWARE.md) for the 12 GB and 16 GB tests with capped expert caches on a 24 GB RTX 3090. Physical 12 GB and 16 GB cards were not tested. FROST INT8 decode works with the standard driver.
 
 Use Ubuntu 22.04+ on x86_64, Python 3.10+ with `venv`, a compatible NVIDIA
 driver, the CUDA 12.8 runtime and cuBLAS. Install `libssl3` and `libgomp1`

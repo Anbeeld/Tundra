@@ -369,6 +369,31 @@ def test_prepare_frost_native_pair(tmp_path, profile):
         assert mod.prepare("qwen4", drafting="off")["drafting"] == "off"
 
 
+def test_qwen4_linked_expert_profile(tmp_path, monkeypatch):
+    from strata_control import qwen4_family as q4
+
+    mod = _load_prepare()
+    shared = tmp_path / "original.bin"
+    link = tmp_path / q4.GGUF_PROFILE_FILE
+    try:
+        link.symlink_to(shared)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+    stock = q4._layer_major_profile_bytes()
+    shared.write_bytes(stock)
+    monkeypatch.delenv("TUNDRA_QWEN4_STRP_PROFILE", raising=False)
+    monkeypatch.delenv(q4.STRP_PROFILE_ENV, raising=False)
+    assert Path(mod._ensure_qwen4_profile(tmp_path)) == q4.CALIBRATED_PROFILE_FILE
+    assert link.is_symlink() and shared.read_bytes() == stock
+    monkeypatch.setenv(q4.STRP_PROFILE_ENV, "0")
+    assert Path(mod._ensure_qwen4_profile(tmp_path)) == shared.resolve()
+    monkeypatch.delenv(q4.STRP_PROFILE_ENV)
+    with mock.patch.object(q4, "load_calibrated_profile", return_value=None):
+        assert Path(mod._ensure_qwen4_profile(tmp_path)) == shared.resolve()
+    shared.write_bytes(b"custom")
+    assert Path(mod._ensure_qwen4_profile(tmp_path)) == shared.resolve()
+
+
 def test_frost_selection_and_conflicting_peer(tmp_path):
     mod = _load_prepare()
     root = _make_qwen4_tree(tmp_path)

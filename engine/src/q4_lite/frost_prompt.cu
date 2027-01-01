@@ -39,7 +39,7 @@ void frost_prompt(const B &b, const NativeGeom &g, int experts, int64_t n,
     // A few experts can receive most of a prompt. Give those groups
     // more concurrent tiles without launching a full grid per token.
     const int batches =
-        std::min<int64_t>(64, (J == 2 ? 4 : 1) * (1 + n / (rows * experts)));
+        std::min<int64_t>(64, (J >= 2 ? 4 : 1) * (1 + n / (rows * experts)));
     // Use the first 1024 floats of each output row until H is quantized.
     frost::dispatch<false, true, 1, J>(g.gu_type, route, route.count, batches, xa,
                                    dm, 0, s);
@@ -49,7 +49,9 @@ void frost_prompt(const B &b, const NativeGeom &g, int experts, int64_t n,
     frost::dispatch<true, true, 1, J>(g.d_type, route, route.count, batches, ha, dm,
                                   g.down_off, s);
   };
-  if (n >= 12LL * experts)
+  if (n >= 24LL * experts)
+    launch.template operator()<4>();
+  else if (n >= 12LL * experts)
     launch.template operator()<2>();
   else
     launch.template operator()<1>();
